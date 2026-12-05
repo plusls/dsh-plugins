@@ -30,6 +30,11 @@ for manifest in "$root"/packages/plugins/*/package.json; do
       const patch = manifest.dsh?.bundle?.patch
       if (typeof patch !== "string" || !fs.existsSync(path.join(dir, patch))) throw new Error("missing bundle patch")
       if (!fs.existsSync(path.join(dir, "lib/index.js"))) throw new Error("missing prepared lib/index.js")
+      if (manifest.dsh?.client !== undefined) {
+        const client = path.join(dir, "lib/client.js")
+        if (!fs.existsSync(client)) throw new Error("missing prepared lib/client.js")
+        if (!fs.readFileSync(client, "utf8").includes("__ModuleLoader__.load")) throw new Error("client bundle does not register through __ModuleLoader__")
+      }
     ' "node_modules/$name"
     node --input-type=module -e '
       const plugin = await import(process.argv[1])

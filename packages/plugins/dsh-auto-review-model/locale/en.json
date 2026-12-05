@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Review model",
+    "description": "Routes Auto review's review requests to a provider, model, and optional reasoning effort chosen separately. Only requests carrying purpose=auto-review are rewritten; conversation requests keep their own model, and leaving every field empty preserves the current behaviour. Review requests send session history to the selected provider, and a wrong classification can allow or deny a tool call incorrectly; without a configuration every request passes through unchanged."
+  }
+}

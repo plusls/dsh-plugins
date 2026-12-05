@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "审查模型",
+    "description": "让 Auto review 的审查请求改用单独指定的 provider、model 和可选 reasoningEffort。只有带 purpose=auto-review 的请求会被改写，对话本身的模型不受影响；三项都留空时保持现有行为。审查请求会把会话历史发送到所选 provider，模型判断错误可能导致误放行或误拒绝工具调用；未配置时原样放行。"
+  }
+}
