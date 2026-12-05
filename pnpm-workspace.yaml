@@ -1,0 +1,19 @@
+packages:
+  - packages/plugins/*
+
+# 所有共享依赖的版本只在这里维护，根包和插件包通过 catalog: 引用。
+catalog:
+  '@deepseek-ai/cordis': 4.2.0-alpha.2
+  '@deepseek-ai/dsh-agent': 0.2.3-alpha.3
+  '@deepseek-ai/dsh-permission-presets': 0.2.3-alpha.3
+  '@types/node': ^26.6.11
+  oxlint: 1.96.0
+  oxlint-tsgolint: 7.0.2009
+  tsdown: ^0.23.8
+  typescript: ~6.0.3
+  vitest: ^5.1.2
+allowBuilds:
+  esbuild: true
+  # 每个插件的 git 安装会运行其 prepare，它需要 oxlint 绑定的 tsgolint 原生二进制。
+  oxlint-tsgolint: true
+  unrs-resolver: false

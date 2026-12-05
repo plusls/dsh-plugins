@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Auto review as default",
+    "description": "Makes every newly created ordinary session default to the Auto review permission preset, chosen by a Host plugin at session creation without a browser. Requires the Auto review bundle; without it, sessions saved with Auto cannot be reopened until the bundle is loaded again. Auto review adds one model request for each reviewed tool call and consumes tokens; its risk classification can wrongly allow or deny an operation, and allowed calls run with full host access. Resumed, forked, side-conversation, and subagent sessions keep their permissions; removing this plugin only affects sessions created later."
+  }
+}

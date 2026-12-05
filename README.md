@@ -1,0 +1,33 @@
+# dsh-plugins
+
+本仓库收纳自用的 DeepSeek Harness（DSH）插件。每个插件是 `packages/plugins/<name>` 下独立的 DSH bundle 包，都能用 git 地址单独安装到任意 profile，不需要先把插件发布到 npm。
+
+## 插件
+
+| 包 | 作用 |
+|---|---|
+| `packages/plugins/dsh-auto-review-default` | 让新会话默认使用 Auto review（自动审查）权限；Host 端在 `agent/created` 时选择，不依赖浏览器，需要同时启用 Auto review bundle。 |
+
+## 仓库约定
+
+- 插件 TypeScript 源码放 `src/`，`tsdown` 输出 `lib/index.js`，`exports` 指向构建产物。
+- 包的 manifest 声明 `dsh.bundle.patch`、`engines.dsh`、`exports` 的 `locale/*.json` 与 `icon`，安装前完成插件页元数据、多语言标题和图标。
+- 共享依赖的版本统一写在 `pnpm-workspace.yaml` 的 `catalog`，根 `package.json` 的工具、`@deepseek-ai/*` 类型包和插件包的构建工具都通过 `catalog:` 引用。插件包只声明运行时依赖，以及 git 安装时 `prepare` 需要的 `tsdown`；lint、类型检查和单测只在仓库根工具链运行，安装插件的用户不需要这些工具。
+- 运行时 import 的 DSH 共享包写进 `peerDependencies`，并在根 `devDependencies` 放固定版本供类型检查和单测；只用于类型的 DSH 包只需在根 `devDependencies` 声明，都从 npm 安装。
+- 仓库根不保存任何本机绝对路径，CI 与别人克隆后可以直接安装。
+## 开发
+
+```sh
+pnpm install
+pnpm check        # lint、类型检查、单测、构建
+```
+
+CI 在 `.github/workflows/ci.yml` 中运行同一套检查。
+
+## 从 git 安装单个插件
+
+每个插件的 README 给出自己的 git 安装命令；每个插件都能从 git 地址单独安装到 profile。安装机制和首次构建授权的处理以 DSH 插件安装文档为准。
+
+## 新增插件
+
+复制 `packages/plugins/dsh-auto-review-default` 为 `packages/plugins/<name>`，修改 `package.json` 的 `name`、`description`、`version`、`engines.dsh`，调整 `cordis.patch.yml` 的行 id 与模块名，改写 `locale/*.json`、`icon.svg` 和 README，然后运行 `pnpm install` 与 `pnpm run check`。每个插件单独占一个包，互不依赖。
