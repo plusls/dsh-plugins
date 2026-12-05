@@ -19,10 +19,12 @@
 
 ```sh
 pnpm install
-pnpm check        # lint、类型检查、单测、构建
+pnpm run hooks:install  # 设置 pre-commit，提交前运行 lint 和 typecheck
+pnpm check              # lint、类型检查、单测、构建
+pnpm run verify:install # 按 DSH 的 git 安装方式验证 prepare 和安装产物
 ```
 
-CI 在 `.github/workflows/ci.yml` 中运行同一套检查。
+CI 运行同一套检查，并执行 `verify:install` 验证每个插件都能从 git 安装。
 
 ## 从 git 安装单个插件
 

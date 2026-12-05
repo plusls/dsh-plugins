@@ -11,7 +11,9 @@
     "lint": "oxlint .",
     "typecheck": "pnpm -r --if-present run typecheck",
     "test": "vitest run",
-    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm -r --if-present run build"
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm -r --if-present run build",
+    "hooks:install": "git config --local core.hooksPath .githooks",
+    "verify:install": "bash tools/verify-git-install.sh"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "catalog:",

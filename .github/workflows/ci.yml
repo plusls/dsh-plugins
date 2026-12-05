@@ -12,3 +12,5 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - name: Verify git install
+        run: pnpm run verify:install
