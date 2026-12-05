@@ -23,20 +23,17 @@ export interface ConfigForm<T> {
   mutate(ops: readonly ConfigPathOp[], expectedRevision?: number): Promise<boolean>
 }
 
-/** 模型目录的远端结果。两代端点的返回形状相同。 */
+/** 模型目录的远端结果。 */
 export type CatalogResponse =
   | { readonly ok: true; readonly value: { readonly groups: readonly CatalogGroup[] } }
   | { readonly ok: false }
 
 /**
- * 读一次模型目录。`models.catalog` 是较新端点；发布版 alpha.3 只有 `session.modelCatalog`。
- * 两者返回同一结构，按可用性取第一个。
+ * 读一次模型目录。目录由设置控制器的 `models` 远端命名空间提供。
  */
 export function catalogCall(remote: ClientServices['remote']): (() => Promise<CatalogResponse>) | undefined {
   const models = remote.models
   if (models !== undefined && typeof models.catalog === 'function') return () => models.catalog()
-  const session = remote.session
-  if (session !== undefined && typeof session.modelCatalog === 'function') return () => session.modelCatalog()
   return undefined
 }
 
@@ -52,7 +49,6 @@ export interface ClientServices {
   }
   readonly remote: {
     readonly models?: { catalog(): Promise<CatalogResponse> }
-    readonly session?: { modelCatalog(): Promise<CatalogResponse> }
     $on(event: string, listener: () => void): () => void
   }
   readonly configForms: {
