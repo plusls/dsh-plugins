@@ -51,8 +51,10 @@ export interface ProjectStats {
   readonly lastAt: number
 }
 
-/** 界面的全部数据。 */
+/** 界面的全部数据。day 是这次查询归属的日期，由调用方决定，图表的今日标签以它为准。 */
 export interface StatsResponse {
+  /** 本次查询归属的日期键。 */
+  readonly day: string
   readonly today: DayStats
   readonly total: DayStats
   readonly days: readonly DatedStats[]
@@ -150,6 +152,7 @@ export function readStats(db: DatabaseSync, day: string, recentDays = 7): StatsR
   const sessionRows = db.prepare(SESSION_SQL).all(recentDays * 4)
   const projectRows = db.prepare(PROJECT_SQL).all(recentDays * 4)
   return {
+    day,
     today: dayStatsOf(todayRow),
     total: dayStatsOf(totalRow),
     days: dayRows.map(row => ({ day: dayOf(row), ...dayStatsOf(row) })),

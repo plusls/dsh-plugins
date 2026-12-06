@@ -1,125 +1,199 @@
-import { useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
+import { Charts } from './charts.tsx'
 import { basenameOf, compact, duration, percent, shortId, speedText, tailPathOf } from './format.ts'
+import { ArrowDownIcon, ArrowUpIcon, ChartIcon } from './icons.tsx'
 import { getSnapshot, store, subscribe } from './instance.ts'
 import { completionRateOf, measuredSpeedOf, reviewRateOf } from './state.ts'
+import type { DayStats, ProjectStats, SessionStats } from '../host/stats.ts'
 
-function row(label: string, value: string, key: string = label, title?: string) {
+/** 一格指标。 */
+function cell(label: string, value: string, title?: string) {
   return (
-    <div key={key} style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', padding: '3px 0' }}>
-      <span
-        title={title ?? label}
-        style={{
-          minWidth: 0,
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-          color: 'var(--dsw-alias-label-secondary, rgba(127,127,127,0.9))',
-        }}
-      >{label}</span>
-      <span style={{ flexShrink: 0 }}>{value}</span>
+    <div className='ht-cell' key={label} title={title ?? label}>
+      <span className='ht-cellLabel'>{label}</span>
+      <span className='ht-cellValue'>{value}</span>
     </div>
-  )
-}
-
-function heading(text: string) {
-  return (
-    <div key={text} style={{
-      marginTop: '10px',
-      marginBottom: '2px',
-      fontSize: '11px',
-      letterSpacing: '0.05em',
-      textTransform: 'uppercase',
-      color: 'var(--dsw-alias-label-secondary, rgba(127,127,127,0.9))',
-    }}>{text}</div>
   )
 }
 
 /**
- * 明细面板。所有读数都来自 Host，浏览器只做展示。
+ * 指定统计周期的指标格。读写量放在顶部的大数字卡里，这里不重复。
+ * @param stats - 某个周期或累计的读数。
+ * @param withMessages - 是否显示消息数，累计视图不展示以保持矮一些。
+ */
+function metrics(stats: DayStats, withMessages: boolean) {
+  return (
+    <div className='ht-grid'>
+      {cell('读完', compact(stats.completedChars))}
+      {cell('读完率', percent(completionRateOf(stats)), '健康区间大约六成到八成')}
+      {cell('回读', compact(stats.missChars))}
+      {cell('重读', `${stats.revisits} 次`)}
+      {cell('重读率', percent(reviewRateOf(stats)))}
+      {cell('阅读时长', duration(stats.visibleMs))}
+      {cell('实测读速', speedText(measuredSpeedOf(stats)), '读入字符数除以阅读时长，用来校准读速常数')}
+      {cell('切换', `${stats.switches} 次`)}
+      {withMessages ? cell('消息', String(stats.messages)) : null}
+    </div>
+  )
+}
+
+/**
+ * 行列出来源排行，右侧带占比条。
+ * @param title - 分组标题。
+ * @param rows - 已经排好的行数据。
+ * @param empty - 没有数据时的提示。
+ */
+function ranking(
+  title: string,
+  rows: readonly {
+    readonly key: string
+    readonly name: string
+    readonly meta: string
+    readonly value: number
+    readonly title: string
+  }[],
+  empty: string,
+) {
+  const max = Math.max(...rows.map(row => row.value), 1)
+  return (
+    <section className='ht-section'>
+      <div className='ht-sectionTitle'>{title}</div>
+      {rows.length === 0
+        ? <div className='ht-empty'>{empty}</div>
+        : (
+          <ul className='ht-list'>
+            {rows.map(row => (
+              <li className='ht-listRow' key={row.key}>
+                <div className='ht-listMain'>
+                  <span className='ht-listName' title={row.title}>{row.name}</span>
+                  <span className='ht-listMeta'>{row.meta}</span>
+                </div>
+                <div className='ht-listSide'>
+                  <span className='ht-listValue'>{compact(row.value)}</span>
+                  <span className='ht-meter'><span style={{ width: `${(row.value / max) * 100}%` }} /></span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+    </section>
+  )
+}
+
+function projectRows(projects: readonly ProjectStats[]) {
+  return projects.slice(0, 5).map(project => ({
+    key: project.project,
+    name: tailPathOf(project.project),
+    meta: `${project.messages} 条消息 · ${project.sessions} 个会话`,
+    value: project.readChars,
+    title: project.project,
+  }))
+}
+
+function sessionRows(sessions: readonly SessionStats[]) {
+  return sessions.slice(0, 5).map(session => ({
+    key: session.sessionId,
+    name: session.project === ''
+      ? shortId(session.sessionId)
+      : `${basenameOf(session.project)} ${shortId(session.sessionId)}`,
+    meta: session.project === '' ? '项目未记录' : session.project,
+    value: session.readChars,
+    title: `${session.project} ${session.sessionId}`.trim(),
+  }))
+}
+
+/**
+ * 明细面板。所有读数都来自 Host，浏览器只做展示；图表视图复用同一份汇总。
+ * 面板挂在 document.body 上，避免被 shell.overlay 的层级限制压到抽屉遮罩下面。
  */
 export function Panel() {
   const state = useSyncExternalStore(subscribe, getSnapshot)
+  const [view, setView] = useState<'detail' | 'chart'>('detail')
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!state.open) return undefined
+    const previous = globalThis.document.activeElement instanceof HTMLElement
+      ? globalThis.document.activeElement
+      : null
+    dialogRef.current?.focus()
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      store.toggle(false)
+    }
+    globalThis.document.addEventListener('keydown', onKey)
+    return () => {
+      globalThis.document.removeEventListener('keydown', onKey)
+      previous?.focus()
+    }
+  }, [state.open])
   if (!state.open) return null
   const today = state.stats.today
   const total = state.stats.total
-  return (
-    <div
-      role='dialog'
-      aria-label='huken'
-      onClick={() => { store.toggle(false) }}
-      style={{
-        position: 'fixed',
-        inset: '0',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'rgba(0,0,0,0.35)',
-        zIndex: 60,
-      }}
-    >
+  return createPortal(
+    <div className='ht-root'>
+      <div className='ht-mask' onClick={() => { store.toggle(false) }} />
       <div
-        onClick={(event) => { event.stopPropagation() }}
-        style={{
-          minWidth: '320px',
-          maxWidth: '440px',
-          maxHeight: '80vh',
-          overflowY: 'auto',
-          padding: '16px 20px',
-          borderRadius: '12px',
-          background: 'var(--dsw-alias-bg-layer-1, #1f1f21)',
-          border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.35))',
-          color: 'inherit',
-          fontSize: '13px',
-        }}
+        className='ht-dialog'
+        role='dialog'
+        aria-modal='true'
+        aria-label='huken 阅读统计'
+        tabIndex={-1}
+        ref={dialogRef}
       >
-        <h3 style={{ margin: '0 0 4px', fontSize: '14px' }}>huken</h3>
-        {heading('今日')}
-        {row('读入', compact(today.readChars))}
-        {row('读完', compact(today.completedChars))}
-        {row('读完率', percent(completionRateOf(today)))}
-        {row('回读', compact(today.missChars))}
-        {row('重读', `${today.revisits} 次`)}
-        {row('重读率', percent(reviewRateOf(today)))}
-        {row('输入', compact(today.typedChars))}
-        {row('阅读时长', duration(today.visibleMs))}
-        {row('实测读速', speedText(measuredSpeedOf(today)))}
-        {row('消息', String(today.messages))}
-        {row('切换', `${today.switches} 次`)}
-        {heading('累计')}
-        {row('读入', compact(total.readChars))}
-        {row('读完', compact(total.completedChars))}
-        {row('读完率', percent(completionRateOf(total)))}
-        {row('回读', compact(total.missChars))}
-        {row('重读', `${total.revisits} 次`)}
-        {row('重读率', percent(reviewRateOf(total)))}
-        {row('输入', compact(total.typedChars))}
-        {row('阅读时长', duration(total.visibleMs))}
-        {row('实测读速', speedText(measuredSpeedOf(total)))}
-        {row('切换', `${total.switches} 次`)}
-        {state.stats.projects.length > 0 ? heading('近两周按项目') : null}
-        {state.stats.projects.slice(0, 5).map(project => row(
-          tailPathOf(project.project),
-          `${compact(project.readChars)} · ${project.messages} 条`,
-          project.project,
-          project.project,
-        ))}
-        {state.stats.sessions.length > 0 ? heading('近两周按会话') : null}
-        {state.stats.sessions.slice(0, 5).map(session => row(
-          session.project === '' ? shortId(session.sessionId) : `${basenameOf(session.project)} ${shortId(session.sessionId)}`,
-          compact(session.readChars),
-          session.sessionId,
-          `${session.project} ${session.sessionId}`.trim(),
-        ))}
-        <p style={{
-          margin: '12px 0 0',
-          fontSize: '11px',
-          color: 'var(--dsw-alias-label-secondary, rgba(127,127,127,0.9))',
-        }}>
+        <div className='ht-head'>
+          <span className='ht-title'><ChartIcon />huken</span>
+          <div className='ht-tabs' role='group' aria-label='视图'>
+            {(['detail', 'chart'] as const).map(tab => (
+              <button
+                key={tab}
+                type='button'
+                className='ht-tab'
+                aria-pressed={view === tab}
+                data-active={view === tab}
+                onClick={() => { setView(tab) }}
+              >{tab === 'detail' ? '明细' : '图表'}</button>
+            ))}
+          </div>
+        </div>
+        <div className='ht-rule' />
+        <div className='ht-body'>
+          {state.connected ? null : <div className='ht-banner' role='status'>与 Host 的连接中断，读数可能已经落后。</div>}
+          {view === 'chart'
+            ? <Charts slots={state.stats.slots} days={state.stats.days} today={state.stats.day} />
+            : (
+              <>
+                <div className='ht-hero'>
+                  <div className='ht-heroCell'>
+                    <span className='ht-heroLabel'><ArrowDownIcon />今日读入</span>
+                    <span className='ht-heroValue'>{compact(today.readChars)}</span>
+                    <span className='ht-heroSub'>累计 {compact(total.readChars)}</span>
+                  </div>
+                  <div className='ht-heroCell'>
+                    <span className='ht-heroLabel'><ArrowUpIcon />今日输入</span>
+                    <span className='ht-heroValue'>{compact(today.typedChars)}</span>
+                    <span className='ht-heroSub'>累计 {compact(total.typedChars)}</span>
+                  </div>
+                </div>
+                <section className='ht-section'>
+                  <div className='ht-sectionTitle'>今日</div>
+                  {metrics(today, true)}
+                </section>
+                <section className='ht-section'>
+                  <div className='ht-sectionTitle'>累计</div>
+                  {metrics(total, false)}
+                </section>
+                {ranking('近两周按项目', projectRows(state.stats.projects), '近两周还没有按项目记录')}
+                {ranking('近两周按会话', sessionRows(state.stats.sessions), '近两周还没有按会话记录')}
+              </>
+            )}
+        </div>
+        <div className='ht-dialogFoot'>
           读入按可见字符数与停留时间估算，每段上限是它露出过的部分；不计推理、表格、公式与图片。
-          读完率用来判断读速常数是否合适，健康区间大约六成到八成。
-          {state.connected ? '' : ' 与 Host 的连接中断，读数可能已经落后。'}
-        </p>
+        </div>
       </div>
-    </div>
+    </div>,
+    globalThis.document.body,
   )
 }

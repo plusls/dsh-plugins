@@ -56,10 +56,10 @@ export function percent(rate: number | undefined): string {
 }
 
 /**
- * 读速显示。
- * @param speed - 每秒字符数，或 undefined。
+ * 读速显示。读入量的单位是 huk（human token），与 huken 的口径一致。
+ * @param value - 每秒读入的 huk 数，或 undefined。
  * @returns 带单位的文本。
  */
 export function speedText(value: number | undefined): string {
-  return value === undefined ? '—' : `${value.toFixed(1)} 字/秒`
+  return value === undefined ? '—' : `${value.toFixed(1)} huk/秒`
 }

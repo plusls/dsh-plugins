@@ -15,6 +15,8 @@ import { attachUploader, store } from './instance.ts'
 import { Panel } from './Panel.tsx'
 import { createReader } from './reader.ts'
 import { createUploader, INGEST_ROUTE, STATS_ROUTE, UploadError } from './upload.ts'
+import { STYLES } from './styles.ts'
+import { dayKeyOf } from './time.ts'
 
 /** 浏览器插件需要插槽服务。 */
 export const inject = ['slots']
@@ -68,6 +70,7 @@ function statsFrom(value: unknown): StatsResponse {
   const rawSessions = fieldOf(value, 'sessions')
   const rawProjects = fieldOf(value, 'projects')
   return {
+    day: textOf(value, 'day'),
     today: dayFrom(fieldOf(value, 'today')),
     total: dayFrom(fieldOf(value, 'total')),
     days: Array.isArray(rawDays) ? rawDays.map(row => ({ day: textOf(row, 'day'), ...dayFrom(row) })) : [],
@@ -107,11 +110,24 @@ async function post(body: unknown): Promise<unknown> {
   return fieldOf(json, 'stats')
 }
 
-async function fetchStats(): Promise<StatsResponse> {
-  const response = await fetch(STATS_ROUTE)
+/**
+ * 按浏览器自己的日期取汇总。Host 用传入的日期查询，两端时区不同也不会把桶标到别的日子。
+ * @param day - 本地日期键。
+ * @returns 汇总。
+ */
+async function fetchStats(day: string): Promise<StatsResponse> {
+  const response = await fetch(`${STATS_ROUTE}?day=${encodeURIComponent(day)}`)
   if (!response.ok) throw new Error(`查询失败：${response.status}`)
   const json: unknown = await response.json()
   return statsFrom(fieldOf(json, 'stats'))
+}
+
+/** 按浏览器当前日期取一次汇总并写入界面状态。 */
+function refreshStats(): Promise<void> {
+  return fetchStats(dayKeyOf(new Date())).then(
+    stats => { store.setStats(stats) },
+    () => { store.setConnected(false) },
+  )
 }
 
 /**
@@ -119,6 +135,15 @@ async function fetchStats(): Promise<StatsResponse> {
  * @param ctx - 浏览器插件上下文。
  */
 export function apply(ctx: Context): void {
+  // 样式按插件注入一次，组件只挂类名。
+  ctx.effect(() => {
+    const element = globalThis.document.createElement('style')
+    element.dataset.humanTokens = ''
+    element.textContent = STYLES
+    globalThis.document.head.append(element)
+    return () => { element.remove() }
+  }, 'human-tokens: styles')
+
   const reader = createReader({ document: globalThis.document, window: globalThis.window })
   reader.restoreProgress(loadProgress())
 
@@ -132,7 +157,12 @@ export function apply(ctx: Context): void {
   })
   attachUploader(uploader)
 
-  fetchStats().then(stats => { store.setStats(stats) }, () => { store.setConnected(false) })
+  void refreshStats()
+  // 页面空闲跨过午夜时没有新的上报批次来更新汇总，定时刷新让「今日」自然翻页。
+  ctx.effect(() => {
+    const timer = globalThis.setInterval(() => { void refreshStats() }, 60_000)
+    return () => { globalThis.clearInterval(timer) }
+  }, 'human-tokens: stats refresh')
   reader.start()
   uploader.start()
 

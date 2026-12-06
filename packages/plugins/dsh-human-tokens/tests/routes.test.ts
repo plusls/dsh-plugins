@@ -35,6 +35,8 @@ describe('ingest 路由', () => {
     expect(response.status).toBe(200)
     expect(body.ok).toBe(true)
     expect(body.stats.total.readChars).toBe(100)
+    // 汇总的日期跟随这批上报归属的日期，跨时区或跨午夜时客户端才知道自己在看哪一天。
+    expect(body.stats.day).toBe('2026-12-06')
   })
 
   it('rejects a body that is not JSON', async () => {
@@ -70,7 +72,15 @@ describe('stats 路由', () => {
     expect(body.stats.total.readChars).toBe(100)
   })
 
-  it('ignores a day that is not a date', async () => {
+  it('queries the day the caller names and reports it back', async () => {
+    const routes = setup()
+    await routes.ingest(request(INGEST_PATH, valid()))
+    const body = await (await routes.stats(request(`${STATS_PATH}?day=2026-12-06`))).json()
+    expect(body.stats.day).toBe('2026-12-06')
+    expect(body.stats.today.readChars).toBe(100)
+  })
+
+  it('rejects a day that is not a real date', async () => {
     const routes = setup()
     const response = await routes.stats(request(`${STATS_PATH}?day=2026-99-99`))
     expect(response.status).toBe(400)

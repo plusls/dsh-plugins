@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { basenameOf, shortId } from '../src/client/format.ts'
+import { basenameOf, shortId, speedText } from '../src/client/format.ts'
 
 describe('shortId', () => {
   it('drops the fixed session prefix before truncating', () => {
@@ -13,6 +13,16 @@ describe('shortId', () => {
 
   it('leaves an identifier without the prefix alone', () => {
     expect(shortId('customidentifier')).toBe('customid')
+  })
+})
+
+describe('speedText', () => {
+  it('shows the read speed in huk per second', () => {
+    expect(speedText(6.25)).toBe('6.3 huk/秒')
+  })
+
+  it('shows a dash when there is no dwell time', () => {
+    expect(speedText(undefined)).toBe('—')
   })
 })
 

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { compact } from './format.ts'
+import { ArrowDownIcon, ArrowUpIcon } from './icons.tsx'
 import { getSnapshot, store, subscribe } from './instance.ts'
 
 /** 侧边栏底部只关心累计值。 */
@@ -8,35 +9,39 @@ export interface FooterProps {
 }
 
 /**
- * 侧边栏底部的累计读数：下行是读入，上行是输入。
+ * 侧边栏底部的累计读数。宽布局显示两个标签；折叠成窄轨道时只保留读入数值，
+ * 完整读数与单位放在可访问名称里。
  * @param props - 侧边栏是否处于宽布局。
  */
 export function Footer(props: FooterProps) {
   const state = useSyncExternalStore(subscribe, getSnapshot)
   const wide = props.wide !== false
+  const read = compact(state.stats.total.readChars)
+  const typed = compact(state.stats.total.typedChars)
+  const description = `huken：累计读入 ${read} huk，累计输入 ${typed} 字，打开明细`
   return (
     <button
       type='button'
+      className='ht-footer'
+      data-wide={wide}
+      data-connected={state.connected}
       onClick={() => { store.toggle() }}
-      title='huken：读入 / 输入'
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: wide ? 'flex-start' : 'center',
-        gap: '10px',
-        width: '100%',
-        padding: '4px 8px',
-        border: 'none',
-        background: 'transparent',
-        color: state.connected
-          ? 'var(--dsw-alias-label-secondary, rgba(127,127,127,0.9))'
-          : 'var(--dsw-alias-state-warning, rgba(200,120,0,0.9))',
-        fontSize: '12px',
-        cursor: 'pointer',
-      }}
+      title={description}
+      aria-label={description}
+      aria-haspopup='dialog'
+      aria-expanded={state.open}
     >
-      <span>{`↓ ${compact(state.stats.total.readChars)}`}</span>
-      <span>{`↑ ${compact(state.stats.total.typedChars)}`}</span>
+      <span className='ht-footerItem' data-kind='read'>
+        <ArrowDownIcon />
+        <span className='ht-footerLabel'>读入</span>
+        <span className='ht-footerValue'>{read}</span>
+      </span>
+      <span className='ht-footerDot' aria-hidden='true' />
+      <span className='ht-footerItem' data-kind='typed'>
+        <ArrowUpIcon />
+        <span className='ht-footerLabel'>输入</span>
+        <span className='ht-footerValue'>{typed}</span>
+      </span>
     </button>
   )
 }

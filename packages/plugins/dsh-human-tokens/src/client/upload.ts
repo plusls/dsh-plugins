@@ -11,6 +11,7 @@
 
 import type { PendingReading } from './reader.ts'
 import { projectOf } from './projects.ts'
+import { dayKeyOf, slotOf } from './time.ts'
 
 /** Host 注册路径，始终是绝对路径名。 */
 export const INGEST_PATH = '/api/human-tokens/ingest'
@@ -59,18 +60,6 @@ export function randomId(): string {
   const bytes = new Uint8Array(12)
   crypto.getRandomValues(bytes)
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-}
-
-/** 本地日期键。 */
-export function dayKeyOf(date: Date): string {
-  const month = `${date.getMonth() + 1}`.padStart(2, '0')
-  const day = `${date.getDate()}`.padStart(2, '0')
-  return `${date.getFullYear()}-${month}-${day}`
-}
-
-/** 把时刻归属到当天的 5 分钟桶。 */
-export function slotOf(date: Date): number {
-  return Math.floor((date.getHours() * 60 + date.getMinutes()) / 5)
 }
 
 /**

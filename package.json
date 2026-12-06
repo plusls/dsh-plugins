@@ -23,6 +23,7 @@
     "@deepseek-ai/dsh-permission-presets": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
+    "@types/react-dom": "^19.3.0",
     "oxlint": "catalog:",
     "oxlint-tsgolint": "catalog:",
     "react": "catalog:",

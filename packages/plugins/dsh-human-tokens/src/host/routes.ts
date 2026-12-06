@@ -62,7 +62,7 @@ export function createRoutes(db: DatabaseSync, now: () => number) {
       } catch (error) {
         return internal(error, '写入')
       }
-      return Response.json({ ok: true, stats: readStats(db, dayKeyOf(new Date(now()))) },
+      return Response.json({ ok: true, stats: readStats(db, batch.day) },
         { headers: { 'cache-control': 'no-store' } })
     },
 
