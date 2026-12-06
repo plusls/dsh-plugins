@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Magpie 统计",
+    "description": "在会话输入框下方的统计栏只显示 Magpie 请求账本今日总 token 消耗（未缓存输入、输出与缓存读写之和，含网关请求与 magpie 能读取的 agent 会话记录）；点击查看各 provider、账号与窗口的付费额度已用比例、剩余比例、重置时间，以及近 7 天（可切换到 30 天）的总用量和各 provider 每日 token 柱状图与花费。配置项 baseUrl 与 apiKeyRef 默认为空字符串，空表示未配置，可在插件页从 DSH 模型 provider 配置导入；apiKeyRef 是凭证引用名，token 本身只在 Host 内存中使用。插件不写 Magpie 配置，不保存本地历史，也不读取会话内容。"
+  }
+}

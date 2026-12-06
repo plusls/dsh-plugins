@@ -1,0 +1,3 @@
+- insert:
+    - id: magpie-stats
+      name: '@plusls/dsh-magpie-stats'

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Magpie stats",
+    "description": "Shows only today's total token usage from the Magpie request ledger (uncached input, output, and cache reads and writes, including gateway requests and readable local agent session records) in the composer stats bar; click to see each provider, account and window's paid quota used and remaining shares, reset time, and 7-day (switchable to 30-day) total and per-provider daily token charts and cost. The baseUrl and apiKeyRef settings default to an empty string meaning unset and can be imported from a DSH model provider configuration on the plugin page; apiKeyRef names a credential and the token itself stays in Host memory. It never writes Magpie configuration, keeps no local history, and does not read session content."
+  }
+}
