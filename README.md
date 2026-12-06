@@ -9,6 +9,7 @@
 | `packages/plugins/dsh-auto-review-default` | 让新会话默认使用 Auto review（自动审查）权限；Host 端在 `agent/created` 时选择，不依赖浏览器，需要同时启用 Auto review bundle。 |
 | `packages/plugins/dsh-auto-review-model` | 让 Auto review 的审查请求改用单独指定的 provider、model 和可选 reasoningEffort；Host 端在 `llm/stream` 上改写，Plugins 页提供可用模型下拉。 |
 | `packages/plugins/dsh-human-tokens` | 统计人类实际读入的 AI 文字、自己输入的字数和阅读停留，显示在侧边栏；数据只存本机，测量依赖聊天界面的 DOM 标记。 |
+| `packages/plugins/dsh-hidden-plugins` | 在插件页新增“默认隐藏”标签页，列出声明 `listedByDefault: false` 的插件并直接开启或关闭。 |
 
 ## 仓库约定
 

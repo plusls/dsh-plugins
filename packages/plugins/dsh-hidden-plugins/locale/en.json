@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Default-hidden plugins",
+    "description": "Adds a Hidden tab to the Plugins page that lists plugins hidden by default and available on this platform, with a switch for each one."
+  }
+}
