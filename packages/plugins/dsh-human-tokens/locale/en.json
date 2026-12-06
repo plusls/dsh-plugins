@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "huken reading stats",
+    "description": "Counts the AI text you actually read, the characters you typed, the time you stayed and the parts you re-read, shown at the bottom of the sidebar. Only counters and paragraph identifiers are stored; message bodies never leave the browser. Data goes to a local SQLite file on this machine; nothing is uploaded and model token usage is not read. Read counts are estimated from visible characters and dwell time, not billed tokens. Measurement depends on DSH chat DOM marks and may need recalibration after an upgrade."
+  }
+}

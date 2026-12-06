@@ -1,0 +1,3 @@
+- insert:
+    - id: human-tokens
+      name: '@plusls/dsh-human-tokens'

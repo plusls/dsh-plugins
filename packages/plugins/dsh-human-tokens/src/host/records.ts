@@ -1,0 +1,145 @@
+/**
+ * 浏览器上报数据的校验。请求体是不可信输入，逐字段检查后才进入存储层。
+ *
+ * @module host/records
+ */
+
+/** 一个段落在这一批里的增量。 */
+export interface IngestBlock {
+  readonly key: string
+  readonly message: string
+  readonly chars: number
+  readonly delta: number
+  /** 段落状态实例标识，用于区分同一轮阅读的延续和新的一轮。 */
+  readonly roundId: string
+}
+
+/** 一次上报。 */
+export interface IngestBatch {
+  readonly batchId: string
+  readonly day: string
+  readonly slot: number
+  readonly blocks: readonly IngestBlock[]
+  readonly typedChars: number
+  readonly visibleMs: number
+  readonly switches: number
+}
+
+/** 一天有多少个 5 分钟桶。 */
+export const SLOTS_PER_DAY = 288
+
+function field(value: unknown, name: string): unknown {
+  return typeof value === 'object' && value !== null ? Reflect.get(value, name) : undefined
+}
+
+function requireString(value: unknown, name: string): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 512) {
+    throw new Error(`${name} 必须是非空字符串`)
+  }
+  return value
+}
+
+function requireInteger(value: unknown, name: string, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${name} 必须是 ${min} 到 ${max} 之间的整数`)
+  }
+  return value
+}
+
+/**
+ * 读一个字符计数。进度条是浮点估算值，这里收下并取整，避免一个舍入误差让整批上报永久失败。
+ * @param value - 原始值。
+ * @param name - 字段名，用于错误信息。
+ * @param min - 最小值。
+ * @param max - 最大值。
+ * @returns 取整后的数；低于最小值时按零处理。
+ */
+function requireCount(value: unknown, name: string, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value > max) {
+    throw new Error(`${name} 必须是 ${min} 到 ${max} 之间的数`)
+  }
+  const rounded = Math.round(value)
+  return rounded < min ? min : rounded
+}
+
+/**
+ * 校验一个真实存在的日历日期。格式对但日子不存在（例如 2 月 30 日）也要拒绝，
+ * 否则这些日期会永久留在日汇总里，也会占据近期列表的位置。
+ * @param value - 原始值。
+ * @param name - 字段名。
+ * @returns `YYYY-MM-DD`。
+ */
+/**
+ * 判断一个字符串是不是真实存在的日历日期。
+ * @param text - 待检查的字符串。
+ * @returns 是否合法。
+ */
+export function isRealDay(text: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  if (match === null) return false
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])]
+  const date = new Date(year, month - 1, day)
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
+}
+
+function requireDay(value: unknown, name: string): string {
+  const text = requireString(value, name)
+  if (!isRealDay(text)) throw new Error(`${name} 必须是一个真实存在的 YYYY-MM-DD 日期`)
+  return text
+}
+
+function parseBlock(value: unknown): IngestBlock {
+  const delta = requireCount(field(value, 'delta'), 'block.delta', 0, 10_000_000)
+  // 零增量不携带任何信息，让它进来只会写出一条空记录。
+  if (delta === 0) throw new Error('block.delta 不能为 0')
+  return {
+    key: requireString(field(value, 'key'), 'block.key'),
+    message: requireString(field(value, 'message'), 'block.message'),
+    chars: requireInteger(field(value, 'chars'), 'block.chars', 1, 10_000_000),
+    delta,
+    roundId: requireString(field(value, 'roundId'), 'block.roundId'),
+  }
+}
+
+/**
+ * 校验一次上报。任何一处不合法都抛错，由路由转成 400。
+ * @param body - 已解析的请求体。
+ * @returns 校验通过的上报。
+ */
+export function parseIngest(body: unknown): IngestBatch {
+  const blocks = field(body, 'blocks')
+  if (!Array.isArray(blocks) || blocks.length > 5000) {
+    throw new Error('blocks 必须是数组且不超过 5000 条')
+  }
+  const day = requireDay(field(body, 'day'), 'day')
+  return {
+    batchId: requireString(field(body, 'batchId'), 'batchId'),
+    day,
+    slot: requireInteger(field(body, 'slot'), 'slot', 0, SLOTS_PER_DAY - 1),
+    blocks: blocks.map(parseBlock),
+    typedChars: requireCount(field(body, 'typedChars'), 'typedChars', 0, 10_000_000),
+    visibleMs: requireCount(field(body, 'visibleMs'), 'visibleMs', 0, 86_400_000),
+    switches: requireInteger(field(body, 'switches'), 'switches', 0, 10_000),
+  }
+}
+
+/**
+ * 把毫秒时刻归属到当天的 5 分钟桶。
+ * @param date - 本地时间。
+ * @returns 0 到 287 之间。
+ */
+export function slotOf(date: Date): number {
+  return Math.floor((date.getHours() * 60 + date.getMinutes()) / 5)
+}
+
+/**
+ * 本地日期键。
+ * @param date - 本地时间。
+ * @returns `YYYY-MM-DD`。
+ */
+export function dayKeyOf(date: Date): string {
+  const year = date.getFullYear()
+  const month = `${date.getMonth() + 1}`.padStart(2, '0')
+  const day = `${date.getDate()}`.padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
