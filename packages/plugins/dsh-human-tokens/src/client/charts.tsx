@@ -1,116 +1,84 @@
-import { useState } from 'react'
-import type { KeyboardEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent, PointerEvent } from 'react'
 import type { DatedStats, SlotStats } from '../host/stats.ts'
 import { compact } from './format.ts'
 import { slotOf } from './time.ts'
 
 /** 一天有多少个 5 分钟桶，与 Host 端一致。 */
 const SLOTS_PER_DAY = 288
-
+/** 每个小时的桶数。 */
 const SLOTS_PER_HOUR = 12
+/** 平滑窗口，3 个 5 分钟桶 = 15 分钟。 */
+const SMOOTH_SLOTS = 3
+/** 默认窗口，36 个桶 = 3 小时。 */
+const DEFAULT_SPAN = 36
+/** 缩放档位，单位是 5 分钟桶。 */
+export const ZOOM_SPANS: readonly number[] = [12, 24, 36, 48, 72, 96, 144, SLOTS_PER_DAY]
 
-/** 折线图的逻辑尺寸，viewBox 等比缩放适配容器。 */
 const WIDTH = 100
 const HEIGHT = 24
 
-/** 可选的时间窗，单位小时。 */
-export const RANGE_HOURS = [1, 2, 6, 24] as const
-
-/** 曲线当前展示的闭区间桶范围。 */
-export interface ChartWindow {
-  readonly start: number
-  readonly end: number
-  /** 选中的预设小时数，自动时为覆盖数据所需的最小档位。 */
-  readonly hours: number
-}
-
-/** 读入、回读、输入各自的颜色，取主题里的图表与状态色。 */
 const COLORS = {
   read: 'var(--dsw-alias-chart-messages)',
-  miss: 'var(--dsw-alias-state-warn-primary)',
+  reread: 'var(--dsw-alias-state-warn-primary)',
   typed: 'var(--dsw-alias-state-success-primary)',
 } as const
 
-/**
- * 把一天的 5 分钟桶铺成按时间排序的数组。缺失的桶补零。
- * @param slots - Host 返回的稀疏桶。
- * @returns 长度为 288 的读入数组。
- */
-export function slotValues(slots: readonly SlotStats[]): number[] {
+/** 曲线当前展示的桶范围。 */
+export interface Viewport {
+  readonly start: number
+  readonly span: number
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+function slotSeries(slots: readonly SlotStats[], pick: (slot: SlotStats) => number): number[] {
   const values = Array.from({ length: SLOTS_PER_DAY }, () => 0)
   for (const slot of slots) {
-    if (slot.slot >= 0 && slot.slot < SLOTS_PER_DAY) values[slot.slot] = slot.readChars
+    if (slot.slot >= 0 && slot.slot < SLOTS_PER_DAY) values[slot.slot] = pick(slot)
   }
   return values
 }
 
-/**
- * 输入量的 5 分钟序列。
- * @param slots - Host 返回的稀疏桶。
- * @returns 长度为 288 的输入数组。
- */
+/** 5 分钟读入序列。 */
+export function slotReadValues(slots: readonly SlotStats[]): number[] {
+  return slotSeries(slots, slot => slot.readChars)
+}
+
+/** 5 分钟回读序列。 */
+export function slotRereadValues(slots: readonly SlotStats[]): number[] {
+  return slotSeries(slots, slot => slot.rereadChars)
+}
+
+/** 5 分钟输入序列。 */
 export function slotTypedValues(slots: readonly SlotStats[]): number[] {
-  const values = Array.from({ length: SLOTS_PER_DAY }, () => 0)
-  for (const slot of slots) {
-    if (slot.slot >= 0 && slot.slot < SLOTS_PER_DAY) values[slot.slot] = slot.typedChars
-  }
-  return values
+  return slotSeries(slots, slot => slot.typedChars)
 }
 
 /**
- * 把数值序列换算成折线点。纵轴按当前最大值归一化，全零时画在底线。
- * @param values - 纵轴数值，等距排列。
- * @param width - 逻辑宽度。
- * @param height - 逻辑高度。
- * @returns SVG 需要的点串。
+ * 把日期键换算成连续日期序号，用于比较与加减。
+ * @param day - YYYY-MM-DD。
+ * @returns UTC 日序号。
  */
-export function polylinePoints(values: readonly number[], width: number, height: number): string {
-  if (values.length === 0) return ''
-  const max = Math.max(...values, 1)
-  const step = values.length === 1 ? 0 : width / (values.length - 1)
-  return values
-    .map((value, index) => `${(index * step).toFixed(2)},${(height - (value / max) * height).toFixed(2)}`)
-    .join(' ')
-}
-
-/**
- * 对序列做居中滑动平均，让 5 分钟桶的毛刺变成可读的曲线。
- * 只在调用方给出的序列内部平均：窗口边缘按实际可用的邻居计算，窗口外与未来的桶都不参与。
- * @param values - 序列，通常已经是当前窗口的切片。
- * @param window - 取平均的桶数，默认 3 即 15 分钟。
- * @returns 等长的新序列。
- */
-export function smooth(values: readonly number[], window = 3): number[] {
-  const radius = Math.floor(window / 2)
-  return values.map((_, index) => {
-    let sum = 0
-    let count = 0
-    for (let offset = -radius; offset <= radius; offset += 1) {
-      const value = values[index + offset]
-      if (value === undefined) continue
-      sum += value
-      count += 1
-    }
-    return count === 0 ? 0 : sum / count
-  })
+function dayNumber(day: string): number {
+  const [year, month, rest] = day.split('-').map(Number)
+  return Date.UTC(year ?? 0, (month ?? 1) - 1, rest ?? 1) / 86_400_000
 }
 
 /**
  * 生成以某天结尾、连续 count 天的日期键，按时间正序。
- * Host 只返回有记录的天，这里补齐空天，柱状图才能保持固定宽度。
  * @param today - 结束日期键。
  * @param count - 天数，默认 7。
  * @returns YYYY-MM-DD 列表。
  */
 export function dayKeysEndingAt(today: string, count = 7): string[] {
-  const [year, month, dayOfMonth] = today.split('-').map(Number)
-  const base = new Date(year ?? 0, (month ?? 1) - 1, dayOfMonth ?? 1)
+  const base = dayNumber(today)
   const keys: string[] = []
   for (let offset = count - 1; offset >= 0; offset -= 1) {
-    const day = new Date(base.getFullYear(), base.getMonth(), base.getDate() - offset)
-    const monthText = `${day.getMonth() + 1}`.padStart(2, '0')
-    const dayText = `${day.getDate()}`.padStart(2, '0')
-    keys.push(`${day.getFullYear()}-${monthText}-${dayText}`)
+    const day = new Date((base - offset) * 86_400_000)
+    keys.push(day.toISOString().slice(0, 10))
   }
   return keys
 }
@@ -119,7 +87,7 @@ export function dayKeysEndingAt(today: string, count = 7): string[] {
 export interface DailyBucket {
   readonly day: string
   readonly readChars: number
-  readonly missChars: number
+  readonly rereadChars: number
   readonly typedChars: number
 }
 
@@ -137,7 +105,7 @@ export function dailyBuckets(days: readonly DatedStats[], today: string, period:
     return {
       day,
       readChars: row?.readChars ?? 0,
-      missChars: row?.missChars ?? 0,
+      rereadChars: row?.rereadChars ?? 0,
       typedChars: row?.typedChars ?? 0,
     }
   })
@@ -156,163 +124,229 @@ export function slotLabel(slot: number): string {
 }
 
 /**
- * 选出要展示的时间窗。自动模式以现在为终点，取覆盖今天已有数据所需的最小预设档位；
- * 全天无数据时退回 1 小时，避免把一整天的空白铺开。
- * @param values - 一整天 288 个桶的活动量，两条曲线通常取它们的和。
- * @param nowSlot - 当前桶序号。
- * @param hours - 指定的窗口小时数；省略时自动。
- * @returns 闭区间桶范围与生效的小时档位。
+ * 过去 15 分钟的平滑值。已完成桶取自己和前两个桶的平均，
+ * 当前桶按已经过去的时间比例加权，窗口两端只计实际经过的部分。
+ * @param values - 一整天的序列。
+ * @param currentSlot - 当前桶序号。
+ * @param progress - 当前桶已经过去的比例，0 到 1。
+ * @returns 等长的新序列，当前桶之后为零。
  */
-export function pickWindow(values: readonly number[], nowSlot: number, hours?: number): ChartWindow {
-  let firstActive = -1
-  let lastActive = -1
-  for (const [index, value] of values.entries()) {
-    if (value <= 0) continue
-    if (firstActive === -1) firstActive = index
-    lastActive = index
+export function smoothSlots(values: readonly number[], currentSlot: number, progress: number): number[] {
+  const result = Array.from({ length: values.length }, () => 0)
+  const last = Math.min(currentSlot, values.length - 1)
+  for (let index = 0; index <= last; index += 1) {
+    if (index < last) {
+      let sum = 0
+      let count = 0
+      for (let offset = 0; offset < SMOOTH_SLOTS; offset += 1) {
+        const source = index - offset
+        if (source < 0) break
+        sum += values[source] ?? 0
+        count += 1
+      }
+      result[index] = count > 0 ? sum / count : 0
+      continue
+    }
+    // 窗口是截至现在的一整段 15 分钟：当前桶的值只覆盖已过去的部分，直接累加计数；
+    // 再往前三个桶只取窗口还覆盖到的部分，最后除以窗口长度得到平均桶速。
+    let sum = 0
+    for (let offset = 0; offset <= SMOOTH_SLOTS - 1; offset += 1) {
+      const source = index - offset
+      if (source < 0) break
+      sum += values[source] ?? 0
+    }
+    if (index >= SMOOTH_SLOTS) sum += (values[index - SMOOTH_SLOTS] ?? 0) * (1 - progress)
+    const duration = index >= SMOOTH_SLOTS ? SMOOTH_SLOTS : index + progress
+    result[index] = duration > 0 ? sum / duration : 0
   }
-  // 时钟偏差可能让今天的桶落在未来，终点取两者较大者。
-  const end = Math.min(SLOTS_PER_DAY - 1, Math.max(nowSlot, lastActive))
-  if (hours !== undefined) {
-    const start = Math.max(0, end - hours * SLOTS_PER_HOUR + 1)
-    return { start, end, hours }
+  return result
+}
+/**
+ * 默认视口：以某桶为中心取 3 小时，贴边时向内收。
+ * @param center - 中心桶序号。
+ * @returns 视口。
+ */
+export function defaultViewport(center: number): Viewport {
+  return {
+    start: clamp(Math.round(center - DEFAULT_SPAN / 2), 0, SLOTS_PER_DAY - DEFAULT_SPAN),
+    span: DEFAULT_SPAN,
   }
-  if (firstActive === -1) {
-    const start = Math.max(0, end - SLOTS_PER_HOUR + 1)
-    return { start, end, hours: 1 }
-  }
-  const needed = end - firstActive + 1
-  const chosen = RANGE_HOURS.find(candidate => candidate * SLOTS_PER_HOUR >= needed) ?? 24
-  const start = Math.max(0, end - chosen * SLOTS_PER_HOUR + 1)
-  return { start, end, hours: chosen }
 }
 
 /**
- * 把指针在绘图区的相对横坐标换算成桶下标。
- * @param ratio - 相对横坐标，0 到 1。
- * @param count - 当前窗口桶数。
- * @returns 桶下标；只有一桶时恒为 0。
+ * 按档位缩放视口，用光标或选中点在视口中的比例作为锚点。
+ * @param viewport - 当前视口。
+ * @param steps - 正数缩小范围（档位变大），负数放大。
+ * @param ratio - 锚点在视口中的横向比例。
+ * @param currentSlot - 当前桶序号，保证起始桶不晚于现在。
+ * @returns 新视口。
  */
-export function indexAtRatio(ratio: number, count: number): number {
-  if (count <= 1) return 0
-  const clamped = Math.min(1, Math.max(0, ratio))
-  return Math.min(count - 1, Math.round(clamped * (count - 1)))
+export function zoomViewport(viewport: Viewport, steps: number, ratio: number, currentSlot: number): Viewport {
+  const found = ZOOM_SPANS.indexOf(viewport.span)
+  const currentIndex = found >= 0 ? found : ZOOM_SPANS.indexOf(DEFAULT_SPAN)
+  const nextSpan = ZOOM_SPANS[clamp(currentIndex + steps, 0, ZOOM_SPANS.length - 1)] ?? viewport.span
+  if (nextSpan === viewport.span) return viewport
+  const clampedRatio = clamp(ratio, 0, 1)
+  const anchor = viewport.start + clampedRatio * viewport.span
+  const upper = Math.max(0, Math.min(SLOTS_PER_DAY - nextSpan, currentSlot))
+  const nextStart = clamp(Math.round(anchor - clampedRatio * nextSpan), 0, upper)
+  return { start: nextStart, span: nextSpan }
 }
 
-const RANGE_OPTIONS: readonly { readonly hours?: number; readonly label: string }[] = [
-  { label: '自动' },
-  ...RANGE_HOURS.map(hours => ({ hours, label: `${hours}h` })),
-]
+/**
+ * 视口里可以选中的最后一个桶，不能落在未来。
+ * @param viewport - 视口。
+ * @param currentSlot - 当前桶序号。
+ * @returns 最后一个可选桶；整个视口都在未来时返回 -1。
+ */
+function selectableEnd(viewport: Viewport, currentSlot: number): number {
+  return Math.min(viewport.start + viewport.span - 1, currentSlot)
+}
+
+function ratioAt(clientX: number, rect: DOMRect): number {
+  return rect.width <= 0 ? 0 : (clientX - rect.left) / rect.width
+}
+
+/**
+ * 把视口里的相对横坐标换算成可选的桶。与绘图的 (span - 1) 等距坐标保持一致，
+ * 结果裁剪到已经发生的桶。
+ * @param viewport - 当前视口。
+ * @param currentSlot - 当前桶序号。
+ * @param ratio - 相对横坐标，0 到 1。
+ * @returns 桶序号；视口全在未来时 undefined。
+ */
+export function slotAtRatio(viewport: Viewport, currentSlot: number, ratio: number): number | undefined {
+  const last = selectableEnd(viewport, currentSlot)
+  if (last < viewport.start) return undefined
+  const offset = Math.round(clamp(ratio, 0, 1) * (viewport.span - 1))
+  return clamp(viewport.start + offset, viewport.start, last)
+}
+
+interface LineSeries {
+  readonly label: string
+  readonly color: string
+  /** 已经平滑过的整日序列。 */
+  readonly values: readonly number[]
+}
 
 interface LineChartProps {
   readonly title: string
-  readonly values: readonly number[]
-  readonly view: ChartWindow
-  readonly color: string
   readonly unit: string
-  readonly today: string
-  /** 只有第一张图渲染时间范围控件。 */
-  readonly rangeControl?: {
-    readonly range: number | undefined
-    readonly setRange: (hours: number | undefined) => void
-  }
+  readonly series: readonly LineSeries[]
+  readonly viewport: Viewport
+  readonly currentSlot: number
+  readonly selectedSlot: number | undefined
+  readonly onSelect: (slot: number) => void
+  readonly onWheelZoom: (steps: number, ratio: number) => void
 }
 
 /**
- * 一条 5 分钟曲线。窗口内平滑，悬停与方向键查看桶的原始值。
+ * 一条多序列的 5 分钟曲线，横轴是当前缩放视口，悬停、点击和方向键都能选点。
  */
 function LineChart(props: LineChartProps) {
-  const [hover, setHover] = useState<{ day: string; slot: number } | undefined>(undefined)
-  const visible = props.values.slice(props.view.start, props.view.end + 1)
-  const visibleSmoothed = smooth(visible)
-  const count = visible.length
-  const max = Math.max(...visible, 0)
-  const scaledMax = Math.max(...visibleSmoothed, 0)
-  const yOf = (value: number): number => HEIGHT - (value / Math.max(scaledMax, 1)) * HEIGHT
-  const single = count <= 1
-  const singleY = yOf(visibleSmoothed[0] ?? 0)
-  const points = single
-    ? `0,${singleY} ${WIDTH},${singleY}`
-    : polylinePoints(visibleSmoothed, WIDTH, HEIGHT)
-  const area = single
-    ? `0,${HEIGHT} 0,${singleY} ${WIDTH},${singleY} ${WIDTH},${HEIGHT}`
-    : `0,${HEIGHT} ${points} ${WIDTH},${HEIGHT}`
-  const peakIndex = max > 0 ? visible.indexOf(max) : -1
-  // 悬停按日期加绝对桶号记录，切换时间窗或跨日刷新后不会落到别的时刻。
-  const hoverSlot = hover !== undefined && hover.day === props.today
-    && hover.slot >= props.view.start && hover.slot <= props.view.end
-    ? hover.slot
-    : undefined
-  const hoverIndex = hoverSlot === undefined ? undefined : hoverSlot - props.view.start
-  const hint = hoverIndex === undefined
-    ? (peakIndex === -1
-      ? '这段时间暂无记录'
-      : `峰值 ${compact(max)} ${props.unit} · ${slotLabel(props.view.start + peakIndex)}`)
-    : `${slotLabel(props.view.start + hoverIndex)} · ${compact(visible[hoverIndex] ?? 0)} ${props.unit}`
-  const xOf = (index: number): number => (count <= 1 ? WIDTH / 2 : (index / (count - 1)) * WIDTH)
-  const setSlot = (slot: number): void => {
-    setHover({
-      day: props.today,
-      slot: Math.min(props.view.end, Math.max(props.view.start, slot)),
-    })
+  const svgRef = useRef<SVGSVGElement | null>(null)
+  const wheelAccum = useRef(0)
+  const lastPointer = useRef(0)
+  const latest = useRef(props)
+  latest.current = props
+  const { viewport, currentSlot } = props
+  const endSelectable = selectableEnd(viewport, currentSlot)
+  const visibleStart = viewport.start
+  const visibleEnd = Math.min(viewport.start + viewport.span, currentSlot + 1)
+  const selected = props.selectedSlot
+  const max = Math.max(1, ...props.series.flatMap(series =>
+    series.values.slice(visibleStart, Math.max(visibleEnd, visibleStart))))
+  const xFor = (slot: number): number => (viewport.span <= 1
+    ? 0
+    : ((slot - viewport.start) / (viewport.span - 1)) * WIDTH)
+  const pointsOf = (values: readonly number[]): string => {
+    if (visibleEnd <= visibleStart) return ''
+    return Array.from({ length: visibleEnd - visibleStart }, (_, offset) => {
+      const slot = visibleStart + offset
+      const y = HEIGHT - ((values[slot] ?? 0) / max) * HEIGHT
+      return `${xFor(slot).toFixed(2)},${y.toFixed(2)}`
+    }).join(' ')
   }
-  const moveHover = (direction: number): void => {
-    setSlot((hoverSlot ?? props.view.end) + direction)
+  const select = (ratio: number): void => {
+    const slot = slotAtRatio(viewport, currentSlot, ratio)
+    if (slot === undefined || slot === selected) return
+    props.onSelect(slot)
   }
+  const selectAt = (event: PointerEvent<SVGSVGElement>): void => {
+    select(ratioAt(event.clientX, event.currentTarget.getBoundingClientRect()))
+  }
+  const onPointerMove = (event: PointerEvent<SVGSVGElement>): void => {
+    const now = Date.now()
+    if (now - lastPointer.current < 80) return
+    lastPointer.current = now
+    selectAt(event)
+  }
+  useEffect(() => {
+    const node = svgRef.current
+    if (node === null) return undefined
+    // React 把 wheel 当被动监听，只能挂原生监听才能阻止面板跟着滚动。
+    const onWheel = (event: WheelEvent): void => {
+      event.preventDefault()
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1
+      wheelAccum.current += event.deltaY * unit
+      if (Math.abs(wheelAccum.current) < 40) return
+      const steps = wheelAccum.current > 0 ? 1 : -1
+      wheelAccum.current = 0
+      const rect = node.getBoundingClientRect()
+      latest.current.onWheelZoom(steps, ratioAt(event.clientX, rect))
+    }
+    node.addEventListener('wheel', onWheel, { passive: false })
+    return () => { node.removeEventListener('wheel', onWheel) }
+  }, [])
   const onKey = (event: KeyboardEvent<SVGSVGElement>): void => {
-    if (event.key === 'ArrowLeft') moveHover(-1)
-    else if (event.key === 'ArrowRight') moveHover(1)
-    else if (event.key === 'Home') setSlot(props.view.start)
-    else if (event.key === 'End') setSlot(props.view.end)
+    if (endSelectable < viewport.start) return
+    const current = selected ?? endSelectable
+    let next: number
+    if (event.key === 'ArrowLeft') next = current - 1
+    else if (event.key === 'ArrowRight') next = current + 1
+    else if (event.key === 'Home') next = viewport.start
+    else if (event.key === 'End') next = endSelectable
     else return
     event.preventDefault()
+    props.onSelect(clamp(next, viewport.start, endSelectable))
   }
-  const label = `${props.title}，${slotLabel(props.view.start)} 到 ${slotLabel(props.view.end)}${peakIndex === -1
-    ? '，这段时间暂无记录'
-    : `，峰值 ${compact(max)} ${props.unit} 出现在 ${slotLabel(props.view.start + peakIndex)}`}`
+  const selectedText = selected === undefined
+    ? ''
+    : props.series.map(series => `${series.label} ${compact(series.values[selected] ?? 0)} ${props.unit}`).join(' · ')
+  const label = `${props.title}，${slotLabel(viewport.start)} 到 ${slotLabel(viewport.start + viewport.span - 1)}`
+    + (selected === undefined ? '' : `，选中 ${slotLabel(selected)} ${selectedText}`)
   return (
     <div className='ht-chart'>
       <div className='ht-chartHead'>
         <div className='ht-chartTitleBlock'>
           <span className='ht-chartTitle'>{props.title}</span>
-          <span className='ht-chartHint' aria-live='polite'>{hint}</span>
+          <span className='ht-chartHint' aria-live='polite'>
+            {selected === undefined ? `${slotLabel(viewport.start)} 到 ${slotLabel(viewport.start + viewport.span - 1)}` : `${slotLabel(selected)} · ${selectedText}`}
+          </span>
         </div>
-        {props.rangeControl === undefined
-          ? null
-          : (
-            <div className='ht-ranges' role='group' aria-label='时间范围'>
-              {RANGE_OPTIONS.map(option => (
-                <button
-                  key={option.label}
-                  type='button'
-                  className='ht-range'
-                  aria-pressed={props.rangeControl?.range === option.hours}
-                  title={option.hours === undefined ? '自动聚焦有记录的时间段' : `展示最近 ${option.hours} 小时`}
-                  onClick={() => {
-                    props.rangeControl?.setRange(option.hours)
-                    setHover(undefined)
-                  }}
-                >{option.label}</button>
-              ))}
-            </div>
-          )}
       </div>
+      {props.series.length > 1
+        ? (
+          <div className='ht-legend'>
+            {props.series.map(series => (
+              <span className='ht-legendItem' key={series.label}>
+                <span className='ht-legendDot' style={{ background: series.color }} />
+                {series.label}
+              </span>
+            ))}
+          </div>
+        )
+        : null}
       <div className='ht-chartFrame'>
         <svg
+          ref={svgRef}
           viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-          role='img'
-          tabIndex={0}
+          role='group'
           aria-label={label}
+          tabIndex={0}
+          onPointerMove={onPointerMove}
+          onClick={selectAt}
           onKeyDown={onKey}
-          onMouseMove={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect()
-            if (rect.width <= 0) return
-            setHover({
-              day: props.today,
-              slot: props.view.start + indexAtRatio((event.clientX - rect.left) / rect.width, count),
-            })
-          }}
-          onMouseLeave={() => { setHover(undefined) }}
         >
           {[0.25, 0.5, 0.75].map(ratio => (
             <line
@@ -325,49 +359,51 @@ function LineChart(props: LineChartProps) {
             x1='0' x2={WIDTH} y1={HEIGHT} y2={HEIGHT}
             stroke='var(--dsw-alias-border-l2)' strokeWidth='0.5' vectorEffect='non-scaling-stroke'
           />
-          <polygon points={area} fill={props.color} fillOpacity='0.14' />
-          <polyline
-            points={points}
-            fill='none'
-            stroke={props.color}
-            strokeWidth='0.7'
-            vectorEffect='non-scaling-stroke'
-            strokeLinejoin='round'
-            strokeLinecap='round'
-          />
-          {hoverIndex === undefined ? null : (
+          {props.series.map(series => (
+            <polyline
+              key={series.label}
+              points={pointsOf(series.values)}
+              fill='none'
+              stroke={series.color}
+              strokeWidth='0.7'
+              vectorEffect='non-scaling-stroke'
+              strokeLinejoin='round'
+              strokeLinecap='round'
+            />
+          ))}
+          {selected === undefined || visibleEnd <= visibleStart ? null : (
             <g>
               <line
-                x1={xOf(hoverIndex)} x2={xOf(hoverIndex)} y1='0' y2={HEIGHT}
+                x1={xFor(selected)} x2={xFor(selected)} y1='0' y2={HEIGHT}
                 stroke='var(--dsw-alias-border-l3)' strokeWidth='0.4' strokeDasharray='1 1' vectorEffect='non-scaling-stroke'
               />
-              <circle
-                cx={xOf(hoverIndex)}
-                cy={yOf(visibleSmoothed[hoverIndex] ?? 0)}
-                r='0.9'
-                fill={props.color}
-                stroke='var(--dsw-alias-bg-layer-2)'
-                strokeWidth='0.35'
-              />
+              {props.series.map(series => (
+                <circle
+                  key={series.label}
+                  cx={xFor(selected)}
+                  cy={HEIGHT - ((series.values[selected] ?? 0) / max) * HEIGHT}
+                  r='0.9'
+                  fill={series.color}
+                  stroke='var(--dsw-alias-bg-layer-2)'
+                  strokeWidth='0.35'
+                />
+              ))}
             </g>
           )}
         </svg>
-        {max === 0 ? <div className='ht-chartEmpty'>这段时间暂无记录</div> : null}
+        {max <= 1 && props.series.every(series => series.values.every(value => value === 0))
+          ? <div className='ht-chartEmpty'>这段时间暂无记录</div>
+          : null}
       </div>
       <div className='ht-chartAxis'>
-        <span>{slotLabel(props.view.start)}</span>
-        <span>{slotLabel(Math.floor((props.view.start + props.view.end) / 2))}</span>
-        <span>{slotLabel(props.view.end)}</span>
+        <span>{slotLabel(viewport.start)}</span>
+        <span>{slotLabel(viewport.start + Math.floor(viewport.span / 2))}</span>
+        <span>{slotLabel(viewport.start + viewport.span - 1)}</span>
       </div>
     </div>
   )
 }
 
-/**
- * 把日期键换成 MM-DD 短标签。
- * @param day - YYYY-MM-DD。
- * @returns 补零后的短日期。
- */
 function shortDay(day: string): string {
   return `${day.slice(5, 7)}-${day.slice(8, 10)}`
 }
@@ -383,16 +419,12 @@ interface DailyChartProps {
   readonly buckets: readonly DailyBucket[]
   readonly today: string
   readonly series: readonly DailySeries[]
-  /** 第一张日趋势图渲染周期切换。 */
   readonly periodControl?: {
     readonly period: number
     readonly setPeriod: (period: 7 | 30) => void
   }
 }
 
-/**
- * 日趋势柱状图。多个系列堆叠，只有起止与刻度位置显示日期标签，方向键逐日读数。
- */
 function DailyChart(props: DailyChartProps) {
   const [hover, setHover] = useState<string | undefined>(undefined)
   const { buckets, series } = props
@@ -421,7 +453,6 @@ function DailyChart(props: DailyChartProps) {
     event.preventDefault()
     setHover(buckets[Math.min(buckets.length - 1, Math.max(0, next))]?.day)
   }
-  // 三十天视图标签会挤在一起，只标起点、每五天和今天。
   const labelStep = dense ? 5 : 1
   return (
     <div className='ht-chart'>
@@ -515,36 +546,96 @@ function DailyChart(props: DailyChartProps) {
 }
 
 /**
- * 图表视图：今日读入与输入两条曲线共用时间范围，日趋势支持 7 天与 30 天。
+ * 图表视图：今日读入与输入两条曲线共用缩放视口与选中点，日趋势支持 7/30 天。
  * @param props - 完整汇总。
  */
 export function Charts(props: { readonly slots: readonly SlotStats[]; readonly days: readonly DatedStats[]; readonly today: string }) {
-  const [range, setRange] = useState<number | undefined>(undefined)
+  const now = new Date()
+  const currentSlot = slotOf(now)
+  const progress = (now.getMinutes() % 5) / 5
+  const readRaw = slotReadValues(props.slots)
+  const rereadRaw = slotRereadValues(props.slots)
+  const typedRaw = slotTypedValues(props.slots)
+  const read = smoothSlots(readRaw, currentSlot, progress)
+  const reread = smoothSlots(rereadRaw, currentSlot, progress)
+  const typed = smoothSlots(typedRaw, currentSlot, progress)
+  let lastActive = -1
+  for (let slot = 0; slot < SLOTS_PER_DAY; slot += 1) {
+    if ((readRaw[slot] ?? 0) > 0 || (rereadRaw[slot] ?? 0) > 0 || (typedRaw[slot] ?? 0) > 0) lastActive = slot
+  }
+  const [pinned, setPinned] = useState<Viewport | undefined>(undefined)
+  const [selectedState, setSelected] = useState<number | undefined>(undefined)
+  // 跨日刷新后昨天的视口与选点没有意义，重置回今天的默认视图。
+  useEffect(() => {
+    setPinned(undefined)
+    setSelected(undefined)
+  }, [props.today])
+  const viewport = pinned ?? defaultViewport(lastActive >= 0 ? lastActive : currentSlot)
+  const endSelectable = selectableEnd(viewport, currentSlot)
+  const selected = endSelectable < viewport.start
+    ? undefined
+    : clamp(selectedState ?? (lastActive >= 0 ? lastActive : currentSlot), viewport.start, endSelectable)
+  const select = (slot: number): void => {
+    setSelected(slot)
+    setPinned(current => current ?? viewport)
+  }
+  const zoomBy = (steps: number, ratio: number): void => {
+    const next = zoomViewport(viewport, steps, ratio, currentSlot)
+    if (next === viewport) return
+    setPinned(next)
+    const anchor = selected ?? currentSlot
+    const nextEnd = selectableEnd(next, currentSlot)
+    if (nextEnd >= next.start) {
+      setSelected(clamp(anchor, next.start, nextEnd))
+    }
+  }
+  const zoomStep = (steps: number): void => {
+    const anchor = selected ?? endSelectable
+    const ratio = viewport.span <= 1 ? 0 : (anchor - viewport.start + 0.5) / viewport.span
+    zoomBy(steps, ratio)
+  }
+  const spanLabel = `${viewport.span / SLOTS_PER_HOUR} 小时`
+  const chartProps = {
+    viewport,
+    currentSlot,
+    selectedSlot: selected,
+    onSelect: select,
+    onWheelZoom: zoomBy,
+  }
   const [period, setPeriod] = useState<7 | 30>(7)
-  const readValues = slotValues(props.slots)
-  const typedValues = slotTypedValues(props.slots)
-  // 自动窗口要覆盖任一系列的活动，否则只有输入时会看不到曲线。
-  const combined = readValues.map((value, index) => value + (typedValues[index] ?? 0))
-  const view = pickWindow(combined, slotOf(new Date()), range)
   const buckets = dailyBuckets(props.days, props.today, period)
   return (
     <div>
+      <div className='ht-zoomRow'>
+        <button
+          type='button'
+          className='ht-zoomButton'
+          aria-label='扩大时间范围'
+          onClick={() => { zoomStep(1) }}
+        >缩小</button>
+        <span className='ht-zoomSpan'>{spanLabel}</span>
+        <button
+          type='button'
+          className='ht-zoomButton'
+          aria-label='缩小时间范围'
+          onClick={() => { zoomStep(-1) }}
+        >放大</button>
+        <span className='ht-zoomHint'>曲线和读数都是 15 分钟平滑值，不是原始 5 分钟桶</span>
+      </div>
       <LineChart
+        {...chartProps}
         title='今日读入'
-        values={readValues}
-        view={view}
-        color={COLORS.read}
         unit='huk'
-        today={props.today}
-        rangeControl={{ range, setRange }}
+        series={[
+          { label: '首次阅读', color: COLORS.read, values: read },
+          { label: '回读', color: COLORS.reread, values: reread },
+        ]}
       />
       <LineChart
+        {...chartProps}
         title='今日输入'
-        values={typedValues}
-        view={view}
-        color={COLORS.typed}
         unit='字'
-        today={props.today}
+        series={[{ label: '人类输入', color: COLORS.typed, values: typed }]}
       />
       <DailyChart
         title='每日阅读'
@@ -552,7 +643,7 @@ export function Charts(props: { readonly slots: readonly SlotStats[]; readonly d
         today={props.today}
         series={[
           { label: '首次阅读', color: COLORS.read, value: bucket => bucket.readChars },
-          { label: '回读', color: COLORS.miss, value: bucket => bucket.missChars },
+          { label: '回读', color: COLORS.reread, value: bucket => bucket.rereadChars },
         ]}
         periodControl={{ period, setPeriod }}
       />

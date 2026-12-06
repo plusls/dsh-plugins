@@ -37,11 +37,11 @@ export interface IngestBody {
   readonly day: string
   readonly slot: number
   readonly blocks: readonly {
-    key: string; message: string; sessionId: string; chars: number; delta: number; roundId: string; project: string
+    key: string; message: string; sessionId: string; chars: number; delta: number; activeMs: number; roundId: string; project: string
   }[]
+  readonly produced: readonly { message: string; chars: number }[]
   readonly typedChars: number
   readonly activeTypingMs: number
-  readonly visibleMs: number
   readonly switches: number
 }
 
@@ -78,11 +78,21 @@ export function mergePending(left: PendingReading, right: PendingReading): Pendi
     const existing = blocks.get(block.key)
     blocks.set(block.key, existing === undefined
       ? block
-      : { ...existing, chars: Math.max(existing.chars, block.chars), delta: existing.delta + block.delta })
+      : {
+          ...existing,
+          chars: Math.max(existing.chars, block.chars),
+          delta: existing.delta + block.delta,
+          activeMs: existing.activeMs + block.activeMs,
+        })
+  }
+  const produced = new Map(left.produced.map(entry => [entry.message, entry]))
+  for (const entry of right.produced) {
+    const existing = produced.get(entry.message)
+    produced.set(entry.message, existing === undefined || entry.chars > existing.chars ? entry : existing)
   }
   return {
-    blocks: [...blocks.values()].filter(block => block.delta > 0),
-    visibleMs: left.visibleMs + right.visibleMs,
+    blocks: [...blocks.values()].filter(block => block.delta > 0 || block.activeMs > 0),
+    produced: [...produced.values()],
     switches: left.switches + right.switches,
   }
 }
@@ -94,7 +104,8 @@ export function mergePending(left: PendingReading, right: PendingReading): Pendi
  * @returns 是否没有任何内容需要上报。
  */
 export function isEmptyBatch(pending: PendingReading, typedChars: number): boolean {
-  return pending.blocks.length === 0 && pending.visibleMs === 0 && pending.switches === 0 && typedChars === 0
+  return pending.blocks.length === 0 && pending.produced.length === 0
+    && pending.switches === 0 && typedChars === 0
 }
 
 /**
@@ -123,12 +134,14 @@ export function buildBody(
       sessionId: block.sessionId,
       chars: block.chars,
       delta: block.delta,
+      activeMs: block.activeMs,
       roundId: block.roundId,
       project: projectOf(block.sessionId),
     })),
+    produced: pending.produced.map(entry => ({ message: entry.message, chars: entry.chars })),
     typedChars,
     activeTypingMs,
-    visibleMs: pending.visibleMs,
+
     switches: pending.switches,
   }
 }
@@ -151,7 +164,7 @@ export interface UploaderOptions {
   takePending(): PendingReading
   /** 确认这一批已经送达。 */
   commit(taken: PendingReading): void
-  /** 上报成功后的回调，参数是 Host 返回的最新汇总。 */
+  /** 上报成功后的回调，参数是 Host 响应里的最新汇总。 */
   onStats(stats: unknown): void
   /** 上报失败时的回调，用于界面显示连接状态。 */
   onFailure(): void

@@ -13,6 +13,9 @@ const COMPOSER_INPUT = '[data-composer-input]'
 /** 扣除粘贴额度后仍达到这个长度的增量视为粘贴、程序化插入或草稿恢复，不计输入。 */
 export const PASTE_THRESHOLD = 20
 
+/** 粘贴额度只在粘贴后这么久内的修订里有效，避免陈旧额度被后来的输入消费。 */
+export const PASTE_TTL_MS = 2_000
+
 /** 跟踪器需要的文档能力。 */
 export interface PasteDocument {
   addEventListener(type: string, listener: (event: unknown) => void, capture: boolean): void
@@ -21,6 +24,7 @@ export interface PasteDocument {
 }
 
 let owed = 0
+let owedAt = 0
 let references = 0
 let detach: (() => void) | undefined
 
@@ -59,7 +63,13 @@ export function isComposerTarget(target: unknown): boolean {
  */
 function recordPaste(document: PasteDocument, pastedText: string): void {
   const selected = document.getSelection()?.toString().length ?? 0
-  owed += Math.max(0, pastedText.length - selected)
+  const delta = Math.max(0, pastedText.length - selected)
+  if (delta === 0) return
+  const now = Date.now()
+  // 旧额度过期就该作废，不能借新粘贴重新计时。
+  if (owed > 0 && now - owedAt > PASTE_TTL_MS) owed = 0
+  owed += delta
+  owedAt = now
 }
 
 /**
@@ -120,9 +130,11 @@ export function creditTyping(netGrowth: number, pending: number): { credited: nu
 /**
  * 取走待扣减的粘贴量，并给出这一轮应该计入的输入字符数。
  * @param netGrowth - 草稿这次修订的净增长字符数。
+ * @param now - 当前时刻，默认取系统时间；用于过期判断。
  * @returns 应计入输入的字符数。
  */
-export function takeTyped(netGrowth: number): number {
+export function takeTyped(netGrowth: number, now = Date.now()): number {
+  if (owed > 0 && now - owedAt > PASTE_TTL_MS) owed = 0
   const result = creditTyping(netGrowth, owed)
   owed = result.left
   return result.credited

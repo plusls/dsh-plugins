@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { advanceBlock, READ_SPEED, type BlockProgress } from '../src/client/measure.ts'
 import { quantizeReading, type PendingReading } from '../src/client/reader.ts'
-import { buildBody, createUploader, randomId, TYPED_EVENT_MS, UploadError, type IngestBody } from '../src/client/upload.ts'
+import { buildBody, createUploader, mergePending, randomId, TYPED_EVENT_MS, UploadError, type IngestBody } from '../src/client/upload.ts'
 import { rememberProject } from '../src/client/projects.ts'
 import { parseIngest } from '../src/host/records.ts'
 
+function pendingBlock(delta: number, activeMs: number) {
+  return { key: 'k', message: 'm', sessionId: 's1', chars: 100, delta, activeMs, roundId: 'r1' }
+}
+
 function reading(over: Partial<PendingReading> = {}): PendingReading {
   return {
-    blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 10, roundId: 'r1' }],
-    visibleMs: 1000,
+    blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 10, activeMs: 0, roundId: 'r1' }],
+    produced: [],
     switches: 0,
     ...over,
   }
@@ -25,7 +29,7 @@ function harness(send: (body: IngestBody) => Promise<unknown>) {
     takePending: () => pending,
     commit: taken => {
       committed.push(taken)
-      pending = { blocks: [], visibleMs: 0, switches: 0 }
+      pending = { blocks: [], produced: [], switches: 0 }
     },
     onStats: value => { stats.push(value) },
     onFailure: () => { failures.push(1) },
@@ -53,17 +57,46 @@ describe('randomId', () => {
 })
 
 describe('quantizeReading', () => {
-  it('floors fractional progress so the Host integer check accepts it', () => {
+  it('floors fractional progress and attention time', () => {
     const quantized = quantizeReading(reading({
-      blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 5.01, roundId: 'r1' }],
+      blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 5.01, activeMs: 501.9, roundId: 'r1' }],
     }))
     expect(quantized.blocks[0]?.delta).toBe(5)
+    expect(quantized.blocks[0]?.activeMs).toBe(501)
   })
 
-  it('drops a block whose whole increment is still below one character', () => {
+  it('drops a block with neither whole progress nor whole attention', () => {
     expect(quantizeReading(reading({
-      blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 0.4, roundId: 'r1' }],
+      blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 0.4, activeMs: 0.2, roundId: 'r1' }],
     })).blocks).toHaveLength(0)
+  })
+
+  it('caps produced entries per batch, leaving the rest for later', () => {
+    const produced = Array.from({ length: 2001 }, (_, index) => ({ message: `m${index}`, chars: 10 }))
+    expect(quantizeReading(reading({ produced })).produced).toHaveLength(2000)
+  })
+})
+
+describe('待上报合并', () => {
+  it('sums block progress and attention time, keeping the largest produced count', () => {
+    const merged = mergePending(
+      reading({ blocks: [pendingBlock(5, 500)], produced: [{ message: 'm', chars: 10 }] }),
+      reading({ blocks: [pendingBlock(7, 700)], produced: [{ message: 'm', chars: 20 }] }),
+    )
+    expect(merged.blocks[0]?.delta).toBe(12)
+    expect(merged.blocks[0]?.activeMs).toBe(1200)
+    expect(merged.produced).toEqual([{ message: 'm', chars: 20 }])
+  })
+
+  it('carries block attention and produced entries into the body', () => {
+    const body = buildBody('batch', reading({
+      blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 3, activeMs: 300, roundId: 'r1' }],
+      produced: [{ message: 'm', chars: 40 }],
+    }), 5, TYPED_EVENT_MS, new Date(2026, 11, 6, 10, 0, 0))
+    expect(body.produced).toEqual([{ message: 'm', chars: 40 }])
+    expect(body.blocks[0]?.activeMs).toBe(300)
+    expect(body.activeTypingMs).toBe(TYPED_EVENT_MS)
+    expect(() => parseIngest(body)).not.toThrow()
   })
 })
 
@@ -84,7 +117,7 @@ describe('采样到入库的链路', () => {
     expect(Number.isInteger(raw)).toBe(false)
 
     const pending = reading({
-      blocks: [{ key: 'a', message: 'm', sessionId: 's1', chars: 100, delta: raw, roundId: 'r1' }],
+      blocks: [{ key: 'a', message: 'm', sessionId: 's1', chars: 100, delta: raw, activeMs: raw * 100, roundId: 'r1' }],
     })
     const body = buildBody('batch', quantizeReading(pending), 0, 0, new Date(2026, 11, 6, 10, 0, 0))
     expect(() => parseIngest(body)).not.toThrow()
@@ -97,8 +130,8 @@ describe('采样到入库的链路', () => {
   it('carries the project recorded for the message session', () => {
     rememberProject('proj-session', '/home/plusls/work/a')
     const body = buildBody('batch', {
-      blocks: [{ key: 'k', message: 'proj-session:n1', sessionId: 'proj-session', chars: 100, delta: 10, roundId: 'r1' }],
-      visibleMs: 0,
+      blocks: [{ key: 'k', message: 'proj-session:n1', sessionId: 'proj-session', chars: 100, delta: 10, activeMs: 0, roundId: 'r1' }],
+      produced: [],
       switches: 0,
     }, 0, 0, new Date(2026, 11, 6, 10, 0, 0))
     expect(body.blocks[0]?.project).toBe('/home/plusls/work/a')
@@ -148,8 +181,8 @@ describe('采样到入库的链路', () => {
 
   it('leaves the project empty when the session was never recorded', () => {
     const body = buildBody('batch', {
-      blocks: [{ key: 'k', message: 'unknown-session:n1', sessionId: 'unknown-session', chars: 100, delta: 10, roundId: 'r1' }],
-      visibleMs: 0,
+      blocks: [{ key: 'k', message: 'unknown-session:n1', sessionId: 'unknown-session', chars: 100, delta: 10, activeMs: 0, roundId: 'r1' }],
+      produced: [],
       switches: 0,
     }, 0, 0, new Date(2026, 11, 6, 10, 0, 0))
     expect(body.blocks[0]?.project).toBe('')

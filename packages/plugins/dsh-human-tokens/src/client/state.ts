@@ -11,8 +11,9 @@ import { dayKeyOf } from './time.ts'
 
 /** 空的一天，Host 还没返回数据时使用。 */
 const EMPTY_DAY: DayStats = {
-  readChars: 0, completedChars: 0, missChars: 0, typedChars: 0,
-  visibleMs: 0, activeTypingMs: 0, messages: 0, revisits: 0, switches: 0,
+  readChars: 0, completedChars: 0, rereadChars: 0, typedChars: 0,
+  activeReadMs: 0, activeRereadMs: 0, activeTypingMs: 0,
+  messages: 0, revisits: 0, switches: 0,
 }
 
 /** 空汇总。 */
@@ -20,6 +21,7 @@ export const EMPTY_STATS: StatsResponse = {
   day: dayKeyOf(new Date()),
   today: EMPTY_DAY,
   total: EMPTY_DAY,
+  producedChars: 0,
   days: [],
   slots: [],
   sessions: [],
@@ -74,13 +76,13 @@ export function createHumanTokensStore(): HumanTokensStore {
 }
 
 /**
- * 重读率：回读量除以读完量。分母为零时没有意义，返回 undefined。
+ * 回读占比：回读量除以读完量。分母为零时没有意义，返回 undefined。
  * @param stats - 一天或累计的读数。
  * @returns 0 以上的比率，或 undefined。
  */
-export function reviewRateOf(stats: DayStats): number | undefined {
+export function rereadRateOf(stats: DayStats): number | undefined {
   if (stats.completedChars <= 0) return undefined
-  return stats.missChars / stats.completedChars
+  return Math.min(1, stats.rereadChars / stats.completedChars)
 }
 
 /**
@@ -94,15 +96,25 @@ export function completionRateOf(stats: DayStats): number | undefined {
 }
 
 /**
- * 实测读速：读入字符数除以阅读时长，字符每秒。
- * 它不参与任何计算，只用来和代码里的常数对照。
+ * 读速：读入字符数除以首次阅读时间，huk 每秒。
  * @param stats - 一天或累计的读数。
- * @returns 每秒字符数，或 undefined。
+ * @returns 每秒字符数，或没有首次阅读时间时的 undefined。
  */
-export function measuredSpeedOf(stats: DayStats): number | undefined {
-  if (stats.visibleMs <= 0) return undefined
-  return stats.readChars / (stats.visibleMs / 1000)
+export function readSpeedOf(stats: DayStats): number | undefined {
+  if (stats.activeReadMs <= 0) return undefined
+  return stats.readChars / (stats.activeReadMs / 1000)
 }
+
+/**
+ * 回读速度：回读字符数除以回读时间，huk 每秒。
+ * @param stats - 一天或累计的读数。
+ * @returns 每秒字符数，或没有回读时间时的 undefined。
+ */
+export function rereadSpeedOf(stats: DayStats): number | undefined {
+  if (stats.activeRereadMs <= 0) return undefined
+  return stats.rereadChars / (stats.activeRereadMs / 1000)
+}
+
 /**
  * 输入速度：人类输入字符数除以活跃输入时间，字符每秒。
  * @param stats - 一天或累计的读数。
@@ -111,4 +123,24 @@ export function measuredSpeedOf(stats: DayStats): number | undefined {
 export function typingSpeedOf(stats: DayStats): number | undefined {
   if (stats.activeTypingMs <= 0) return undefined
   return stats.typedChars / (stats.activeTypingMs / 1000)
+}
+
+/**
+ * 已读占比：累计读入除以 AI 产出。
+ * @param stats - 累计读数。
+ * @param producedChars - 见过的 AI 产出字符数。
+ * @returns 0 到 1 之间的比率，或没有产出时的 undefined。
+ */
+export function readShareOf(stats: DayStats, producedChars: number): number | undefined {
+  if (producedChars <= 0) return undefined
+  return Math.min(1, stats.readChars / producedChars)
+}
+
+/**
+ * 阅读时间：首次阅读时间与回读时间之和。
+ * @param stats - 一天或累计的读数。
+ * @returns 毫秒。
+ */
+export function readingTimeOf(stats: DayStats): number {
+  return stats.activeReadMs + stats.activeRereadMs
 }

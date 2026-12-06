@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { attachPasteTracking, creditTyping, isComposerTarget, PASTE_THRESHOLD, takeTyped, type PasteDocument } from '../src/client/paste.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  attachPasteTracking, creditTyping, isComposerTarget, PASTE_THRESHOLD, PASTE_TTL_MS, takeTyped, type PasteDocument,
+} from '../src/client/paste.ts'
 
 describe('creditTyping', () => {
   it.each([
@@ -100,8 +102,39 @@ describe('attachPasteTracking', () => {
     expect(h.grow(10)).toBe(10)
   })
 
-  it('stops listening once the last user releases', () => {
-    const listeners = new Map<string, (event: unknown) => void>()
+  it('drops a paste credit that was never consumed in time', () => {
+    const h = harness()
+    const input = { closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null) }
+    h.paste(input, 'x'.repeat(10))
+    // 过期后的真实输入按输入计算，不再被旧额度吞掉。
+    expect(takeTyped(5, Date.now() + PASTE_TTL_MS + 1)).toBe(5)
+  })
+
+  it('expires a paste credit within the ttl if consumed normally', () => {
+    const h = harness()
+    const input = { closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null) }
+    h.paste(input, 'x'.repeat(10))
+    expect(takeTyped(10, Date.now() + PASTE_TTL_MS - 1)).toBe(0)
+  })
+
+  it('clears an expired credit before a new paste so it cannot be revived', () => {
+    const nowSpy = vi.spyOn(Date, 'now')
+    try {
+      const h = harness()
+      const input = { closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null) }
+      nowSpy.mockReturnValue(1_000)
+      h.paste(input, 'x'.repeat(10))
+      nowSpy.mockReturnValue(1_000 + PASTE_TTL_MS + 1)
+      h.paste(input, 'y'.repeat(5))
+      // 新一轮粘贴只消费新额度，旧余额作废。
+      expect(takeTyped(5, 1_000 + PASTE_TTL_MS + 2)).toBe(0)
+      expect(takeTyped(3, 1_000 + PASTE_TTL_MS + 3)).toBe(3)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('stops listening once the last user releases', () => {    const listeners = new Map<string, (event: unknown) => void>()
     const document: PasteDocument = {
       addEventListener: (type, listener) => { listeners.set(type, listener) },
       removeEventListener: type => { listeners.delete(type) },

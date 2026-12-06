@@ -127,6 +127,12 @@ export const STYLES = `
 
 /* 图表 */
 .ht-chart + .ht-chart { margin-top: 16px; }
+.ht-zoomRow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.ht-zoomButton { appearance: none; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); padding: 1px 8px; font: inherit; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary); background: transparent; cursor: pointer; }
+.ht-zoomButton:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.ht-zoomButton:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 1px; }
+.ht-zoomSpan { min-width: 44px; text-align: center; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.ht-zoomHint { flex: 1; min-width: 0; text-align: right; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 14px; }
 .ht-chartHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 .ht-chartTitleBlock { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .ht-chartTitle { color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 18px; font-weight: 500; }

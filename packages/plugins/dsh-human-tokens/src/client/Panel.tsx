@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Charts } from './charts.tsx'
 import { basenameOf, compact, duration, percent, shortId, speedText, tailPathOf, typingSpeedText } from './format.ts'
 import { ArrowDownIcon, ArrowUpIcon, ChartIcon } from './icons.tsx'
 import { getSnapshot, store, subscribe } from './instance.ts'
-import { completionRateOf, measuredSpeedOf, reviewRateOf, typingSpeedOf } from './state.ts'
+import {
+  completionRateOf, readShareOf, readSpeedOf, readingTimeOf, rereadRateOf, rereadSpeedOf, typingSpeedOf,
+} from './state.ts'
 import type { DayStats, ProjectStats, SessionStats } from '../host/stats.ts'
 
 /** 一格指标。 */
@@ -21,20 +24,23 @@ function cell(label: string, value: string, title?: string) {
  * 指定统计周期的指标格。读写量放在顶部的大数字卡里，这里不重复。
  * @param stats - 某个周期或累计的读数。
  * @param withMessages - 是否显示消息数，累计视图不展示以保持矮一些。
+ * @param extras - 追加在网格末尾的额外格子。
  */
-function metrics(stats: DayStats, withMessages: boolean) {
+function metrics(stats: DayStats, withMessages: boolean, extras?: ReactNode) {
   return (
     <div className='ht-grid'>
       {cell('读完', compact(stats.completedChars))}
       {cell('读完率', percent(completionRateOf(stats)), '健康区间大约六成到八成')}
-      {cell('回读', compact(stats.missChars))}
-      {cell('重读', `${stats.revisits} 次`)}
-      {cell('重读率', percent(reviewRateOf(stats)))}
-      {cell('阅读时长', duration(stats.visibleMs))}
-      {cell('实测读速', speedText(measuredSpeedOf(stats)), '读入字符数除以阅读时长，用来校准读速常数')}
+      {cell('回读', compact(stats.rereadChars))}
+      {cell('回读占比', percent(rereadRateOf(stats)), '回读量占已读完内容的比例')}
+      {cell('重读次数', `${stats.revisits} 次`)}
+      {cell('阅读时间', duration(readingTimeOf(stats)), '首次阅读时间与回读时间之和')}
+      {cell('读速', speedText(readSpeedOf(stats)), '读入字符数除以首次阅读时间')}
+      {cell('回读速度', speedText(rereadSpeedOf(stats)), '回读字符数除以回读时间')}
       {cell('输入速度', typingSpeedText(typingSpeedOf(stats)), `人类输入除以活跃输入时间 ${duration(stats.activeTypingMs)}`)}
-      {cell('切换', `${stats.switches} 次`)}
-      {withMessages ? cell('消息', String(stats.messages)) : null}
+      {cell('会话切换', `${stats.switches} 次`)}
+      {withMessages ? cell('消息数', String(stats.messages)) : null}
+      {extras}
     </div>
   )
 }
@@ -183,7 +189,12 @@ export function Panel() {
                 </section>
                 <section className='ht-section'>
                   <div className='ht-sectionTitle'>累计</div>
-                  {metrics(total, false)}
+                  {metrics(total, false, (
+                    <>
+                      {cell('AI 产出', compact(state.stats.producedChars), '插件见过的已完成 AI 回复的字符总数')}
+                      {cell('已读占比', percent(readShareOf(total, state.stats.producedChars)), '累计读入除以 AI 产出')}
+                    </>
+                  ))}
                 </section>
                 {ranking('近两周按项目', projectRows(state.stats.projects), '近两周还没有按项目记录')}
                 {ranking('近两周按会话', sessionRows(state.stats.sessions), '近两周还没有按会话记录')}

@@ -12,9 +12,9 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 /**
- * 建表语句。五张表各管一件事：
+ * 建表语句。六张表各管一件事：
  * `blocks` 存每个段落的累计与去重依据，`days` 存日汇总，`slots` 存 5 分钟桶，
- * `batches` 存已处理的批次，`messages` 保证一条消息只计一次。
+ * `batches` 存已处理的批次，`messages` 保证一条消息只计一次；`produced_messages` 记录见过的 AI 产出量。
  */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS blocks (
@@ -43,13 +43,20 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_at ON messages(first_seen_at);
 
+-- AI 产出按消息取历史最大值，单独成表所以不随段落清理而丢失
+CREATE TABLE IF NOT EXISTS produced_messages (
+  message_key TEXT PRIMARY KEY,
+  chars INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS days (
   day TEXT PRIMARY KEY,
   read_chars INTEGER NOT NULL DEFAULT 0,
   completed_chars INTEGER NOT NULL DEFAULT 0,
-  miss_chars INTEGER NOT NULL DEFAULT 0,
+  reread_chars INTEGER NOT NULL DEFAULT 0,
   typed_chars INTEGER NOT NULL DEFAULT 0,
-  visible_ms INTEGER NOT NULL DEFAULT 0,
+  active_read_ms INTEGER NOT NULL DEFAULT 0,
+  active_reread_ms INTEGER NOT NULL DEFAULT 0,
   active_typing_ms INTEGER NOT NULL DEFAULT 0,
   messages INTEGER NOT NULL DEFAULT 0,
   revisits INTEGER NOT NULL DEFAULT 0,
@@ -60,8 +67,10 @@ CREATE TABLE IF NOT EXISTS slots (
   day TEXT NOT NULL,
   slot INTEGER NOT NULL,
   read_chars INTEGER NOT NULL DEFAULT 0,
+  reread_chars INTEGER NOT NULL DEFAULT 0,
   typed_chars INTEGER NOT NULL DEFAULT 0,
-  visible_ms INTEGER NOT NULL DEFAULT 0,
+  active_read_ms INTEGER NOT NULL DEFAULT 0,
+  active_reread_ms INTEGER NOT NULL DEFAULT 0,
   active_typing_ms INTEGER NOT NULL DEFAULT 0,
   switches INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (day, slot)
@@ -85,8 +94,8 @@ export function defaultDatabasePath(): string {
 
 /** 后续版本新增的列，缺了说明这是旧结构留下的库。每次加列都要登记在这里。 */
 const REQUIRED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
-  days: ['active_typing_ms'],
-  slots: ['active_typing_ms'],
+  days: ['reread_chars', 'active_read_ms', 'active_reread_ms', 'active_typing_ms'],
+  slots: ['reread_chars', 'active_read_ms', 'active_reread_ms', 'active_typing_ms'],
 }
 
 function schemaError(path: string, cause?: unknown): Error {

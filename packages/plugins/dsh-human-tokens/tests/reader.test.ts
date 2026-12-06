@@ -75,7 +75,7 @@ function scene(text = 'x'.repeat(200)) {
       return []
     },
   }
-  return { doc, win: { innerWidth: 1200, visualViewport: null } }
+  return { doc, win: { innerWidth: 1200, visualViewport: null }, row, paragraph }
 }
 
 describe('采样器', () => {
@@ -110,6 +110,68 @@ describe('采样器', () => {
     expect(pending.blocks.length).toBe(1)
     expect(pending.blocks[0]?.delta).toBeGreaterThan(0)
     expect(pending.blocks[0]?.roundId).not.toBe('')
-    expect(pending.visibleMs).toBeGreaterThan(0)
+    expect(pending.blocks[0]?.activeMs).toBeGreaterThan(0)
+    expect(pending.produced[0]?.chars).toBe(200)
+  })
+
+  it('attributes attention time to the block by its gained characters', () => {
+    const { doc, win } = scene()
+    let now = 1000
+    const reader = createReader({ document: doc, window: win, now: () => now, intervalMs: 500 })
+    reader.start()
+    for (let index = 0; index < 6; index += 1) {
+      now += 500
+      vi.advanceTimersByTime(500)
+    }
+    reader.stop()
+    const pending = reader.takePending()
+    const block = pending.blocks[0]
+    expect(block).toBeDefined()
+    // 时间与字符用同一个折算率，Host 会把它们记到同一本账。
+    expect(block?.activeMs).toBeCloseTo((block?.delta ?? 0) * 100)
+  })
+  it('reports produced characters once and stops after commit', () => {
+    const { doc, win } = scene()
+    let now = 1000
+    const reader = createReader({
+      document: doc,
+      window: win,
+      now: () => now,
+      intervalMs: 500,
+    })
+    reader.start()
+    for (let index = 0; index < 4; index += 1) {
+      now += 500
+      vi.advanceTimersByTime(500)
+    }
+    const pending = reader.takePending()
+    expect(pending.produced).toEqual([{ message: 's1:n1', chars: 200 }])
+    reader.commit(pending)
+    for (let index = 0; index < 2; index += 1) {
+      now += 500
+      vi.advanceTimersByTime(500)
+    }
+    reader.stop()
+    expect(reader.takePending().produced).toHaveLength(0)
+  })
+
+  it('keeps the largest observed produced count when text shrinks', () => {
+    const { doc, win, row } = scene()
+    let now = 1000
+    const reader = createReader({ document: doc, window: win, now: () => now, intervalMs: 500 })
+    reader.start()
+    now += 500
+    vi.advanceTimersByTime(500)
+    const first = reader.takePending()
+    expect(first.produced).toEqual([{ message: 's1:n1', chars: 200 }])
+    reader.commit(first)
+    // 文本变短后不再上报，也不覆盖历史最大值。
+    const paragraph = row.children[0]
+    expect(paragraph).toBeDefined()
+    if (paragraph !== undefined) paragraph.childNodes = [new FakeText('x'.repeat(100))]
+    now += 500
+    vi.advanceTimersByTime(500)
+    reader.stop()
+    expect(reader.takePending().produced).toHaveLength(0)
   })
 })

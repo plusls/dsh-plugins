@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   advanceBlock, blockUnits, canAdvance, countsAsReading, countsBlockUnit, countsSubtree,
   DROP_MS, FORGET_AFTER_MS, intervalsLength, mergeIntervals, MIN_VISIBLE_PX, poolWeightOf,
-  READ_SPEED, rowIdentity,
+  attentionMsFromChars, READ_SPEED, rowIdentity,
   type BlockElement, type BlockProgress, type BlockSample, type Interval,
 } from '../src/client/measure.ts'
 
@@ -167,6 +167,18 @@ describe('poolWeightOf', () => {
   })
 })
 
+describe('attentionMsFromChars', () => {
+  it('converts gained characters back into attention time at the shared speed', () => {
+    expect(attentionMsFromChars(1)).toBe(100)
+    expect(attentionMsFromChars(10)).toBe(1000)
+  })
+
+  it('returns zero for no progress', () => {
+    expect(attentionMsFromChars(0)).toBe(0)
+    expect(attentionMsFromChars(-1)).toBe(0)
+  })
+})
+
 describe('blockUnits', () => {
   it('keeps the outermost block so a tight list item keeps its own text', () => {
     const row = fakeElement({ text: 'row' })
@@ -201,7 +213,7 @@ describe('countsBlockUnit', () => {
 })
 
 describe('countsSubtree', () => {
-  const base = { ariaHidden: false, formula: false, hidden: false, closedDetails: false, table: false }
+  const base = { ariaHidden: false, formula: false, hidden: false, closedDetails: false, table: false, cssHidden: false }
 
   it('counts ordinary text', () => {
     expect(countsSubtree(base)).toBe(true)
@@ -213,6 +225,10 @@ describe('countsSubtree', () => {
     expect(countsSubtree({ ...base, ariaHidden: true })).toBe(false)
     expect(countsSubtree({ ...base, formula: true })).toBe(false)
     expect(countsSubtree({ ...base, table: true })).toBe(false)
+  })
+
+  it('skips elements hidden by CSS', () => {
+    expect(countsSubtree({ ...base, cssHidden: true })).toBe(false)
   })
 })
 

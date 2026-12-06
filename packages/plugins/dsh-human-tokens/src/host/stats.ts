@@ -10,9 +10,10 @@ import type { DatabaseSync } from 'node:sqlite'
 export interface DayStats {
   readonly readChars: number
   readonly completedChars: number
-  readonly missChars: number
+  readonly rereadChars: number
   readonly typedChars: number
-  readonly visibleMs: number
+  readonly activeReadMs: number
+  readonly activeRereadMs: number
   readonly activeTypingMs: number
   readonly messages: number
   readonly revisits: number
@@ -23,8 +24,10 @@ export interface DayStats {
 export interface SlotStats {
   readonly slot: number
   readonly readChars: number
+  readonly rereadChars: number
   readonly typedChars: number
-  readonly visibleMs: number
+  readonly activeReadMs: number
+  readonly activeRereadMs: number
   readonly activeTypingMs: number
   readonly switches: number
 }
@@ -59,6 +62,8 @@ export interface StatsResponse {
   readonly day: string
   readonly today: DayStats
   readonly total: DayStats
+  /** 插件见过的已完成 AI 回复的字符总数，用于算已读比例。 */
+  readonly producedChars: number
   readonly days: readonly DatedStats[]
   readonly slots: readonly SlotStats[]
   readonly sessions: readonly SessionStats[]
@@ -67,8 +72,9 @@ export interface StatsResponse {
 
 /** 空的一天。 */
 export const EMPTY_DAY: DayStats = {
-  readChars: 0, completedChars: 0, missChars: 0, typedChars: 0,
-  visibleMs: 0, activeTypingMs: 0, messages: 0, revisits: 0, switches: 0,
+  readChars: 0, completedChars: 0, rereadChars: 0, typedChars: 0,
+  activeReadMs: 0, activeRereadMs: 0, activeTypingMs: 0,
+  messages: 0, revisits: 0, switches: 0,
 }
 
 function numberField(row: Record<string, unknown>, key: string): number {
@@ -91,9 +97,10 @@ export function dayStatsOf(value: unknown): DayStats {
   return {
     readChars: numberField(row, 'read_chars'),
     completedChars: numberField(row, 'completed_chars'),
-    missChars: numberField(row, 'miss_chars'),
+    rereadChars: numberField(row, 'reread_chars'),
     typedChars: numberField(row, 'typed_chars'),
-    visibleMs: numberField(row, 'visible_ms'),
+    activeReadMs: numberField(row, 'active_read_ms'),
+    activeRereadMs: numberField(row, 'active_reread_ms'),
     activeTypingMs: numberField(row, 'active_typing_ms'),
     messages: numberField(row, 'messages'),
     revisits: numberField(row, 'revisits'),
@@ -131,9 +138,10 @@ const TOTAL_SQL = [
   'SELECT',
   '  COALESCE(SUM(read_chars), 0) AS read_chars,',
   '  COALESCE(SUM(completed_chars), 0) AS completed_chars,',
-  '  COALESCE(SUM(miss_chars), 0) AS miss_chars,',
+  '  COALESCE(SUM(reread_chars), 0) AS reread_chars,',
   '  COALESCE(SUM(typed_chars), 0) AS typed_chars,',
-  '  COALESCE(SUM(visible_ms), 0) AS visible_ms,',
+  '  COALESCE(SUM(active_read_ms), 0) AS active_read_ms,',
+  '  COALESCE(SUM(active_reread_ms), 0) AS active_reread_ms,',
   '  COALESCE(SUM(active_typing_ms), 0) AS active_typing_ms,',
   '  COALESCE(SUM(messages), 0) AS messages,',
   '  COALESCE(SUM(revisits), 0) AS revisits,',
@@ -152,21 +160,27 @@ export function readStats(db: DatabaseSync, day: string, recentDays = 30): Stats
   const todayRow = db.prepare('SELECT * FROM days WHERE day = ?').get(day)
   const totalRow = db.prepare(TOTAL_SQL).get()
   const dayRows = db.prepare('SELECT * FROM days WHERE day <= ? ORDER BY day DESC LIMIT ?').all(day, recentDays)
-  const slotRows = db.prepare('SELECT slot, read_chars, typed_chars, visible_ms, active_typing_ms, switches FROM slots WHERE day = ? ORDER BY slot').all(day)
+  const slotRows = db.prepare(
+    'SELECT slot, read_chars, reread_chars, typed_chars, active_read_ms, active_reread_ms, active_typing_ms, switches FROM slots WHERE day = ? ORDER BY slot',
+  ).all(day)
   const sessionRows = db.prepare(SESSION_SQL).all(recentDays * 4)
   const projectRows = db.prepare(PROJECT_SQL).all(recentDays * 4)
+  const producedRow = db.prepare('SELECT COALESCE(SUM(chars), 0) AS n FROM produced_messages').get()
   return {
     day,
     today: dayStatsOf(todayRow),
     total: dayStatsOf(totalRow),
+    producedChars: numberField(toRecord(producedRow) ?? {}, 'n'),
     days: dayRows.map(row => ({ day: dayOf(row), ...dayStatsOf(row) })),
     slots: slotRows.map(row => {
       const record = toRecord(row) ?? {}
       return {
         slot: numberField(record, 'slot'),
         readChars: numberField(record, 'read_chars'),
+        rereadChars: numberField(record, 'reread_chars'),
         typedChars: numberField(record, 'typed_chars'),
-        visibleMs: numberField(record, 'visible_ms'),
+        activeReadMs: numberField(record, 'active_read_ms'),
+        activeRereadMs: numberField(record, 'active_reread_ms'),
         activeTypingMs: numberField(record, 'active_typing_ms'),
         switches: numberField(record, 'switches'),
       }

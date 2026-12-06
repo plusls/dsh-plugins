@@ -13,7 +13,7 @@ function db(): DatabaseSync {
 }
 
 function block(over: Partial<IngestBatch['blocks'][number]> = {}) {
-  return { key: 's1:n1:0', message: 's1:n1', sessionId: 's1', chars: 100, delta: 100, roundId: 'r1', project: '', ...over }
+  return { key: 's1:n1:0', message: 's1:n1', sessionId: 's1', chars: 100, delta: 100, activeMs: 0, roundId: 'r1', project: '', ...over }
 }
 
 function batch(over: Partial<IngestBatch> = {}): IngestBatch {
@@ -22,9 +22,9 @@ function batch(over: Partial<IngestBatch> = {}): IngestBatch {
     day: DAY,
     slot: 42,
     blocks: [block()],
+    produced: [],
     typedChars: 0,
     activeTypingMs: 0,
-    visibleMs: 0,
     switches: 0,
     ...over,
   }
@@ -41,8 +41,12 @@ describe('parseIngest', () => {
     expect(parsed.blocks[0]?.delta).toBe(5)
   })
 
-  it('rejects a zero delta block', () => {
-    expect(() => parseIngest({ ...batch(), blocks: [block({ delta: 0 })] })).toThrow()
+  it('rejects a block with neither progress nor attention', () => {
+    expect(() => parseIngest({ ...batch(), blocks: [block({ delta: 0, activeMs: 0 })] })).toThrow()
+  })
+
+  it('accepts an attention-only block', () => {
+    expect(() => parseIngest({ ...batch(), blocks: [block({ delta: 0, activeMs: 200 })] })).not.toThrow()
   })
 
   it('rejects a malformed or impossible day', () => {
@@ -58,6 +62,11 @@ describe('parseIngest', () => {
 
   it('rejects a block without a round id', () => {
     expect(() => parseIngest({ ...batch(), blocks: [{ key: 'k', message: 'm', chars: 10, delta: 5 }] })).toThrow()
+  })
+
+  it('rejects malformed produced entries', () => {
+    expect(() => parseIngest({ ...batch(), produced: undefined })).toThrow()
+    expect(() => parseIngest({ ...batch(), produced: [{ message: 'm', chars: 0 }] })).toThrow()
   })
 
   it('rejects a body that is not an object', () => {
@@ -124,7 +133,7 @@ describe('mergeBatch 读完与新轮次', () => {
     const database = completedDb()
     const result = mergeBatch(database, batch({ batchId: 'b2', blocks: [block({ delta: 40 })] }), 2000)
     expect(result.readChars).toBe(0)
-    expect(result.missChars).toBe(40)
+    expect(result.rereadChars).toBe(40)
     expect(result.revisits).toBe(0)
   })
 
@@ -134,7 +143,7 @@ describe('mergeBatch 读完与新轮次', () => {
       batchId: 'b2',
       blocks: [block({ roundId: 'r2' })],
     }), 2000)
-    expect(result.missChars).toBe(100)
+    expect(result.rereadChars).toBe(100)
     expect(result.revisits).toBe(1)
   })
 
@@ -143,7 +152,7 @@ describe('mergeBatch 读完与新轮次', () => {
     mergeBatch(database, batch({ batchId: 'b2', blocks: [block({ roundId: 'r2', delta: 50 })] }), 2000)
     const again = mergeBatch(database, batch({ batchId: 'b3', blocks: [block({ roundId: 'r2', delta: 50 })] }), 90_000)
     expect(again.revisits).toBe(0)
-    expect(again.missChars).toBe(50)
+    expect(again.rereadChars).toBe(50)
   })
 
   it('does not count a new round for a paragraph that was never finished', () => {
@@ -189,24 +198,52 @@ describe('mergeBatch 去重', () => {
 })
 
 describe('mergeBatch 其他字段', () => {
-  it('accumulates typing, dwell time and switches', () => {
+  it('accumulates typing and switches', () => {
     const database = db()
-    mergeBatch(database, batch({ typedChars: 12, activeTypingMs: 1500, visibleMs: 30_000, switches: 2 }), 1000)
+    mergeBatch(database, batch({ typedChars: 12, activeTypingMs: 1500, switches: 2 }), 1000)
     const stats = readStats(database, DAY)
     const today = stats.today
     expect(today.typedChars).toBe(12)
     expect(today.activeTypingMs).toBe(1500)
     expect(stats.total.activeTypingMs).toBe(1500)
-    expect(today.visibleMs).toBe(30_000)
     expect(today.switches).toBe(2)
+  })
+
+  it('classifies attention time by the same completion state as characters', () => {
+    const database = db()
+    const first = mergeBatch(database, batch({ blocks: [block({ delta: 100, activeMs: 10_000 })] }), 1000)
+    expect(first.readChars).toBe(100)
+    expect(first.activeReadMs).toBe(10_000)
+    expect(first.activeRereadMs).toBe(0)
+    const second = mergeBatch(database, batch({
+      batchId: 'b2',
+      blocks: [block({ delta: 30, activeMs: 2500 })],
+    }), 2000)
+    expect(second.rereadChars).toBe(30)
+    expect(second.activeReadMs).toBe(0)
+    expect(second.activeRereadMs).toBe(2500)
+    const today = readStats(database, DAY).today
+    expect(today.activeReadMs).toBe(10_000)
+    expect(today.activeRereadMs).toBe(2500)
+  })
+
+  it('records attention for a block that gains less than one character', () => {
+    const database = db()
+    mergeBatch(database, batch({ blocks: [block({ delta: 0, activeMs: 60 })] }), 1000)
+    const today = readStats(database, DAY).today
+    expect(today.readChars).toBe(0)
+    expect(today.activeReadMs).toBe(60)
   })
 
   it('writes the five minute slot', () => {
     const database = db()
-    mergeBatch(database, batch({ slot: 7, typedChars: 5, visibleMs: 1234, activeTypingMs: 900 }), 1000)
+    mergeBatch(database, batch({ slot: 7, blocks: [block({ activeMs: 1234 })], typedChars: 5, activeTypingMs: 900 }), 1000)
     const slots = readStats(database, DAY).slots
     expect(slots).toHaveLength(1)
-    expect(slots[0]).toEqual({ slot: 7, readChars: 100, typedChars: 5, visibleMs: 1234, activeTypingMs: 900, switches: 0 })
+    expect(slots[0]).toEqual({
+      slot: 7, readChars: 100, rereadChars: 0, typedChars: 5,
+      activeReadMs: 1234, activeRereadMs: 0, activeTypingMs: 900, switches: 0,
+    })
   })
 
   it('keeps separate days apart', () => {
@@ -221,6 +258,22 @@ describe('mergeBatch 其他字段', () => {
     expect(stats.today.readChars).toBe(100)
     expect(stats.total.readChars).toBe(200)
     expect(stats.days.map(row => row.day)).toEqual([DAY])
+  })
+})
+
+describe('mergeBatch AI 产出', () => {
+  it('records produced characters per message without counting messages', () => {
+    const database = db()
+    mergeBatch(database, batch({ blocks: [], produced: [{ message: 'm1', chars: 100 }] }), 1000)
+    expect(readStats(database, DAY).producedChars).toBe(100)
+    expect(readStats(database, DAY).total.messages).toBe(0)
+    mergeBatch(database, batch({
+      batchId: 'b2',
+      blocks: [],
+      produced: [{ message: 'm1', chars: 60 }, { message: 'm2', chars: 50 }],
+    }), 2000)
+    // 同一条消息取较大的产出量，另一条消息累加。
+    expect(readStats(database, DAY).producedChars).toBe(150)
   })
 })
 

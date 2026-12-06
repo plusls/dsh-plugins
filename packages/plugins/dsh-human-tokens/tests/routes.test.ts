@@ -20,10 +20,10 @@ function valid(batchId = 'b1') {
     batchId,
     day: '2026-12-06',
     slot: 0,
-    blocks: [{ key: 'k', message: 'm', chars: 100, delta: 100, roundId: 'r1', project: '' }],
+    blocks: [{ key: 'k', message: 'm', chars: 100, delta: 100, activeMs: 1000, roundId: 'r1', project: '' }],
+    produced: [{ message: 'm-out', chars: 50 }],
     typedChars: 4,
     activeTypingMs: 0,
-    visibleMs: 1000,
     switches: 1,
   }
 }
@@ -36,6 +36,9 @@ describe('ingest 路由', () => {
     expect(response.status).toBe(200)
     expect(body.ok).toBe(true)
     expect(body.stats.total.readChars).toBe(100)
+    expect(body.stats.today.activeReadMs).toBe(1000)
+    expect(body.stats.today.activeRereadMs).toBe(0)
+    expect(body.stats.producedChars).toBe(50)
     // 汇总的日期跟随这批上报归属的日期，跨时区或跨午夜时客户端才知道自己在看哪一天。
     expect(body.stats.day).toBe('2026-12-06')
   })

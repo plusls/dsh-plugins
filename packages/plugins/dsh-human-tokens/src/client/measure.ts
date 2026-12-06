@@ -169,6 +169,19 @@ export function canAdvance(previous: BlockProgress | undefined, sample: BlockSam
   return previous.readChars < cap
 }
 
+/**
+ * 一段进度推进对应的注意力时间：按全场共享的读速折回去。
+ *
+ * 读速是所有可推进段落共享的，所以某一段涨了 delta 个字符，花在它上面并计入分摊的时间就是
+ * delta ÷ READ_SPEED；段落到顶被截断时，只记它真实推进的那部分，不会把未用预算算进时间。
+ * @param deltaChars - 这一轮实际增加的读入字符数。
+ * @returns 毫秒数。
+ */
+export function attentionMsFromChars(deltaChars: number): number {
+  if (!(deltaChars > 0)) return 0
+  return deltaChars / READ_SPEED * 1000
+}
+
 /** 段落选择器：Markdown 的块级元素。表格留在里面按整张识别，但不计数。 */
 export const BLOCK_SELECTOR = 'p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, dt, dd, table'
 
@@ -180,6 +193,8 @@ export interface SampledNode {
 
 /** 采样器读到的元素能力。 */
 export interface SampledElement extends SampledNode {
+  /** 浏览器自带的可视性判断，测试替身可以省略。 */
+  checkVisibility?(options?: { checkOpacity?: boolean; checkVisibilityCSS?: boolean }): boolean
   readonly tagName: string
   readonly childNodes: Iterable<SampledNode | SampledElement>
   readonly parentElement: SampledElement | null
@@ -265,6 +280,8 @@ export interface SubtreeFacts {
   readonly closedDetails: boolean
   /** 元素是表格或表格的一部分。 */
   readonly table: boolean
+  /** 元素在 CSS 上不可见（display、visibility、opacity）。 */
+  readonly cssHidden: boolean
 }
 
 /**
@@ -276,7 +293,7 @@ export interface SubtreeFacts {
  * @returns 是否计入。
  */
 export function countsSubtree(facts: SubtreeFacts): boolean {
-  if (facts.hidden || facts.closedDetails) return false
+  if (facts.hidden || facts.closedDetails || facts.cssHidden) return false
   if (facts.formula || facts.ariaHidden || facts.table) return false
   return true
 }

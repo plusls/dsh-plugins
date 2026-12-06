@@ -10,12 +10,19 @@ export interface IngestBlock {
   readonly message: string
   readonly chars: number
   readonly delta: number
+  /** 这一批分摊到该段落的注意力时间，Host 按完成状态决定记首次阅读还是回读。 */
+  readonly activeMs: number
   /** 段落状态实例标识，用于区分同一轮阅读的延续和新的一轮。 */
   readonly roundId: string
   /** 所属会话标识。会话标识允许含冒号，所以不从 message 里拆。 */
   readonly sessionId: string
   /** 所属会话的工作目录；界面还没拿到时是空字符串。 */
   readonly project: string
+}
+/** 一条被观察到的已完成 AI 回复的产出字符数。 */
+export interface IngestProduced {
+  readonly message: string
+  readonly chars: number
 }
 
 /** 一次上报。 */
@@ -24,8 +31,8 @@ export interface IngestBatch {
   readonly day: string
   readonly slot: number
   readonly blocks: readonly IngestBlock[]
+  readonly produced: readonly IngestProduced[]
   readonly typedChars: number
-  readonly visibleMs: number
   /** 出现正向输入增量的采样累计出来的活跃输入时间。 */
   readonly activeTypingMs: number
   readonly switches: number
@@ -33,6 +40,9 @@ export interface IngestBatch {
 
 /** 一天有多少个 5 分钟桶。 */
 export const SLOTS_PER_DAY = 288
+
+/** 单批最多带多少条消息产出记录，防止一次请求撑爆校验。 */
+const MAX_PRODUCED = 2000
 
 function field(value: unknown, name: string): unknown {
   return typeof value === 'object' && value !== null ? Reflect.get(value, name) : undefined
@@ -71,7 +81,7 @@ function requireInteger(value: unknown, name: string, min: number, max: number):
  * @param name - 字段名，用于错误信息。
  * @param min - 最小值。
  * @param max - 最大值。
- * @returns 取整后的数；低于最小值时按零处理。
+ * @returns 取整后的数；低于最小值时按最小值处理。
  */
 function requireCount(value: unknown, name: string, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value > max) {
@@ -81,13 +91,6 @@ function requireCount(value: unknown, name: string, min: number, max: number): n
   return rounded < min ? min : rounded
 }
 
-/**
- * 校验一个真实存在的日历日期。格式对但日子不存在（例如 2 月 30 日）也要拒绝，
- * 否则这些日期会永久留在日汇总里，也会占据近期列表的位置。
- * @param value - 原始值。
- * @param name - 字段名。
- * @returns `YYYY-MM-DD`。
- */
 /**
  * 判断一个字符串是不是真实存在的日历日期。
  * @param text - 待检查的字符串。
@@ -109,16 +112,25 @@ function requireDay(value: unknown, name: string): string {
 
 function parseBlock(value: unknown): IngestBlock {
   const delta = requireCount(field(value, 'delta'), 'block.delta', 0, 10_000_000)
-  // 零增量不携带任何信息，让它进来只会写出一条空记录。
-  if (delta === 0) throw new Error('block.delta 不能为 0')
+  const activeMs = requireCount(field(value, 'activeMs'), 'block.activeMs', 0, 86_400_000)
+  // 既没有新字符也没有注意力时间的条目只是空记录。
+  if (delta === 0 && activeMs === 0) throw new Error('block.delta 与 activeMs 不能同时为 0')
   return {
     key: requireString(field(value, 'key'), 'block.key'),
     message: requireString(field(value, 'message'), 'block.message'),
     chars: requireInteger(field(value, 'chars'), 'block.chars', 1, 10_000_000),
     delta,
+    activeMs,
     roundId: requireString(field(value, 'roundId'), 'block.roundId'),
     sessionId: optionalString(field(value, 'sessionId'), 'block.sessionId'),
     project: optionalString(field(value, 'project'), 'block.project'),
+  }
+}
+
+function parseProduced(value: unknown): IngestProduced {
+  return {
+    message: requireString(field(value, 'message'), 'produced.message'),
+    chars: requireInteger(field(value, 'chars'), 'produced.chars', 1, 10_000_000),
   }
 }
 
@@ -132,14 +144,18 @@ export function parseIngest(body: unknown): IngestBatch {
   if (!Array.isArray(blocks) || blocks.length > 5000) {
     throw new Error('blocks 必须是数组且不超过 5000 条')
   }
+  const produced = field(body, 'produced')
+  if (!Array.isArray(produced) || produced.length > MAX_PRODUCED) {
+    throw new Error(`produced 必须是数组且不超过 ${MAX_PRODUCED} 条`)
+  }
   const day = requireDay(field(body, 'day'), 'day')
   return {
     batchId: requireString(field(body, 'batchId'), 'batchId'),
     day,
     slot: requireInteger(field(body, 'slot'), 'slot', 0, SLOTS_PER_DAY - 1),
     blocks: blocks.map(parseBlock),
+    produced: produced.map(parseProduced),
     typedChars: requireCount(field(body, 'typedChars'), 'typedChars', 0, 10_000_000),
-    visibleMs: requireCount(field(body, 'visibleMs'), 'visibleMs', 0, 86_400_000),
     activeTypingMs: requireCount(field(body, 'activeTypingMs'), 'activeTypingMs', 0, 86_400_000),
     switches: requireInteger(field(body, 'switches'), 'switches', 0, 10_000),
   }

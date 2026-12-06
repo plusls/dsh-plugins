@@ -1,16 +1,20 @@
 /**
  * DOM 采样器：每 500 毫秒读一次聊天区的几何与文字长度，推进各段落的进度条。
  *
- * 它只认两件事：段落可见多久、露出多大范围。任何「这是第几次读」的语义判断都在 Host 端。
+ * 它只认三件事：段落可见多久、露出多大范围、这一轮有没有能推进的段落。
+ * 「这是第几次读」的语义判断在 Host，完成状态通过上报响应回传给浏览器。
  *
  * @module client/reader
  */
 
 import {
   advanceBlock, BLOCK_SELECTOR, blockUnits, canAdvance, countsAsReading, countsBlockUnit, countsSubtree,
-  FORGET_AFTER_MS, isElementNode, poolWeightOf, rowIdentity, TEXT_NODE,
+  attentionMsFromChars, FORGET_AFTER_MS, isElementNode, poolWeightOf, rowIdentity, TEXT_NODE,
   type BlockProgress, type BlockSample, type Interval, type SampledElement, type SubtreeFacts,
 } from './measure.ts'
+
+/** 单批最多带多少条消息产出记录，与 Host 的校验上限一致；剩下的留到下一批。 */
+const MAX_PRODUCED_PER_BATCH = 2000
 
 /** 一个段落在待上报批次里的样子。 */
 export interface PendingBlock {
@@ -19,18 +23,26 @@ export interface PendingBlock {
   readonly sessionId: string
   readonly chars: number
   readonly delta: number
+  /** 分摊到这一段的注意力毫秒数。 */
+  readonly activeMs: number
   readonly roundId: string
+}
+
+/** 一条被观察到的 AI 回复产出量。 */
+export interface PendingProduced {
+  readonly message: string
+  readonly chars: number
 }
 
 /** 攒着等上报的增量。 */
 export interface PendingReading {
   readonly blocks: readonly PendingBlock[]
-  readonly visibleMs: number
+  readonly produced: readonly PendingProduced[]
   readonly switches: number
 }
 
 /**
- * 把待上报增量整理成可发送的形式。进度条是浮点估算，这里只取整数部分，
+ * 把待上报增量整理成可发送的形式。进度条与时间是浮点估算，这里只取整数部分，
  * 小数留到下一轮；否则 Host 的整数校验会把整批上报拒掉。
  * @param pending - 原始待上报增量。
  * @returns 只含整数增量的批次。
@@ -39,9 +51,15 @@ export function quantizeReading(pending: PendingReading): PendingReading {
   const blocks: PendingBlock[] = []
   for (const block of pending.blocks) {
     const delta = Math.floor(block.delta)
-    if (delta > 0) blocks.push({ ...block, delta })
+    const activeMs = Math.floor(block.activeMs)
+    if (delta > 0 || activeMs > 0) blocks.push({ ...block, delta, activeMs })
   }
-  return { blocks, visibleMs: Math.floor(pending.visibleMs), switches: pending.switches }
+  const produced: PendingProduced[] = []
+  for (const entry of pending.produced.slice(0, MAX_PRODUCED_PER_BATCH)) {
+    const chars = Math.floor(entry.chars)
+    if (chars > 0) produced.push({ message: entry.message, chars })
+  }
+  return { blocks, produced, switches: pending.switches }
 }
 
 /** 采样器接口。 */
@@ -49,7 +67,7 @@ export interface Reader {
   start(): void
   stop(): void
   /**
-   * 取出可以发送的增量。进度条是浮点，这里只取整数部分，小数留到下一轮，
+   * 取出可以发送的增量。进度条是浮点，这里取整数部分，小数留到下一轮，
    * 所以调用后内部不清零；发送成功时必须调用 {@link commit} 扣除已发送的部分。
    * @returns 待上报的增量。
    */
@@ -155,8 +173,17 @@ function clampForComposer(document: SampledDocument, band: Interval, portRect: D
 }
 
 /**
- * 读一个子元素里的可见文字长度。隐藏分支、公式、表格都不计。
- * 只做属性与标签判断，不触发样式计算，因此可以每轮对可见段各走一遍。
+ * 判断一个元素是否被 CSS 隐藏。测试替身没有这个方法时当作可见。
+ * @param element - 待检查元素。
+ * @returns 是否不可见。
+ */
+function cssHidden(element: SampledElement): boolean {
+  if (element.checkVisibility === undefined) return false
+  return !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+}
+
+/**
+ * 读一个子元素里的可见文字长度。隐藏分支、公式、表格、CSS 隐藏元素都不计。
  * @param element - 待统计的元素。
  * @returns 字符数。
  */
@@ -175,6 +202,7 @@ function visibleTextLength(element: SampledElement): number {
       hidden: node.hasAttribute('hidden'),
       closedDetails: tag !== 'summary' && node.closest('details:not([open])') !== null,
       table: node.closest('table') !== null,
+      cssHidden: cssHidden(node),
     }
     if (!countsSubtree(facts)) continue
     total += visibleTextLength(node)
@@ -182,8 +210,13 @@ function visibleTextLength(element: SampledElement): number {
   return total
 }
 
-function emptyPending(): { blocks: Map<string, PendingBlock>; visibleMs: number; switches: number } {
-  return { blocks: new Map(), visibleMs: 0, switches: 0 }
+interface PendingState {
+  blocks: Map<string, PendingBlock>
+  switches: number
+}
+
+function emptyPending(): PendingState {
+  return { blocks: new Map(), switches: 0 }
 }
 
 /** 每个段落状态实例一个标识，状态被丢弃后重建会换新值。 */
@@ -202,6 +235,10 @@ export function createReader(options: ReaderOptions): Reader {
   const { document, window, intervalMs = 500 } = options
   const clock = options.now ?? ((): number => Date.now())
   const totals = new Map<string, BlockProgress>()
+  /** Host 已经收到的产出字符数。 */
+  const producedKnown = new Map<string, number>()
+  /** 等下一次上报的产出变化。 */
+  const producedPending = new Map<string, number>()
   let pending = emptyPending()
   let session: string | undefined
   let lastTick = 0
@@ -209,8 +246,7 @@ export function createReader(options: ReaderOptions): Reader {
 
   const collect = (band: Interval, viewportWidth: number): BlockSample[] => {
     const samples: BlockSample[] = []
-    // 输入区遮挡按容器缓存：同一屏的所有行通常共用一个滚动容器，
-    // 每行都重算一次会在长会话里变成固定开销。
+    // 输入区遮挡按容器缓存：同一屏的所有行通常共用一个滚动容器。
     const composerBand = new Map<SampledElement, Interval>()
     for (const row of document.querySelectorAll('[data-chat-node-key]')) {
       const identity = rowIdentity(row)
@@ -232,6 +268,7 @@ export function createReader(options: ReaderOptions): Reader {
         if (!countsBlockUnit({ tag: block.tagName.toLowerCase(), streaming })) continue
         const rect = block.getBoundingClientRect()
         if (rect.height <= 0 || rect.width <= 0) continue
+        if (cssHidden(block)) continue
         if (rect.right <= 0 || rect.left >= viewportWidth) continue
         const top = Math.max(inner.start, portRect.top, rect.top)
         const bottom = Math.min(inner.end, portRect.bottom, rect.bottom)
@@ -255,6 +292,28 @@ export function createReader(options: ReaderOptions): Reader {
     return samples
   }
 
+  /** 扫描已完成回复的全文产出量，视野外的内容也算，因为「产出」和「读没读到」是两回事。 */
+  const scanProduced = (): void => {
+    for (const row of document.querySelectorAll('[data-chat-node-key]')) {
+      const identity = rowIdentity(row)
+      if (identity === undefined || !countsAsReading(identity)) continue
+      if (row.querySelector('[data-streaming]') !== null) continue
+      const owner = row.closest('[data-conversation-session]')?.getAttribute('data-conversation-session') ?? ''
+      const message = `${owner}:${identity.key}`
+      let chars = 0
+      for (const block of blockUnits([...row.querySelectorAll(BLOCK_SELECTOR)], row)) {
+        if (!countsBlockUnit({ tag: block.tagName.toLowerCase(), streaming: false })) continue
+        if (cssHidden(block)) continue
+        chars += visibleTextLength(block)
+      }
+      if (chars === 0) continue
+      // 只在新值更大时排队：文本变短时既不上报，也不能覆盖更大的待上报值。
+      const seen = Math.max(producedKnown.get(message) ?? 0, producedPending.get(message) ?? 0)
+      if (chars <= seen) continue
+      producedPending.set(message, chars)
+    }
+  }
+
   /** 可见面积最大的聊天区即当前会话；换一个就算一次切换。 */
   const observeSession = (band: Interval, viewportWidth: number): void => {
     let best: string | undefined
@@ -272,14 +331,17 @@ export function createReader(options: ReaderOptions): Reader {
 
   const addPending = (sample: BlockSample & { roundId: string }, delta: number): void => {
     const existing = pending.blocks.get(sample.key)
+    const activeMs = attentionMsFromChars(delta)
     if (existing === undefined) {
       pending.blocks.set(sample.key, {
         key: sample.key, message: sample.message, sessionId: sample.sessionId,
-        chars: sample.chars, delta, roundId: sample.roundId,
+        chars: sample.chars, delta, activeMs, roundId: sample.roundId,
       })
       return
     }
-    pending.blocks.set(sample.key, { ...existing, chars: sample.chars, delta: existing.delta + delta })
+    pending.blocks.set(sample.key, {
+      ...existing, chars: sample.chars, delta: existing.delta + delta, activeMs: existing.activeMs + activeMs,
+    })
   }
 
   const sample = (): void => {
@@ -310,8 +372,6 @@ export function createReader(options: ReaderOptions): Reader {
       poolChars += poolWeightOf(block)
     }
 
-    // 阅读时长按轮计一次：同屏十个段落不代表看了十倍的时间。
-    let creditedMs = 0
     for (const block of samples) {
       const previous = totals.get(block.key)
       // 轮次标识跟着段落状态走：第一次创建时生成，状态被丢弃重建时换新值。
@@ -322,9 +382,7 @@ export function createReader(options: ReaderOptions): Reader {
       totals.set(block.key, next)
       const delta = next.readChars - (previous?.readChars ?? 0)
       if (delta > 0) addPending({ ...block, roundId }, delta)
-      if (next.visibleMs > (previous?.visibleMs ?? 0)) creditedMs = elapsed
     }
-    pending.visibleMs += creditedMs
 
     // 离开视口的段落标记为不可见，超过丢弃时长就从内存里删掉。
     const seen = new Set(samples.map(block => block.key))
@@ -382,20 +440,33 @@ export function createReader(options: ReaderOptions): Reader {
       timer = undefined
       markAllHidden(clock())
     },
-    takePending: () => quantizeReading({
-      blocks: [...pending.blocks.values()],
-      visibleMs: pending.visibleMs,
-      switches: pending.switches,
-    }),
+    takePending: () => {
+      // 产出只需要在上报前更新，避免每 500 毫秒遍历整段会话的 DOM。
+      scanProduced()
+      return quantizeReading({
+        blocks: [...pending.blocks.values()],
+        produced: [...producedPending].map(([message, chars]) => ({ message, chars })),
+        switches: pending.switches,
+      })
+    },
     commit: taken => {
       for (const block of taken.blocks) {
         const existing = pending.blocks.get(block.key)
         if (existing === undefined) continue
-        const left = existing.delta - block.delta
-        if (left > 0) pending.blocks.set(block.key, { ...existing, delta: left })
-        else pending.blocks.delete(block.key)
+        const deltaLeft = existing.delta - block.delta
+        const msLeft = existing.activeMs - block.activeMs
+        if (deltaLeft > 0 || msLeft > 0) {
+          pending.blocks.set(block.key, { ...existing, delta: Math.max(0, deltaLeft), activeMs: Math.max(0, msLeft) })
+        } else {
+          pending.blocks.delete(block.key)
+        }
       }
-      pending.visibleMs = Math.max(0, pending.visibleMs - taken.visibleMs)
+      for (const entry of taken.produced) {
+        const current = producedPending.get(entry.message)
+        if (current === entry.chars) producedPending.delete(entry.message)
+        const known = producedKnown.get(entry.message) ?? 0
+        if (entry.chars > known) producedKnown.set(entry.message, entry.chars)
+      }
       pending.switches = Math.max(0, pending.switches - taken.switches)
     },
     snapshot: () => [...totals.values()],

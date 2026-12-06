@@ -4,8 +4,7 @@
  * 合并的判据只有一条：这个段落以前读完过没有。读完过的段落，新来的增量算回读；
  * 没读完的算读入，并被该段字符数截断，所以读入量不会超过内容总量。
  *
- * 重读次数另有一个条件：距上次收到该段增量的间隔超过 {@link RESET_AFTER_MS}。
- * 浏览器离开视口这个时长后会丢弃段落状态，等它再次出现就构成新的一轮。
+ * 重读次数另有一个条件：段落的轮次标识变化，说明浏览器丢弃过状态，这是一次新的阅读。
  *
  * @module host/merge
  */
@@ -20,9 +19,11 @@ export const COMPLETE_RATIO = 0.95
 export interface MergeResult {
   readonly readChars: number
   readonly completedChars: number
-  readonly missChars: number
+  readonly rereadChars: number
   readonly revisits: number
   readonly messages: number
+  readonly activeReadMs: number
+  readonly activeRereadMs: number
 }
 
 /** blocks 表的一行。 */
@@ -39,8 +40,11 @@ interface BlockRow {
   readonly last_at: number
 }
 
-function emptyResult(): { readChars: number; completedChars: number; missChars: number; revisits: number; messages: number } {
-  return { readChars: 0, completedChars: 0, missChars: 0, revisits: 0, messages: 0 }
+function emptyDelta(): MergeResult {
+  return {
+    readChars: 0, completedChars: 0, rereadChars: 0, revisits: 0, messages: 0,
+    activeReadMs: 0, activeRereadMs: 0,
+  }
 }
 
 function numberField(row: Record<string, unknown>, key: string): number {
@@ -91,15 +95,20 @@ function claimMessage(db: DatabaseSync, message: string, now: number): boolean {
   return true
 }
 
+interface BlockMerge {
+  readonly delta: MergeResult
+}
+
 /**
- * 合并一个段落，返回它带来的增量。
+ * 合并一个段落。字符与注意力时间按同一个完成状态归类：段落在这批之前已经读完，
+ * 这一批的增量与时间都记回读；否则记读入。
  * @param db - 数据库连接，调用方负责事务。
  * @param block - 这一批里该段落的增量。
  * @param day - 上报归属的日期。
  * @param now - 合并时刻，毫秒。
  * @returns 该段落贡献的增量。
  */
-function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: number): MergeResult {
+function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: number): BlockMerge {
   const row = readBlock(db, block.key)
 
   if (row === undefined) {
@@ -110,7 +119,15 @@ function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: numb
     db.prepare(
       'INSERT INTO blocks (key, message_key, chars, read_chars, completed, completed_chars, revisits, round_id, session_id, project, first_seen_day, last_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)',
     ).run(block.key, block.message, block.chars, readChars, completed ? 1 : 0, completed ? block.chars : 0, block.roundId, block.sessionId, block.project, day, now)
-    return { ...emptyResult(), readChars, completedChars: completed ? block.chars : 0, messages }
+    return {
+      delta: {
+        ...emptyDelta(),
+        readChars,
+        completedChars: completed ? block.chars : 0,
+        messages,
+        activeReadMs: block.activeMs,
+      },
+    }
   }
 
   const chars = Math.max(row.chars, block.chars)
@@ -122,7 +139,7 @@ function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: numb
     const revisits = newRound ? 1 : 0
     db.prepare('UPDATE blocks SET revisits = revisits + ?, round_id = ?, project = CASE WHEN ? = \'\' THEN project ELSE ? END, last_at = ? WHERE key = ?')
       .run(revisits, block.roundId, block.project, block.project, now, block.key)
-    return { ...emptyResult(), missChars: block.delta, revisits }
+    return { delta: { ...emptyDelta(), rereadChars: block.delta, revisits, activeRereadMs: block.activeMs } }
   }
 
   const readChars = Math.min(row.read_chars + block.delta, chars)
@@ -132,9 +149,12 @@ function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: numb
   db.prepare('UPDATE blocks SET chars = ?, read_chars = ?, completed = ?, completed_chars = ?, round_id = ?, project = CASE WHEN ? = \'\' THEN project ELSE ? END, last_at = ? WHERE key = ?')
     .run(chars, readChars, completed ? 1 : 0, completedChars, block.roundId, block.project, block.project, now, block.key)
   return {
-    ...emptyResult(),
-    readChars: readChars - row.read_chars,
-    completedChars: completed ? chars - row.completed_chars : 0,
+    delta: {
+      ...emptyDelta(),
+      readChars: readChars - row.read_chars,
+      completedChars: completed ? chars - row.completed_chars : 0,
+      activeReadMs: block.activeMs,
+    },
   }
 }
 
@@ -151,18 +171,27 @@ function claimBatch(db: DatabaseSync, batchId: string, now: number): boolean {
   return false
 }
 
+function applyProduced(db: DatabaseSync, batch: IngestBatch): void {
+  const statement = db.prepare(
+    `INSERT INTO produced_messages (message_key, chars) VALUES (?, ?)
+     ON CONFLICT(message_key) DO UPDATE SET chars = CASE WHEN excluded.chars > chars THEN excluded.chars ELSE chars END`,
+  )
+  for (const produced of batch.produced) statement.run(produced.message, produced.chars)
+}
+
 function addDay(db: DatabaseSync, day: string, result: MergeResult, batch: IngestBatch): void {
   db.prepare(
     'INSERT INTO days (day) VALUES (?) ON CONFLICT(day) DO NOTHING',
   ).run(day)
   db.prepare(
-    `UPDATE days SET read_chars = read_chars + ?, completed_chars = completed_chars + ?, miss_chars = miss_chars + ?,
-     typed_chars = typed_chars + ?, visible_ms = visible_ms + ?, active_typing_ms = active_typing_ms + ?,
-     messages = messages + ?, revisits = revisits + ?, switches = switches + ?
+    `UPDATE days SET read_chars = read_chars + ?, completed_chars = completed_chars + ?, reread_chars = reread_chars + ?,
+     typed_chars = typed_chars + ?, active_read_ms = active_read_ms + ?, active_reread_ms = active_reread_ms + ?,
+     active_typing_ms = active_typing_ms + ?, messages = messages + ?, revisits = revisits + ?, switches = switches + ?
      WHERE day = ?`,
   ).run(
-    result.readChars, result.completedChars, result.missChars, batch.typedChars,
-    batch.visibleMs, batch.activeTypingMs, result.messages, result.revisits, batch.switches, day,
+    result.readChars, result.completedChars, result.rereadChars, batch.typedChars,
+    result.activeReadMs, result.activeRereadMs, batch.activeTypingMs,
+    result.messages, result.revisits, batch.switches, day,
   )
 }
 
@@ -171,33 +200,42 @@ function addSlot(db: DatabaseSync, day: string, slot: number, result: MergeResul
     'INSERT INTO slots (day, slot) VALUES (?, ?) ON CONFLICT(day, slot) DO NOTHING',
   ).run(day, slot)
   db.prepare(
-    'UPDATE slots SET read_chars = read_chars + ?, typed_chars = typed_chars + ?, visible_ms = visible_ms + ?, active_typing_ms = active_typing_ms + ?, switches = switches + ? WHERE day = ? AND slot = ?',
-  ).run(result.readChars, batch.typedChars, batch.visibleMs, batch.activeTypingMs, batch.switches, day, slot)
+    `UPDATE slots SET read_chars = read_chars + ?, reread_chars = reread_chars + ?, typed_chars = typed_chars + ?,
+     active_read_ms = active_read_ms + ?, active_reread_ms = active_reread_ms + ?, active_typing_ms = active_typing_ms + ?,
+     switches = switches + ? WHERE day = ? AND slot = ?`,
+  ).run(
+    result.readChars, result.rereadChars, batch.typedChars,
+    result.activeReadMs, result.activeRereadMs, batch.activeTypingMs,
+    batch.switches, day, slot,
+  )
 }
 
 /**
- * 合并一批上报。同一批次重复到达时直接返回零增量，不做任何写入。
+ * 合并一批上报。同一批次重复到达时不做增量写入。
  * @param db - 数据库连接。
  * @param batch - 已校验的上报。
  * @param now - 处理时刻，毫秒。
- * @returns 这批带来的增量；重复批次返回全零。
+ * @returns 这批带来的增量。
  */
 export function mergeBatch(db: DatabaseSync, batch: IngestBatch, now: number): MergeResult {
   db.exec('BEGIN IMMEDIATE')
   try {
     if (claimBatch(db, batch.batchId, now)) {
       db.exec('COMMIT')
-      return emptyResult()
+      return emptyDelta()
     }
-    const total = { ...emptyResult() }
+    const total = { ...emptyDelta() }
     for (const block of batch.blocks) {
       const part = mergeBlock(db, block, batch.day, now)
-      total.readChars += part.readChars
-      total.completedChars += part.completedChars
-      total.missChars += part.missChars
-      total.revisits += part.revisits
-      total.messages += part.messages
+      total.readChars += part.delta.readChars
+      total.completedChars += part.delta.completedChars
+      total.rereadChars += part.delta.rereadChars
+      total.revisits += part.delta.revisits
+      total.messages += part.delta.messages
+      total.activeReadMs += part.delta.activeReadMs
+      total.activeRereadMs += part.delta.activeRereadMs
     }
+    applyProduced(db, batch)
     // 会话目录可能比段落晚到。把同会话里还空着的行补上，否则那些段落永远归不到项目。
     const projects = new Map<string, string>()
     for (const block of batch.blocks) {
