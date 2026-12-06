@@ -227,6 +227,21 @@ describe('mergeBatch 其他字段', () => {
     expect(today.activeRereadMs).toBe(2500)
   })
 
+  it('classifies attention-only entries by the stored completion state', () => {
+    const database = db()
+    mergeBatch(database, batch(), 1000)
+    const second = mergeBatch(database, batch({
+      batchId: 'b2',
+      blocks: [block({ delta: 0, activeMs: 400 })],
+    }), 2000)
+    expect(second.rereadChars).toBe(0)
+    expect(second.activeReadMs).toBe(0)
+    expect(second.activeRereadMs).toBe(400)
+    const today = readStats(database, DAY).today
+    expect(today.revisits).toBe(0)
+    expect(today.rereadChars).toBe(0)
+  })
+
   it('records attention for a block that gains less than one character', () => {
     const database = db()
     mergeBatch(database, batch({ blocks: [block({ delta: 0, activeMs: 60 })] }), 1000)

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   advanceBlock, blockUnits, canAdvance, countsAsReading, countsBlockUnit, countsSubtree,
   DROP_MS, FORGET_AFTER_MS, intervalsLength, mergeIntervals, MIN_VISIBLE_PX, poolWeightOf,
-  attentionMsFromChars, READ_SPEED, rowIdentity,
+  READ_SPEED, rowIdentity,
   type BlockElement, type BlockProgress, type BlockSample, type Interval,
 } from '../src/client/measure.ts'
 
@@ -164,18 +164,6 @@ describe('canAdvance', () => {
 describe('poolWeightOf', () => {
   it('weighs by visible characters', () => {
     expect(poolWeightOf(sample('a', 400, { start: 0, end: 0.25 }))).toBeCloseTo(100)
-  })
-})
-
-describe('attentionMsFromChars', () => {
-  it('converts gained characters back into attention time at the shared speed', () => {
-    expect(attentionMsFromChars(1)).toBe(100)
-    expect(attentionMsFromChars(10)).toBe(1000)
-  })
-
-  it('returns zero for no progress', () => {
-    expect(attentionMsFromChars(0)).toBe(0)
-    expect(attentionMsFromChars(-1)).toBe(0)
   })
 })
 

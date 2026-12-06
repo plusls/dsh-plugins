@@ -130,6 +130,16 @@ function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: numb
     }
   }
 
+  if (block.delta === 0) {
+    // 只有注意力时间的条目：不改变字符与完成状态，只按当前状态记时间。
+    if (row === undefined) return { delta: { ...emptyDelta(), activeReadMs: block.activeMs } }
+    return {
+      delta: row.completed === 1
+        ? { ...emptyDelta(), activeRereadMs: block.activeMs }
+        : { ...emptyDelta(), activeReadMs: block.activeMs },
+    }
+  }
+
   const chars = Math.max(row.chars, block.chars)
   // 轮次标识变化说明浏览器丢弃过这个段落的状态，这是一次新的阅读。
   // 用标识而不是到达时间判断，网络延迟就不会凭空制造或抹掉重读。

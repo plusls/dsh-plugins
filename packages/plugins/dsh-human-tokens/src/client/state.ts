@@ -96,7 +96,7 @@ export function completionRateOf(stats: DayStats): number | undefined {
 }
 
 /**
- * 读速：读入字符数除以首次阅读时间，huk 每秒。
+ * 读速：读入字符数除以首次阅读时间，huk 每秒。推进本身按固定速率进行，这个比值只用于对照该常数。
  * @param stats - 一天或累计的读数。
  * @returns 每秒字符数，或没有首次阅读时间时的 undefined。
  */
@@ -106,7 +106,7 @@ export function readSpeedOf(stats: DayStats): number | undefined {
 }
 
 /**
- * 回读速度：回读字符数除以回读时间，huk 每秒。
+ * 回读速度：回读字符数除以回读时间，huk 每秒。与读速同理，是对照常数的诊断值。
  * @param stats - 一天或累计的读数。
  * @returns 每秒字符数，或没有回读时间时的 undefined。
  */

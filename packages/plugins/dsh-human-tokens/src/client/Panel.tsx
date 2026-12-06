@@ -35,8 +35,8 @@ function metrics(stats: DayStats, withMessages: boolean, extras?: ReactNode) {
       {cell('回读占比', percent(rereadRateOf(stats)), '回读量占已读完内容的比例')}
       {cell('重读次数', `${stats.revisits} 次`)}
       {cell('阅读时间', duration(readingTimeOf(stats)), '首次阅读时间与回读时间之和')}
-      {cell('读速', speedText(readSpeedOf(stats)), '读入字符数除以首次阅读时间')}
-      {cell('回读速度', speedText(rereadSpeedOf(stats)), '回读字符数除以回读时间')}
+      {cell('读速', speedText(readSpeedOf(stats)), '读入字符数除以首次阅读时间；推进按固定速率进行，这一项只用于对照读速常数')}
+      {cell('回读速度', speedText(rereadSpeedOf(stats)), '回读字符数除以回读时间；同样只用于对照读速常数')}
       {cell('输入速度', typingSpeedText(typingSpeedOf(stats)), `人类输入除以活跃输入时间 ${duration(stats.activeTypingMs)}`)}
       {cell('会话切换', `${stats.switches} 次`)}
       {withMessages ? cell('消息数', String(stats.messages)) : null}

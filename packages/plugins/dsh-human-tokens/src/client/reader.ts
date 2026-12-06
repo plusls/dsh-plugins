@@ -9,7 +9,7 @@
 
 import {
   advanceBlock, BLOCK_SELECTOR, blockUnits, canAdvance, countsAsReading, countsBlockUnit, countsSubtree,
-  attentionMsFromChars, FORGET_AFTER_MS, isElementNode, poolWeightOf, rowIdentity, TEXT_NODE,
+  FORGET_AFTER_MS, isElementNode, poolWeightOf, rowIdentity, TEXT_NODE,
   type BlockProgress, type BlockSample, type Interval, type SampledElement, type SubtreeFacts,
 } from './measure.ts'
 
@@ -329,9 +329,8 @@ export function createReader(options: ReaderOptions): Reader {
     session = best
   }
 
-  const addPending = (sample: BlockSample & { roundId: string }, delta: number): void => {
+  const addPending = (sample: BlockSample & { roundId: string }, delta: number, activeMs: number): void => {
     const existing = pending.blocks.get(sample.key)
-    const activeMs = attentionMsFromChars(delta)
     if (existing === undefined) {
       pending.blocks.set(sample.key, {
         key: sample.key, message: sample.message, sessionId: sample.sessionId,
@@ -365,10 +364,13 @@ export function createReader(options: ReaderOptions): Reader {
       totals.delete(block.key)
     }
 
-    // 分配池只算这一轮真能推进的段落，到顶的段落不占预算。
+    // 分配池只算这一轮真能推进的段落，到顶的段落不占预算。注意力时间按同样权重分摊；
+    // 段落读满上限后不再参与，停留再多也不会继续计时。
+    const advanceable = new Set<string>()
     let poolChars = 0
     for (const block of samples) {
       if (!canAdvance(totals.get(block.key), block)) continue
+      advanceable.add(block.key)
       poolChars += poolWeightOf(block)
     }
 
@@ -381,7 +383,10 @@ export function createReader(options: ReaderOptions): Reader {
       const next = { ...advanced, roundId }
       totals.set(block.key, next)
       const delta = next.readChars - (previous?.readChars ?? 0)
-      if (delta > 0) addPending({ ...block, roundId }, delta)
+      const activeMs = advanceable.has(block.key) && poolChars > 0
+        ? elapsed * poolWeightOf(block) / poolChars
+        : 0
+      if (delta > 0 || activeMs > 0) addPending({ ...block, roundId }, delta, activeMs)
     }
 
     // 离开视口的段落标记为不可见，超过丢弃时长就从内存里删掉。

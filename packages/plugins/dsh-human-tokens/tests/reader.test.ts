@@ -114,7 +114,7 @@ describe('采样器', () => {
     expect(pending.produced[0]?.chars).toBe(200)
   })
 
-  it('attributes attention time to the block by its gained characters', () => {
+  it('attributes attention time to the block by its visible weight', () => {
     const { doc, win } = scene()
     let now = 1000
     const reader = createReader({ document: doc, window: win, now: () => now, intervalMs: 500 })
@@ -127,8 +127,9 @@ describe('采样器', () => {
     const pending = reader.takePending()
     const block = pending.blocks[0]
     expect(block).toBeDefined()
-    // 时间与字符用同一个折算率，Host 会把它们记到同一本账。
-    expect(block?.activeMs).toBeCloseTo((block?.delta ?? 0) * 100)
+    // 唯一可推进的段落拿走整轮时间；字符按速率由同一个预算推进。
+    expect(block?.activeMs).toBeGreaterThan(0)
+    expect(block?.activeMs).toBeLessThanOrEqual(6 * 500)
   })
   it('reports produced characters once and stops after commit', () => {
     const { doc, win } = scene()
@@ -173,5 +174,20 @@ describe('采样器', () => {
     vi.advanceTimersByTime(500)
     reader.stop()
     expect(reader.takePending().produced).toHaveLength(0)
+  })
+  it('stops counting attention once a short paragraph reaches its cap', () => {
+    const { doc, win } = scene('x')
+    let now = 1000
+    const reader = createReader({ document: doc, window: win, now: () => now, intervalMs: 500 })
+    reader.start()
+    for (let index = 0; index < 8; index += 1) {
+      now += 500
+      vi.advanceTimersByTime(500)
+    }
+    reader.stop()
+    const block = reader.takePending().blocks[0]
+    // 一个字符的段落在第一个推进轮次就填满上限，这一轮记满 500ms，之后不再计时。
+    expect(block?.delta).toBe(1)
+    expect(block?.activeMs).toBe(500)
   })
 })
