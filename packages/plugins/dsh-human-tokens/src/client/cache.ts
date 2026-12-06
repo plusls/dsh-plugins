@@ -52,6 +52,7 @@ function isProgress(value: unknown): value is BlockProgress {
   const intervals = fieldOf(value, 'intervals')
   return typeof fieldOf(value, 'key') === 'string'
     && typeof fieldOf(value, 'message') === 'string'
+    && typeof fieldOf(value, 'sessionId') === 'string'
     && typeof fieldOf(value, 'roundId') === 'string'
     && isFiniteNumber(fieldOf(value, 'chars'))
     && isFiniteNumber(fieldOf(value, 'readChars'))
@@ -70,10 +71,12 @@ export function saveProgress(rows: readonly BlockProgress[]): void {
     storage()?.setItem(STORAGE_KEY, JSON.stringify(rows.map(row => ({
       key: row.key,
       message: row.message,
+      sessionId: row.sessionId,
       chars: row.chars,
       intervals: row.intervals,
       readChars: row.readChars,
       visibleMs: row.visibleMs,
+      roundId: row.roundId,
       visible: false,
       lastSeen: row.lastSeen,
     }))))
