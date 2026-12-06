@@ -4,7 +4,7 @@ import { hiddenBundles, type HiddenBundle } from './view.ts'
 /** 最近一次切换留下的提示。 */
 export type HiddenNotice =
   | { readonly kind: 'failed'; readonly name: string; readonly error: ManagementError | undefined; readonly reason: string | undefined }
-  | { readonly kind: 'restart'; readonly name: string }
+  | { readonly kind: 'restart'; readonly name: string; readonly restartReason: string | undefined }
   | { readonly kind: 'overridden'; readonly name: string }
 
 /** 标签页的状态。 */
@@ -27,7 +27,7 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** 读取默认隐藏组合包并执行开关的控制器。 */
+/** 读取隐藏组合包并执行开关的控制器。 */
 export class HiddenPluginsController {
   private state: HiddenPluginsState = { status: 'idle', bundles: [], loadError: undefined, busy: [], notice: null }
   private readonly listeners = new Set<() => void>()
@@ -117,7 +117,7 @@ export class HiddenPluginsController {
         notice = this.failure(name, undefined, answer.error.message)
       } else {
         const result = answer.value
-        if (result.application === 'restart-required') notice = { kind: 'restart', name }
+        if (result.application === 'restart-required') notice = { kind: 'restart', name, restartReason: result.restartReason }
         else if (result.application === 'overridden') notice = { kind: 'overridden', name }
         else if (result.application === 'failed' || result.application === 'cancelled') notice = this.failure(name, result.error)
       }

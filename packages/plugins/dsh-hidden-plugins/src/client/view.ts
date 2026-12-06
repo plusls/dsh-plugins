@@ -1,6 +1,7 @@
+import { HIDDEN_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
 import type { BundleMeta, ManagementError, RemoteBundle } from './context.ts'
 
-/** 界面展示的默认隐藏组合包。 */
+/** 界面展示的隐藏组合包。 */
 export interface HiddenBundle {
   readonly name: string
   readonly version: string | undefined
@@ -12,15 +13,17 @@ export interface HiddenBundle {
 }
 
 /**
- * 从 Host 的完整清单里取出默认隐藏的组合包。Host 除了读取 manifest 的 listedByDefault，
- * 还会在平台不支持时强制写 false，返回记录无法区分这两种来源，因此排除这类错误。
- * 核心内置包和仅 Desktop 的包没有这个标记，不在本标签页的范围内。
+ * 从 Host 的完整清单里取出本标签页展示的隐藏组合包：
+ * 声明 listedByDefault: false 的组合包，以及 HIDDEN_BUNDLES 中 optional 的组合包。
+ * Host 会在平台不支持时把 listedByDefault 强制写成 false，因此对前一类排除这个错误；
+ * HIDDEN_BUNDLES 里的核心 app bundle 不是 optional，不会进入列表。
  * @param bundles - pluginManager.listBundles 返回的完整清单。
- * @returns Host 报告默认隐藏且不受平台限制的组合包，按包名排序。
+ * @returns 要展示的组合包，按包名排序。
  */
 export function hiddenBundles(bundles: readonly RemoteBundle[]): HiddenBundle[] {
   return bundles
-    .filter(bundle => bundle.listedByDefault === false && bundle.error?.code !== 'unsupported-platform')
+    .filter(bundle => (bundle.optional && HIDDEN_BUNDLES.has(bundle.name))
+      || (bundle.listedByDefault === false && bundle.error?.code !== 'unsupported-platform'))
     .map(bundle => ({
       name: bundle.name,
       version: bundle.version,

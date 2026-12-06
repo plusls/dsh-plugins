@@ -20,6 +20,7 @@
     "@deepseek-ai/dsh-agent": "catalog:",
     "@deepseek-ai/dsh-brand": "catalog:",
     "@deepseek-ai/dsh-llm": "catalog:",
+    "@deepseek-ai/dsh-official-bundles": "catalog:",
     "@deepseek-ai/dsh-permission-presets": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { HiddenNotice, HiddenPluginsStore } from './controller.ts'
-import type { HiddenLocaleKey } from './locales.ts'
+import type { LocalizedText } from './context.ts'
+import { errorText, noticeText, readOnlyText, type HiddenTranslate } from './presentation.ts'
 import { canToggle, type HiddenBundle } from './view.ts'
-import type { LocalizedText, ManagementError } from './context.ts'
 
 /** 标签页通过 inject 拿到的业务面，组件不直接依赖 Cordis 上下文。 */
 export interface HiddenPluginsFace {
@@ -10,44 +10,10 @@ export interface HiddenPluginsFace {
   readonly ensure: () => void
   readonly retry: () => void
   readonly setEnabled: (name: string, enabled: boolean) => void
-  readonly t: (key: HiddenLocaleKey, params?: Readonly<Record<string, string>>) => string
+  readonly t: HiddenTranslate
   readonly resolveText: (text: LocalizedText) => string
 }
 
-const READ_ONLY_KEYS: Readonly<Record<string, HiddenLocaleKey>> = {
-  'management-required': 'managementRequired',
-  unaddressable: 'unaddressable',
-}
-
-/** Host 的管理错误转成界面文案；未认识的错误保留诊断文字。 */
-function errorText(error: ManagementError, t: HiddenPluginsFace['t']): string {
-  switch (error.code) {
-    case 'management-required': return t('managementRequired')
-    case 'unaddressable': return t('unaddressable')
-    case 'unsupported-platform': return t('unsupportedPlatform')
-    case 'incompatible-version': return t('incompatible')
-    default: return error.diagnostic === undefined || error.diagnostic === '' ? t('problem') : t('problemDetail', { reason: error.diagnostic })
-  }
-}
-
-/** Host 拒绝更改的原因转成界面文案。 */
-function readOnlyText(reason: string, t: HiddenPluginsFace['t']): string {
-  const key = READ_ONLY_KEYS[reason]
-  return key === undefined ? t('problem') : t(key)
-}
-
-/** 最近一次切换的提示文字。 */
-function noticeText(notice: HiddenNotice, t: HiddenPluginsFace['t']): string {
-  switch (notice.kind) {
-    case 'failed': {
-      const reason = notice.error === undefined ? notice.reason : errorText(notice.error, t)
-      return reason === undefined ? t('changeFailed', { name: notice.name }) : t('changeFailedReason', { name: notice.name, reason })
-    }
-    case 'restart': return t('restartNotice', { name: notice.name })
-    case 'overridden': return t('overriddenNotice', { name: notice.name })
-    default: throw new Error('unknown notice kind')
-  }
-}
 
 /** 没有可用包图标时的默认图案，与包图标同一主题。 */
 function EyeMark(): ReactNode {
@@ -57,6 +23,17 @@ function EyeMark(): ReactNode {
       <circle cx='18' cy='18' r='4.2' fill='none' stroke='#3B82C4' strokeWidth='2.2' />
       <circle cx='18' cy='18' r='1.9' fill='#2F9E6B' />
       <path d='M7.5 28.5 28.5 7.5' stroke='#2F9E6B' strokeWidth='2.2' strokeLinecap='round' />
+    </svg>
+  )
+}
+
+/** 列表读取失败时的警示图案。 */
+function WarningMark(): ReactNode {
+  return (
+    <svg className='dhp-failureIcon' viewBox='0 0 24 24' width='16' height='16' fill='none' aria-hidden='true'>
+      <path d='M12 3 22 20H2L12 3Z' stroke='currentColor' strokeWidth='1.8' strokeLinejoin='round' />
+      <path d='M12 9v5' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' />
+      <circle cx='12' cy='17' r='1' fill='currentColor' />
     </svg>
   )
 }
@@ -74,7 +51,7 @@ function NoticeLine({ notice, t }: { readonly notice: HiddenNotice; readonly t: 
   return <p className='dhp-banner' data-tone={notice.kind} role={role}>{noticeText(notice, t)}</p>
 }
 
-/** 一个默认隐藏组合包：图标、说明、包名和开关。 */
+/** 一个隐藏组合包：图标、说明、包名和开关。 */
 function BundleRow({ bundle, busy, listReady, t, resolveText, onToggle }: {
   readonly bundle: HiddenBundle
   readonly busy: boolean
@@ -91,6 +68,7 @@ function BundleRow({ bundle, busy, listReady, t, resolveText, onToggle }: {
     : readOnlyText(bundle.readOnlyReason, t)
   const disabled = !canToggle(bundle, busy, listReady)
   const toggle = useCallback(() => { onToggle(bundle.name, !bundle.enabled) }, [bundle.enabled, bundle.name, onToggle])
+  const [expanded, setExpanded] = useState(false)
   return (
     <li className='dhp-row' data-hidden-plugin={bundle.name}>
       <span className='dhp-icon' aria-hidden='true'><BundleArtwork src={bundle.meta?.icon} /></span>
@@ -99,7 +77,17 @@ function BundleRow({ bundle, busy, listReady, t, resolveText, onToggle }: {
           <span className='dhp-title'>{title}</span>
           {bundle.version === undefined ? null : <span className='dhp-version'>{'v' + bundle.version}</span>}
         </div>
-        {description === undefined || description === '' ? null : <span className='dhp-desc'>{description}</span>}
+        {description === undefined || description === ''
+          ? null
+          : (
+            <>
+              <span className='dhp-desc' data-expanded={expanded}>{description}</span>
+              <button type='button' className='dhp-descToggle' aria-expanded={expanded}
+                onClick={() => { setExpanded(current => !current) }}>
+                {t(expanded ? 'collapseDescription' : 'expandDescription')}
+              </button>
+            </>
+          )}
         <code className='dhp-name'>{bundle.name}</code>
         {reason === undefined ? null : <span className='dhp-reason' role='status'>{reason}</span>}
         {bundle.meta?.error === undefined ? null : <span className='dhp-reason' role='status'>{t('metadataError', { error: bundle.meta.error })}</span>}
@@ -126,7 +114,7 @@ function BundleRow({ bundle, busy, listReady, t, resolveText, onToggle }: {
 }
 
 /**
- * 插件页的“默认隐藏”标签页：列出 Host 声明为默认隐藏的组合包，并直接切换它们的层选择。
+ * 插件页的“隐藏插件”标签页：列出默认隐藏和 HIDDEN_BUNDLES 中的可选组合包，并切换 Host 允许操作的层选择。
  * @param props - 清单状态、动作、文案与本地化文本解析器。
  */
 export function HiddenTab(props: HiddenPluginsFace): ReactNode {
@@ -144,9 +132,14 @@ export function HiddenTab(props: HiddenPluginsFace): ReactNode {
       {firstLoad ? <p className='dhp-status' role='status'>{t('loading')}</p> : null}
       {state.status === 'error'
         ? (
-          <div className='dhp-errorRow' role='alert'>
-            <span>{state.loadError === undefined || state.loadError === '' ? t('loadFailed') : t('loadFailedReason', { reason: state.loadError })}</span>
-            <button type='button' className='dhp-button' onClick={retry}>{t('retry')}</button>
+          <div className='dhp-failure'>
+            <WarningMark />
+            <div className='dhp-failureHead'>
+              <p className='dhp-failureText' role='alert'>
+                {state.loadError === undefined || state.loadError === '' ? t('loadFailed') : t('loadFailedReason', { reason: state.loadError })}
+              </p>
+              <button type='button' className='dhp-button' onClick={retry}>{t('retry')}</button>
+            </div>
           </div>
         )
         : null}
@@ -209,23 +202,53 @@ const STYLES = `
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, transparent);
   color: var(--dsw-alias-state-error-primary);
 }
-.dhp-errorRow {
+.dhp-failure {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 18%, transparent);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+}
+.dhp-failureIcon {
+  flex: none;
+  margin-block: 6px;
+  color: var(--dsw-alias-state-error-primary);
+}
+.dhp-failureHead {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 12px;
+  min-width: 0;
+}
+.dhp-failureText {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin: 0;
+  padding-block: 4px;
   font-size: 13px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-secondary);
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
 }
 .dhp-button {
-  padding: 4px 10px;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-layer-3);
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 0.5px solid transparent;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  box-shadow: inset 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsh-button-outline-color, var(--dsw-alias-border-l3));
   color: var(--dsw-alias-label-primary);
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   line-height: 18px;
   white-space: nowrap;
   cursor: pointer;
@@ -292,10 +315,37 @@ const STYLES = `
   font-variant-numeric: tabular-nums;
 }
 .dhp-desc {
+  display: -webkit-box;
+  overflow: hidden;
   font-size: 13px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
   overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+.dhp-desc[data-expanded='true'] {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
+}
+.dhp-descToggle {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .dhp-descToggle:hover { color: var(--dsw-alias-label-primary); text-decoration: underline; }
+}
+.dhp-descToggle:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
 }
 .dhp-name {
   color: var(--dsw-alias-label-caption);

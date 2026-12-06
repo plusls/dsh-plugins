@@ -28,7 +28,9 @@ export default defineConfig([
     fixedExtension: false,
     clean: false,
     deps: {
-      neverBundle: [/^react(?:-dom)?(?:\/|$)/, /^@deepseek-ai\//],
+      // official-bundles 是纯数据包，浏览器模块表里没有它，按 DSH 的做法内联；其余 DSH 包留给运行时。
+      neverBundle: [/^react(?:-dom)?(?:\/|$)/, /^@deepseek-ai\/(?!dsh-official-bundles(?:\/|$))/],
+      onlyBundle: ['@deepseek-ai/dsh-official-bundles'],
     },
     outputOptions: {
       entryFileNames: 'client.js',

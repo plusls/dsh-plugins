@@ -9,14 +9,14 @@
 | `packages/plugins/dsh-auto-review-default` | 让新会话默认使用 Auto review（自动审查）权限；Host 端在 `agent/created` 时选择，不依赖浏览器，需要同时启用 Auto review bundle。 |
 | `packages/plugins/dsh-auto-review-model` | 让 Auto review 的审查请求改用单独指定的 provider、model 和可选 reasoningEffort；Host 端在 `llm/stream` 上改写，Plugins 页提供可用模型下拉。 |
 | `packages/plugins/dsh-human-tokens` | 统计人类实际读入的 AI 文字、自己输入的字数和阅读停留，显示在侧边栏；数据只存本机，测量依赖聊天界面的 DOM 标记。 |
-| `packages/plugins/dsh-hidden-plugins` | 在插件页新增“默认隐藏”标签页，列出声明 `listedByDefault: false` 的插件并直接开启或关闭。 |
+| `packages/plugins/dsh-hidden-plugins` | 在插件页新增“隐藏插件”标签页，列出默认隐藏与 `HIDDEN_BUNDLES` 中可选的插件，并提供 Host 允许的启停开关。 |
 
 ## 仓库约定
 
 - 插件 TypeScript 源码放 `src/`，`tsdown` 输出 `lib/index.js`，`exports` 指向构建产物。
 - 包的 manifest 声明 `dsh.bundle.patch`、`engines.dsh`、`exports` 的 `locale/*.json` 与 `icon`，安装前完成插件页元数据、多语言标题和图标。
 - 需要浏览器界面的插件在 `src/client/` 放 Client 入口，manifest 用 `dsh.client` 声明并导出 `./client`，`tsdown` 把它输出成模块加载器要求的 `lib/client.js`。
-- 共享依赖的版本统一写在 `pnpm-workspace.yaml` 的 `catalog`，根 `package.json` 的工具、`@deepseek-ai/*` 类型包和插件包的构建工具都通过 `catalog:` 引用。插件包只声明运行时依赖，以及 git 安装时 `prepare` 需要的 `tsdown`；lint、类型检查和单测只在仓库根工具链运行，安装插件的用户不需要这些工具。
+- 共享依赖的版本统一写在 `pnpm-workspace.yaml` 的 `catalog`，根 `package.json` 的工具、`@deepseek-ai/*` 类型包和插件包的构建工具都通过 `catalog:` 引用。插件包只声明运行时依赖，以及 git 安装时 `prepare` 需要的构建依赖（例如 `tsdown`、构建时内联的纯数据 DSH 包）；lint、类型检查和单测只在仓库根工具链运行。
 - 运行时 import 的 DSH 共享包写进 `peerDependencies`，并在根 `devDependencies` 放固定版本供类型检查和单测；只用于类型的 DSH 包只需在根 `devDependencies` 声明，都从 npm 安装。无共享实例状态、跨副本安全的工具包（例如 `@deepseek-ai/dsh-brand`）可以放 `dependencies`，git 安装时由 pnpm 直接装上。
 - 仓库根不保存任何本机绝对路径，CI 与别人克隆后可以直接安装。
 ## 开发

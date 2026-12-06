@@ -18,6 +18,9 @@ catalogs:
     '@deepseek-ai/dsh-llm':
       specifier: 0.2.3-alpha.4
       version: 0.2.3-alpha.4
+    '@deepseek-ai/dsh-official-bundles':
+      specifier: 0.2.3-alpha.4
+      version: 0.2.3-alpha.4
     '@deepseek-ai/dsh-permission-presets':
       specifier: 0.2.3-alpha.4
       version: 0.2.3-alpha.4
@@ -62,6 +65,9 @@ importers:
       '@deepseek-ai/dsh-llm':
         specifier: 'catalog:'
         version: 0.2.3-alpha.4(@deepseek-ai/cordis@4.2.0-alpha.3)(@deepseek-ai/dsh-error@0.2.3-alpha.4(@deepseek-ai/cordis@4.2.0-alpha.3))
+      '@deepseek-ai/dsh-official-bundles':
+        specifier: 'catalog:'
+        version: 0.2.3-alpha.4(@deepseek-ai/cordis@4.2.0-alpha.3)
       '@deepseek-ai/dsh-permission-presets':
         specifier: 'catalog:'
         version: 0.2.3-alpha.4(dc49c9c6e3814acc053eb361cd05904d)
@@ -114,6 +120,9 @@ importers:
 
   packages/plugins/dsh-hidden-plugins:
     devDependencies:
+      '@deepseek-ai/dsh-official-bundles':
+        specifier: 'catalog:'
+        version: 0.2.3-alpha.4(@deepseek-ai/cordis@4.2.0-alpha.3)
       tsdown:
         specifier: 'catalog:'
         version: 0.23.8(typescript@6.0.3)
@@ -195,6 +204,16 @@ packages:
     peerDependencies:
       '@deepseek-ai/cordis': ~4.2.0-alpha.3
       '@deepseek-ai/dsh-error': 0.2.3-alpha.4
+
+  '@deepseek-ai/dsh-official-bundles@0.2.3-alpha.4':
+    resolution: {integrity: sha512-WCQlAtxUmMyy0XPWwFFFEb3cfInxUfx8Ax0MKq8vjNr8kKiLsvyf+/J3kIeDC7yh4sYI0eKYeJSHRKwrEl19Sw==}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.2.0-alpha.3
+
+  '@deepseek-ai/dsh-package-manifest@0.2.3-alpha.4':
+    resolution: {integrity: sha512-c5Qrk2CnsUK4sK3CLJ7dgFlJ+0yCSOF1qJ81os70OJPVl5pP468Z5WryFEbydZaKn7jZ2Qevmo7UV3FtOBGX6Q==}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.2.0-alpha.3
 
   '@deepseek-ai/dsh-permission-presets@0.2.3-alpha.4':
     resolution: {integrity: sha512-hj7WJs53Spj9jfFZfkcBGdlNPFXnCwbl1KDZn3auFBB7a/mcz8SOU6RaXuPV5gPv+WN7qJT36d1oyKa6tZHrZQ==}
@@ -1122,6 +1141,15 @@ snapshots:
       '@deepseek-ai/dsh-util-values': 0.2.3-alpha.4(@deepseek-ai/cordis@4.2.0-alpha.3)
       '@deepseek-ai/schemastery': 3.20.0-alpha.3
       zod: 4.6.6
+
+  '@deepseek-ai/dsh-official-bundles@0.2.3-alpha.4(@deepseek-ai/cordis@4.2.0-alpha.3)':
+    dependencies:
+      '@deepseek-ai/cordis': 4.2.0-alpha.3
+      '@deepseek-ai/dsh-package-manifest': 0.2.3-alpha.4(@deepseek-ai/cordis@4.2.0-alpha.3)
+
+  '@deepseek-ai/dsh-package-manifest@0.2.3-alpha.4(@deepseek-ai/cordis@4.2.0-alpha.3)':
+    dependencies:
+      '@deepseek-ai/cordis': 4.2.0-alpha.3
 
   '@deepseek-ai/dsh-permission-presets@0.2.3-alpha.4(dc49c9c6e3814acc053eb361cd05904d)':
     dependencies:

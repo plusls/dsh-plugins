@@ -1,5 +1,5 @@
 /**
- * hidden-plugins 的浏览器半：在插件页新增“默认隐藏”标签页，直接读取 Host 的完整组合包清单并切换层选择。
+ * hidden-plugins 的浏览器半：在插件页新增“隐藏插件”标签页，直接读取 Host 的完整组合包清单并切换层选择。
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { ClientServices } from './context.ts'
@@ -25,7 +25,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 /**
- * 注册“默认隐藏”标签页，并在 Host 插件集合变化或连接重建后刷新。
+ * 注册“隐藏插件”标签页，并在 Host 插件集合变化或连接重建后刷新。
  * @param ctx - 浏览器插件上下文。
  */
 export function apply(ctx: Context): void {

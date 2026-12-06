@@ -11,10 +11,18 @@ export interface BundleMeta {
   readonly error?: string
 }
 
+/** 管理错误中列出的不兼容插件。 */
+export interface IncompatiblePlugin {
+  readonly name: string
+  readonly version: string
+}
+
 /** Host 返回的管理错误；这里只保留界面展示需要的字段。 */
 export interface ManagementError {
   readonly code: string
   readonly diagnostic?: string
+  readonly incompatible?: readonly IncompatiblePlugin[]
+  readonly platforms?: readonly string[]
 }
 
 /** pluginManager.listBundles 中界面会用到的记录。 */

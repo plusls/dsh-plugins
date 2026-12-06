@@ -1,6 +1,6 @@
 {
   "name": "@plusls/dsh-hidden-plugins",
-  "description": "在插件页新增“默认隐藏”标签页，列出声明为默认隐藏且当前平台可用的插件，并允许直接开启或关闭。",
+  "description": "在插件页新增“隐藏插件”标签页，列出声明为默认隐藏的插件与 HIDDEN_BUNDLES 中的可选插件，并可在 Host 允许时开启或关闭。",
   "version": "0.1.0",
   "type": "module",
   "main": "lib/index.js",
@@ -40,6 +40,7 @@
     "prepare": "tsdown"
   },
   "devDependencies": {
+    "@deepseek-ai/dsh-official-bundles": "catalog:",
     "tsdown": "catalog:"
   }
 }

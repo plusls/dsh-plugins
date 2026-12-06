@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Default-hidden plugins",
-    "description": "Adds a Hidden tab to the Plugins page that lists plugins hidden by default and available on this platform, with a switch for each one."
+    "title": "Hidden plugins",
+    "description": "Adds a Hidden plugins tab to the Plugins page that lists plugins hidden by default and optional plugins DSH hides in HIDDEN_BUNDLES; plugins the Host allows can be switched on or off, while read-only ones show why."
   }
 }

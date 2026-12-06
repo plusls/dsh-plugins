@@ -28,6 +28,20 @@ describe('hiddenBundles', () => {
     expect(items[0]).toMatchObject({ enabled: true, version: '1.2.0' })
     expect(items[1]?.meta).toEqual({ title: 'Zeta' })
   })
+
+  it('adds hidden optional bundles without adding hidden core bundles', () => {
+    const items = hiddenBundles([
+      bundle('@deepseek-ai/dsh-client-ui-environment'),
+      bundle('@deepseek-ai/dsh-cua-mcp', { readOnlyReason: 'management-required' }),
+      bundle('@deepseek-ai/dsh-base', { optional: false }),
+      bundle('@deepseek-ai/dsh-timeline'),
+    ])
+    expect(items.map(item => item.name).toSorted()).toEqual([
+      '@deepseek-ai/dsh-client-ui-environment',
+      '@deepseek-ai/dsh-cua-mcp',
+    ].toSorted())
+    expect(items.find(item => item.name === '@deepseek-ai/dsh-cua-mcp')).toMatchObject({ readOnlyReason: 'management-required' })
+  })
 })
 
 describe('canToggle', () => {

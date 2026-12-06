@@ -59,8 +59,8 @@ describe('HiddenPluginsController', () => {
   })
 
   it('shows a restart notice and clears busy', async () => {
-    const state = await runChange({ ok: true, value: { application: 'restart-required' } })
-    expect(state.notice).toEqual({ kind: 'restart', name: 'x' })
+    const state = await runChange({ ok: true, value: { application: 'restart-required', restartReason: 'no-hmr' } })
+    expect(state.notice).toEqual({ kind: 'restart', name: 'x', restartReason: 'no-hmr' })
     expect(state.busy).toEqual([])
   })
 
