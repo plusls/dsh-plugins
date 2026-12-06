@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   advanceBlock, attentionOf, blockUnits, canAdvance, countsAsReading, countsBlockUnit, countsSubtree,
-  DROP_MS, FORGET_AFTER_MS, intervalsLength, mergeIntervals, MIN_VISIBLE_PX, poolWeightOf,
+  DROP_MS, FORGET_AFTER_MS, hasProgressRoom, intervalsLength, mergeIntervals, messageKeyOf, MIN_VISIBLE_PX, poolWeightOf,
   READ_SPEED, rowIdentity,
   type BlockElement, type BlockProgress, type BlockSample, type Interval,
 } from '../src/client/measure.ts'
@@ -149,18 +149,6 @@ describe('advanceBlock 推进', () => {
   })
 })
 
-describe('advanceBlock 轮次标识', () => {
-  it('keeps the identifier from the stored progress, not from the sample', () => {
-    // 采样读数不带轮次标识；如果它覆盖了已有标识，上报会因为空字符串被整批拒绝。
-    const first = tick(undefined, sample('a', 100), 1000)
-    expect(first.roundId).toBe('')
-    const identified = { ...first, roundId: 'r1' }
-    const second = tick(identified, sample('a', 100), 1500)
-    expect(second.roundId).toBe('r1')
-    expect(second.readChars).toBeGreaterThan(identified.readChars)
-  })
-})
-
 describe('canAdvance', () => {
   it('refuses a block that was never on screen', () => {
     expect(canAdvance(undefined, sample('a', 100))).toBe(false)
@@ -201,6 +189,37 @@ describe('attentionOf', () => {
 describe('poolWeightOf', () => {
   it('weighs by visible characters', () => {
     expect(poolWeightOf(sample('a', 400, { start: 0, end: 0.25 }))).toBeCloseTo(100)
+  })
+})
+
+describe('hasProgressRoom', () => {
+  it('reports room for a fresh visible block', () => {
+    expect(hasProgressRoom(undefined, sample('a', 100))).toBe(true)
+  })
+
+  it('reports no room once the coverage cap is reached', () => {
+    const filled = run(undefined, sample('a', 100), 80)
+    expect(filled.readChars).toBeCloseTo(100)
+    expect(hasProgressRoom(filled, sample('a', 100))).toBe(false)
+  })
+
+  it('reports room again when a new part becomes visible', () => {
+    const half = run(undefined, sample('a', 100, { start: 0, end: 0.5 }), 80)
+    expect(hasProgressRoom(half, sample('a', 100, { start: 0, end: 0.5 }))).toBe(false)
+    expect(hasProgressRoom(half, sample('a', 100, { start: 0.5, end: 1 }))).toBe(true)
+  })
+})
+
+describe('messageKeyOf', () => {
+  it('is stable and independent of the session', () => {
+    expect(messageKeyOf('n1', ['hello', 'world'])).toBe(messageKeyOf('n1', ['hello', 'world']))
+  })
+
+  it('changes with content, block split or node', () => {
+    const base = messageKeyOf('n1', ['hello', 'world'])
+    expect(messageKeyOf('n1', ['hello', 'worlds'])).not.toBe(base)
+    expect(messageKeyOf('n1', ['hello world'])).not.toBe(base)
+    expect(messageKeyOf('n2', ['hello', 'world'])).not.toBe(base)
   })
 })
 

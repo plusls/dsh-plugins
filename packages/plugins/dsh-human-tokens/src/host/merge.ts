@@ -1,11 +1,9 @@
 /**
- * 上报合并：把浏览器发来的增量并入累计，并算出这次让各个指标增加了多少。
+ * 上报合并：把浏览器发来的段落状态并入按内容身份存放的记录，并算出这次让各个指标增加了多少。
  *
- * 首读与回读按段落状态的轮次归类：已有记录且已读完，轮次标识变化或已经出现过重读，算回读；
- * 否则算读入。同一轮里读完之后的剩余进度仍记读入，读入量被该段字符数截断。
- *
- * 重读次数只在已完成段落的新轮次第一次产生正增量时增加。只有活跃时间、没有进度的条目
- * 不建段落记录，也不计消息数，只按所属轮次计入首读或回读时间。
+ * 段落进度是绝对值，Host 取历史最大值，所以同一内容在不同会话、不同设备或 fork 分支里
+ * 只会被算作一份首读。已经完成的段落再收到不能抬高首读上限的进度，就算回读。
+ * 活跃时间按段落合并前的完成状态归类：已完成且这一批没有新增首读的记为回读时间。
  *
  * @module host/merge
  */
@@ -36,9 +34,15 @@ interface BlockRow {
   readonly completed: number
   readonly completed_chars: number
   readonly revisits: number
-  readonly round_id: string
   readonly first_seen_day: string
   readonly last_at: number
+}
+
+/** 一次段落合并对会话贡献的增量，按天写入 session_days。 */
+interface SessionAdds {
+  readonly readChars: number
+  readonly completedChars: number
+  readonly messages: number
 }
 
 function emptyDelta(): MergeResult {
@@ -61,7 +65,7 @@ function textField(row: Record<string, unknown>, key: string): string {
 /**
  * 读一行段落记录。逐字段转换，不信任驱动返回的形状。
  * @param db - 数据库连接。
- * @param key - 段落标识。
+ * @param key - 段落身份。
  * @returns 记录；不存在时返回 undefined。
  */
 function readBlock(db: DatabaseSync, key: string): BlockRow | undefined {
@@ -76,7 +80,6 @@ function readBlock(db: DatabaseSync, key: string): BlockRow | undefined {
     completed: numberField(row, 'completed'),
     completed_chars: numberField(row, 'completed_chars'),
     revisits: numberField(row, 'revisits'),
-    round_id: textField(row, 'round_id'),
     first_seen_day: textField(row, 'first_seen_day'),
     last_at: numberField(row, 'last_at'),
   }
@@ -86,7 +89,7 @@ function readBlock(db: DatabaseSync, key: string): BlockRow | undefined {
  * 判断一条消息是否已经计过消息数。用独立的 messages 表而不是 blocks 表，
  * 因为 blocks 会被清理，清理之后同一条消息会被重新计一次。
  * @param db - 数据库连接。
- * @param message - 消息标识。
+ * @param message - 内容身份。
  * @param now - 记录时刻，毫秒。
  * @returns 这是不是这条消息第一次产生读入。
  */
@@ -96,17 +99,48 @@ function claimMessage(db: DatabaseSync, message: string, now: number): boolean {
   return true
 }
 
+/**
+ * 把段落贡献累计到会话维度。会话表只存项目与最近活动时间，贡献按天上限保留，
+ * 排行查询只取最近两周的日期行。
+ * @param db - 数据库连接，调用方负责事务。
+ * @param sessionId - 会话标识；为空时不记录。
+ * @param project - 会话工作目录，可能为空。
+ * @param day - 贡献归属的日期键。
+ * @param now - 活动时刻，毫秒。
+ * @param adds - 本次贡献；全为 0 时只刷新已有记录的最后活动时间。
+ */
+function addSession(db: DatabaseSync, sessionId: string, project: string, day: string, now: number, adds: SessionAdds): void {
+  if (sessionId === '') return
+  db.prepare(
+    `INSERT INTO sessions (session_id, project, last_at) VALUES (?, ?, ?)
+     ON CONFLICT(session_id) DO UPDATE SET
+       project = CASE WHEN excluded.project = '' THEN project ELSE excluded.project END,
+       last_at = excluded.last_at`,
+  ).run(sessionId, project, now)
+  const total = adds.readChars + adds.completedChars + adds.messages
+  if (total === 0) {
+    db.prepare('UPDATE session_days SET last_at = ? WHERE session_id = ? AND day = ?').run(now, sessionId, day)
+    return
+  }
+  db.prepare(
+    `INSERT INTO session_days (session_id, day, read_chars, completed_chars, messages, last_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(session_id, day) DO UPDATE SET
+       read_chars = read_chars + excluded.read_chars,
+       completed_chars = completed_chars + excluded.completed_chars,
+       messages = messages + excluded.messages,
+       last_at = excluded.last_at`,
+  ).run(sessionId, day, adds.readChars, adds.completedChars, adds.messages, now)
+}
 interface BlockMerge {
   readonly delta: MergeResult
 }
 
 /**
- * 合并一个段落。
- *
- * 首读与回读按轮次判断：同一轮读完后的尾部进度仍算读入；段落状态被丢弃后重建出新的轮次，
- * 才把增量与时间记回读。纯时间条目沿用发送时的轮次与库里的完成状态。
+ * 合并一个段落。首读进度取全局最大值，完成状态只在第一次达标时记一次；
+ * 完成后的增量记回读，时间按合并前的完成状态归类。
  * @param db - 数据库连接，调用方负责事务。
- * @param block - 这一批里该段落的增量。
+ * @param block - 这一批里该段落的增量与绝对进度。
  * @param day - 上报归属的日期。
  * @param now - 合并时刻，毫秒。
  * @returns 该段落贡献的增量。
@@ -115,59 +149,62 @@ function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: numb
   const row = readBlock(db, block.key)
 
   if (row === undefined) {
-    // 只有时间的条目可能来自只看了一眼的段落，不建记录也不计消息数。
-    if (block.delta === 0) return { delta: { ...emptyDelta(), activeReadMs: block.activeMs } }
-    const readChars = Math.min(block.delta, block.chars)
+    // 只有时间、没有新进度的条目不建记录：时间只计入当天汇总。
+    const readChars = block.delta === 0 ? 0 : Math.min(block.progress, block.chars)
+    if (readChars <= 0) return { delta: { ...emptyDelta(), activeReadMs: block.activeMs } }
     const completed = readChars >= COMPLETE_RATIO * block.chars
     // 一条消息可能有多个段落，消息数只在它第一次产生读入时计一次。
     const messages = claimMessage(db, block.message, now) ? 1 : 0
+    const completedChars = completed ? block.chars : 0
     db.prepare(
-      'INSERT INTO blocks (key, message_key, chars, read_chars, completed, completed_chars, revisits, round_id, session_id, project, first_seen_day, last_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)',
-    ).run(block.key, block.message, block.chars, readChars, completed ? 1 : 0, completed ? block.chars : 0, block.roundId, block.sessionId, block.project, day, now)
+      'INSERT INTO blocks (key, message_key, chars, read_chars, completed, completed_chars, revisits, first_seen_day, last_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)',
+    ).run(block.key, block.message, block.chars, readChars, completed ? 1 : 0, completedChars, day, now)
+    addSession(db, block.sessionId, block.project, day, now, { readChars, completedChars, messages })
     return {
       delta: {
         ...emptyDelta(),
         readChars,
-        completedChars: completed ? block.chars : 0,
+        completedChars,
         messages,
         activeReadMs: block.activeMs,
       },
     }
   }
 
-  const rereadRound = row.completed === 1 && (row.round_id !== block.roundId || row.revisits > 0)
-  const timeDelta = (): MergeResult => rereadRound
-    ? { ...emptyDelta(), activeRereadMs: block.activeMs }
-    : { ...emptyDelta(), activeReadMs: block.activeMs }
-
-  if (block.delta === 0) {
-    db.prepare('UPDATE blocks SET last_at = ? WHERE key = ?').run(now, block.key)
-    return { delta: timeDelta() }
-  }
-
+  const completedBefore = row.completed === 1
   const chars = Math.max(row.chars, block.chars)
-  if (rereadRound) {
-    const revisits = row.round_id === block.roundId ? 0 : 1
-    db.prepare('UPDATE blocks SET revisits = revisits + ?, round_id = ?, project = CASE WHEN ? = \'\' THEN project ELSE ? END, last_at = ? WHERE key = ?')
-      .run(revisits, block.roundId, block.project, block.project, now, block.key)
-    return { delta: { ...timeDelta(), rereadChars: block.delta, revisits } }
-  }
-
-  // 未读完，或读完后的同轮尾部：都算读入并受字符数截断。
-  const readChars = Math.min(row.read_chars + block.delta, chars)
-  const completed = row.completed === 1 || readChars >= COMPLETE_RATIO * chars
-  const completedChars = row.completed === 1 ? row.completed_chars : completed ? chars : 0
-  // 项目标识可能这次才有值（界面刚加载完会话列表），空值不要覆盖已有的。
-  db.prepare('UPDATE blocks SET chars = ?, read_chars = ?, completed = ?, completed_chars = ?, round_id = ?, project = CASE WHEN ? = \'\' THEN project ELSE ? END, last_at = ? WHERE key = ?')
-    .run(chars, readChars, completed ? 1 : 0, completedChars, block.roundId, block.project, block.project, now, block.key)
+  const progress = Math.min(block.progress, chars)
+  const readAdd = Math.max(0, progress - row.read_chars)
+  const newRead = row.read_chars + readAdd
+  const completed = completedBefore || newRead >= COMPLETE_RATIO * chars
+  const completedChars = completedBefore ? row.completed_chars : completed ? chars : 0
+  const completedAdd = completedBefore ? 0 : completedChars
+  const rereadAdd = completedBefore ? Math.max(0, block.delta - readAdd) : 0
+  // 重读次数由客户端标记「本状态第一次产生正进度」决定，重复投递做不到重复计。
+  const visits = completedBefore && block.firstProgress && block.delta > 0 ? 1 : 0
+  db.prepare(
+    'UPDATE blocks SET chars = ?, read_chars = ?, completed = ?, completed_chars = ?, revisits = revisits + ?, last_at = ? WHERE key = ?',
+  ).run(chars, newRead, completed ? 1 : 0, completedChars, visits, now, block.key)
+  addSession(db, block.sessionId, block.project, day, now, {
+    readChars: readAdd,
+    completedChars: completedAdd,
+    messages: 0,
+  })
+  // 已完成且这一批没有新增首读进度时，时间记到回读。
+  const rereadTime = completedBefore && readAdd === 0
   return {
     delta: {
-      ...timeDelta(),
-      readChars: readChars - row.read_chars,
-      completedChars: row.completed === 1 ? 0 : completed ? chars - row.completed_chars : 0,
+      ...emptyDelta(),
+      readChars: readAdd,
+      completedChars: completedAdd,
+      rereadChars: rereadAdd,
+      revisits: visits,
+      activeReadMs: rereadTime ? 0 : block.activeMs,
+      activeRereadMs: rereadTime ? block.activeMs : 0,
     },
   }
 }
+
 /**
  * 记录一个已处理的批次，同时说明这个 id 是否已经出现过。
  * @param db - 数据库连接，调用方负责事务。
@@ -246,13 +283,13 @@ export function mergeBatch(db: DatabaseSync, batch: IngestBatch, now: number): M
       total.activeRereadMs += part.delta.activeRereadMs
     }
     applyProduced(db, batch)
-    // 会话目录可能比段落晚到。把同会话里还空着的行补上，否则那些段落永远归不到项目。
+    // 会话目录可能比段落晚到。把同会话里还空着的项目补上，否则排行永远归不到项目。
     const projects = new Map<string, string>()
     for (const block of batch.blocks) {
       if (block.project !== '') projects.set(block.sessionId, block.project)
     }
     for (const [sessionId, project] of projects) {
-      db.prepare("UPDATE blocks SET project = ? WHERE session_id = ? AND project = ''").run(project, sessionId)
+      db.prepare("UPDATE sessions SET project = ? WHERE session_id = ? AND project = ''").run(project, sessionId)
     }
     addDay(db, batch.day, total, batch)
     addSlot(db, batch.day, batch.slot, total, batch)

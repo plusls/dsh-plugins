@@ -9,7 +9,7 @@
 
 import type { BlockProgress } from './measure.ts'
 
-const STORAGE_KEY = 'dsh-human-tokens.progress'
+const STORAGE_KEY = 'dsh-human-tokens.progress.v3'
 
 function storage(): Storage | undefined {
   try {
@@ -51,9 +51,9 @@ function isInterval(value: unknown): boolean {
 function isProgress(value: unknown): value is BlockProgress {
   const intervals = fieldOf(value, 'intervals')
   return typeof fieldOf(value, 'key') === 'string'
+    && typeof fieldOf(value, 'stateId') === 'string'
     && typeof fieldOf(value, 'message') === 'string'
     && typeof fieldOf(value, 'sessionId') === 'string'
-    && typeof fieldOf(value, 'roundId') === 'string'
     && isFiniteNumber(fieldOf(value, 'chars'))
     && isFiniteNumber(fieldOf(value, 'readChars'))
     && isFiniteNumber(fieldOf(value, 'visibleMs'))
@@ -70,13 +70,13 @@ export function saveProgress(rows: readonly BlockProgress[]): void {
   try {
     storage()?.setItem(STORAGE_KEY, JSON.stringify(rows.map(row => ({
       key: row.key,
+      stateId: row.stateId,
       message: row.message,
       sessionId: row.sessionId,
       chars: row.chars,
       intervals: row.intervals,
       readChars: row.readChars,
       visibleMs: row.visibleMs,
-      roundId: row.roundId,
       visible: false,
       lastSeen: row.lastSeen,
     }))))

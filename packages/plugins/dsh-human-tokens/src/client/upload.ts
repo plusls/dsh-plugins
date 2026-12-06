@@ -37,7 +37,8 @@ export interface IngestBody {
   readonly day: string
   readonly slot: number
   readonly blocks: readonly {
-    key: string; message: string; sessionId: string; chars: number; delta: number; activeMs: number; roundId: string; project: string
+    key: string; message: string; sessionId: string; chars: number; progress: number; delta: number
+    activeMs: number; firstProgress: boolean; project: string
   }[]
   readonly produced: readonly { message: string; chars: number }[]
   readonly typedChars: number
@@ -66,29 +67,30 @@ export function randomId(): string {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-/** 待上报条目按段落与轮次区分，状态重建后的新轮次不能被并进旧轮次。 */
-function pendingEntryKey(key: string, roundId: string): string {
-  return `${key}\u0000${roundId}`
+/** 待上报按段落、状态与会话区分。 */
+function pendingEntryKey(block: { key: string; stateId: string; sessionId: string }): string {
+  return `${block.key}\u0000${block.stateId}\u0000${block.sessionId}`
 }
-
 /**
- * 把两批增量合并。同一个段落同一轮次的两段增量相加，字符数取较大者；不同轮次分开保留。
+ * 把两批增量合并。同一个段落的两条记录相加增量，进度与字符数取较大者。
  * @param left - 已有的一批。
  * @param right - 并入的一批。
  * @returns 合并结果，不修改入参。
  */
 export function mergePending(left: PendingReading, right: PendingReading): PendingReading {
-  const blocks = new Map(left.blocks.map(block => [pendingEntryKey(block.key, block.roundId), block]))
+  const blocks = new Map(left.blocks.map(block => [pendingEntryKey(block), block]))
   for (const block of right.blocks) {
-    const key = pendingEntryKey(block.key, block.roundId)
+    const key = pendingEntryKey(block)
     const existing = blocks.get(key)
     blocks.set(key, existing === undefined
       ? block
       : {
           ...existing,
           chars: Math.max(existing.chars, block.chars),
+          progress: Math.max(existing.progress, block.progress),
           delta: existing.delta + block.delta,
           activeMs: existing.activeMs + block.activeMs,
+          firstProgress: existing.firstProgress || block.firstProgress,
         })
   }
   const produced = new Map(left.produced.map(entry => [entry.message, entry]))
@@ -139,9 +141,10 @@ export function buildBody(
       message: block.message,
       sessionId: block.sessionId,
       chars: block.chars,
+      progress: block.progress,
       delta: block.delta,
       activeMs: block.activeMs,
-      roundId: block.roundId,
+      firstProgress: block.firstProgress,
       project: projectOf(block.sessionId),
     })),
     produced: pending.produced.map(entry => ({ message: entry.message, chars: entry.chars })),
@@ -244,14 +247,23 @@ export function createUploader(options: UploaderOptions): Uploader {
 
   const flushSync = (): void => {
     if (beacon === undefined) return
-    if (inflight === undefined) {
-      const taken = options.takePending()
-      const typed = typedChars
-      if (isEmptyBatch(taken, typed)) return
-      inflight = { body: buildBody(batchId, taken, typed, typedMs, now()), taken, typed, typedMs }
+    const taken = options.takePending()
+    const typed = typedChars
+    // 没有新内容时只补发在途冻结批次。
+    if (isEmptyBatch(taken, typed)) {
+      if (inflight === undefined) return
+      if (beacon(inflight.body)) settle(inflight)
+      return
     }
-    // beacon 返回 false 表示浏览器拒绝了这次发送，保留批次等下一次机会。
-    if (beacon(inflight.body)) settle(inflight)
+    // 读取器的待上报在确认前不会清零，因此新批已经包含冻结批次的内容；沿用同一个
+    // batchId 让 Host 去重，避免多个 beacon 乱序被当成新的回读。
+    const frozen = inflight?.body
+    const built = buildBody(frozen?.batchId ?? batchId, taken, typed, typedMs, now())
+    const body = frozen === undefined ? built : { ...built, day: frozen.day, slot: frozen.slot }
+    if (!beacon(body)) return
+    const sent: Inflight = { body, taken, typed, typedMs }
+    inflight = sent
+    settle(sent)
   }
 
   return {

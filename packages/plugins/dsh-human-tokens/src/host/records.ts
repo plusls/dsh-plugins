@@ -9,11 +9,13 @@ export interface IngestBlock {
   readonly key: string
   readonly message: string
   readonly chars: number
+  /** 本段当前状态的累计进度绝对值，Host 取历史最大值。 */
+  readonly progress: number
   readonly delta: number
-  /** 这一批分摊到该段落的活跃毫秒数，Host 按轮次与完成状态决定记首次阅读还是回读。 */
+  /** 这一批分摊到该段落的活跃毫秒数，Host 按完成状态决定记首次阅读还是回读。 */
   readonly activeMs: number
-  /** 段落状态实例标识，用于区分同一轮阅读的延续和新的一轮。 */
-  readonly roundId: string
+  /** 本状态第一次产生正进度，Host 用它判断重读事件。 */
+  readonly firstProgress: boolean
   /** 所属会话标识。会话标识允许含冒号，所以不从 message 里拆。 */
   readonly sessionId: string
   /** 所属会话的工作目录；界面还没拿到时是空字符串。 */
@@ -37,6 +39,9 @@ export interface IngestBatch {
   readonly activeTypingMs: number
   readonly switches: number
 }
+
+/** 面板排行的统计窗口天数。 */
+export const RANKING_DAYS = 14
 
 /** 一天有多少个 5 分钟桶。 */
 export const SLOTS_PER_DAY = 288
@@ -110,6 +115,11 @@ function requireDay(value: unknown, name: string): string {
   return text
 }
 
+function requireBoolean(value: unknown, name: string): boolean {
+  if (typeof value !== 'boolean') throw new Error(`${name} 必须是布尔值`)
+  return value
+}
+
 function parseBlock(value: unknown): IngestBlock {
   const delta = requireCount(field(value, 'delta'), 'block.delta', 0, 10_000_000)
   const activeMs = requireCount(field(value, 'activeMs'), 'block.activeMs', 0, 86_400_000)
@@ -119,9 +129,10 @@ function parseBlock(value: unknown): IngestBlock {
     key: requireString(field(value, 'key'), 'block.key'),
     message: requireString(field(value, 'message'), 'block.message'),
     chars: requireInteger(field(value, 'chars'), 'block.chars', 1, 10_000_000),
+    progress: requireInteger(field(value, 'progress'), 'block.progress', 0, 10_000_000),
     delta,
     activeMs,
-    roundId: requireString(field(value, 'roundId'), 'block.roundId'),
+    firstProgress: requireBoolean(field(value, 'firstProgress'), 'block.firstProgress'),
     sessionId: optionalString(field(value, 'sessionId'), 'block.sessionId'),
     project: optionalString(field(value, 'project'), 'block.project'),
   }
@@ -180,4 +191,15 @@ export function dayKeyOf(date: Date): string {
   const month = `${date.getMonth() + 1}`.padStart(2, '0')
   const day = `${date.getDate()}`.padStart(2, '0')
   return `${year}-${month}-${day}`
+}
+/**
+ * 在日期键上加减天数。
+ * @param day - YYYY-MM-DD。
+ * @param amount - 天数偏移。
+ * @returns 新的日期键。
+ */
+export function shiftDayKey(day: string, amount: number): string {
+  const [year, month, date] = day.split('-').map(Number)
+  const value = new Date(Date.UTC(year ?? 0, (month ?? 1) - 1, (date ?? 1) + amount))
+  return value.toISOString().slice(0, 10)
 }

@@ -1,17 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { advanceBlock, attentionOf, poolWeightOf, READ_SPEED, type BlockProgress } from '../src/client/measure.ts'
-import { quantizeReading, type PendingReading } from '../src/client/reader.ts'
+import { quantizeReading, type PendingBlock, type PendingReading } from '../src/client/reader.ts'
 import { buildBody, createUploader, mergePending, randomId, TYPED_EVENT_MS, UploadError, type IngestBody } from '../src/client/upload.ts'
 import { rememberProject } from '../src/client/projects.ts'
 import { parseIngest } from '../src/host/records.ts'
 
-function pendingBlock(delta: number, activeMs: number) {
-  return { key: 'k', message: 'm', sessionId: 's1', chars: 100, delta, activeMs, roundId: 'r1' }
+function pendingBlock(progress: number, delta: number, activeMs: number, over: Partial<PendingBlock> = {}): PendingBlock {
+  return { key: 'k', stateId: 'st1', message: 'm', sessionId: 's1', chars: 100, progress, delta, activeMs, firstProgress: false, ...over }
 }
 
 function reading(over: Partial<PendingReading> = {}): PendingReading {
   return {
-    blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 10, activeMs: 0, roundId: 'r1' }],
+    blocks: [pendingBlock(10, 10, 0)],
     produced: [],
     switches: 0,
     ...over,
@@ -38,10 +38,7 @@ function harness(send: (body: IngestBody) => Promise<unknown>) {
     now: () => clock,
   })
   return {
-    uploader,
-    committed,
-    stats,
-    failures,
+    uploader, committed, stats, failures,
     addTyped: (chars: number) => { typed += chars; uploader.addTyped(chars) },
     advance: (ms: number) => { clock = new Date(clock.getTime() + ms) },
   }
@@ -49,7 +46,6 @@ function harness(send: (body: IngestBody) => Promise<unknown>) {
 
 describe('randomId', () => {
   it('does not rely on the secure-context-only randomUUID', () => {
-    // 局域网 HTTP 访问时 randomUUID 不存在，用它会直接让插件加载失败。
     expect(typeof crypto.randomUUID).toBe('function')
     expect(randomId()).toMatch(/^[0-9a-f]{24}$/)
     expect(randomId()).not.toBe(randomId())
@@ -57,18 +53,30 @@ describe('randomId', () => {
 })
 
 describe('quantizeReading', () => {
-  it('floors fractional progress and attention time', () => {
+  it('floors absolute progress, delta and attention time', () => {
     const quantized = quantizeReading(reading({
-      blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 5.01, activeMs: 501.9, roundId: 'r1' }],
+      blocks: [pendingBlock(5.4, 5.01, 501.9)],
     }))
+    expect(quantized.blocks[0]?.progress).toBe(5)
     expect(quantized.blocks[0]?.delta).toBe(5)
     expect(quantized.blocks[0]?.activeMs).toBe(501)
   })
 
   it('drops a block with neither whole progress nor whole attention', () => {
     expect(quantizeReading(reading({
-      blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 0.4, activeMs: 0.2, roundId: 'r1' }],
+      blocks: [pendingBlock(0.4, 0.4, 0.2)],
     })).blocks).toHaveLength(0)
+  })
+
+  it('only sends the first-progress marker together with a whole increment', () => {
+    const quantized = quantizeReading(reading({
+      blocks: [pendingBlock(1, 0.4, 50, { firstProgress: true })],
+    }))
+    expect(quantized.blocks[0]?.firstProgress).toBe(false)
+    const later = quantizeReading(reading({
+      blocks: [pendingBlock(2, 1.4, 0, { firstProgress: true })],
+    }))
+    expect(later.blocks[0]?.firstProgress).toBe(true)
   })
 
   it('caps produced entries per batch, leaving the rest for later', () => {
@@ -78,44 +86,46 @@ describe('quantizeReading', () => {
 })
 
 describe('待上报合并', () => {
-  it('sums block progress and attention time, keeping the largest produced count', () => {
+  it('sums increments, keeps the largest progress and produced count', () => {
     const merged = mergePending(
-      reading({ blocks: [pendingBlock(5, 500)], produced: [{ message: 'm', chars: 10 }] }),
-      reading({ blocks: [pendingBlock(7, 700)], produced: [{ message: 'm', chars: 20 }] }),
+      reading({ blocks: [pendingBlock(5, 5, 500)], produced: [{ message: 'm', chars: 10 }] }),
+      reading({ blocks: [pendingBlock(12, 7, 700)], produced: [{ message: 'm', chars: 20 }] }),
     )
     expect(merged.blocks[0]?.delta).toBe(12)
     expect(merged.blocks[0]?.activeMs).toBe(1200)
+    expect(merged.blocks[0]?.progress).toBe(12)
     expect(merged.produced).toEqual([{ message: 'm', chars: 20 }])
   })
 
-  it('keeps entries from different rounds apart', () => {
+  it('keeps the first-progress marker when either side carries it', () => {
     const merged = mergePending(
-      reading({ blocks: [pendingBlock(5, 500)] }),
-      reading({ blocks: [{ ...pendingBlock(7, 700), roundId: 'r2' }] }),
+      reading({ blocks: [pendingBlock(5, 5, 0, { firstProgress: true })] }),
+      reading({ blocks: [pendingBlock(8, 3, 0)] }),
     )
-    expect(merged.blocks).toHaveLength(2)
-    expect(merged.blocks.map(block => block.roundId).toSorted()).toEqual(['r1', 'r2'])
+    expect(merged.blocks).toHaveLength(1)
+    expect(merged.blocks[0]?.firstProgress).toBe(true)
   })
 
-  it('carries block attention and produced entries into the body', () => {
+  it('carries absolute progress and the marker into the body', () => {
     const body = buildBody('batch', reading({
-      blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 3, activeMs: 300, roundId: 'r1' }],
+      blocks: [pendingBlock(30, 3, 300, { firstProgress: true })],
       produced: [{ message: 'm', chars: 40 }],
     }), 5, TYPED_EVENT_MS, new Date(2026, 11, 6, 10, 0, 0))
     expect(body.produced).toEqual([{ message: 'm', chars: 40 }])
     expect(body.blocks[0]?.activeMs).toBe(300)
+    expect(body.blocks[0]?.progress).toBe(30)
+    expect(body.blocks[0]?.firstProgress).toBe(true)
     expect(body.activeTypingMs).toBe(TYPED_EVENT_MS)
     expect(() => parseIngest(body)).not.toThrow()
   })
 })
 
 function sample(key: string, chars: number) {
-  return { key, message: 'm', sessionId: 's1', chars, span: { start: 0, end: 1 }, visiblePx: 400, roundId: 'r1', visible: true }
+  return { key, message: 'm', sessionId: 's1', chars, span: { start: 0, end: 1 }, visiblePx: 400, visible: true }
 }
 
 describe('采样到入库的链路', () => {
   it('turns real sampler output into an accepted batch', () => {
-    // 同屏两段分摊读速，增量必然带小数。
     let a: BlockProgress | undefined
     let b: BlockProgress | undefined
     for (let index = 0; index < 3; index += 1) {
@@ -127,7 +137,7 @@ describe('采样到入库的链路', () => {
     expect(Number.isInteger(raw)).toBe(false)
 
     const pending = reading({
-      blocks: [{ key: 'a', message: 'm', sessionId: 's1', chars: 100, delta: raw, activeMs: raw * 100, roundId: 'r1' }],
+      blocks: [pendingBlock(raw, raw, raw * 100, { key: 'a', chars: 100 })],
     })
     const body = buildBody('batch', quantizeReading(pending), 0, 0, new Date(2026, 11, 6, 10, 0, 0))
     expect(() => parseIngest(body)).not.toThrow()
@@ -140,7 +150,7 @@ describe('采样到入库的链路', () => {
   it('carries the project recorded for the message session', () => {
     rememberProject('proj-session', '/home/plusls/work/a')
     const body = buildBody('batch', {
-      blocks: [{ key: 'k', message: 'proj-session:n1', sessionId: 'proj-session', chars: 100, delta: 10, activeMs: 0, roundId: 'r1' }],
+      blocks: [pendingBlock(10, 10, 0, { key: 'k', message: 'proj-session:n1', sessionId: 'proj-session' })],
       produced: [],
       switches: 0,
     }, 0, 0, new Date(2026, 11, 6, 10, 0, 0))
@@ -191,14 +201,13 @@ describe('采样到入库的链路', () => {
 
   it('leaves the project empty when the session was never recorded', () => {
     const body = buildBody('batch', {
-      blocks: [{ key: 'k', message: 'unknown-session:n1', sessionId: 'unknown-session', chars: 100, delta: 10, activeMs: 0, roundId: 'r1' }],
+      blocks: [pendingBlock(10, 10, 0, { key: 'k', message: 'unknown-session:n1', sessionId: 'unknown-session' })],
       produced: [],
       switches: 0,
     }, 0, 0, new Date(2026, 11, 6, 10, 0, 0))
     expect(body.blocks[0]?.project).toBe('')
   })
 })
-
 describe('createUploader', () => {
   it('commits only after the Host accepts the batch', async () => {
     const seen: IngestBody[] = []
@@ -247,10 +256,14 @@ describe('createUploader', () => {
   it('sends through the beacon on unload and keeps the batch when the browser refuses', () => {
     const bodies: IngestBody[] = []
     const committed: PendingReading[] = []
+    let pending: PendingReading = reading()
     let accepted = false
     const uploader = createUploader({
-      takePending: () => reading(),
-      commit: taken => { committed.push(taken) },
+      takePending: () => pending,
+      commit: taken => {
+        committed.push(taken)
+        pending = { blocks: [], produced: [], switches: 0 }
+      },
       onStats: () => {},
       onFailure: () => {},
       send: async () => ({}),
@@ -263,6 +276,51 @@ describe('createUploader', () => {
     expect(committed).toHaveLength(0)
     accepted = true
     uploader.flushSync()
+    expect(committed).toHaveLength(1)
+    expect(bodies).toHaveLength(2)
+  })
+
+  it('reuses the batch id and sends all pending data once on unload', async () => {
+    const bodies: IngestBody[] = []
+    const requests: IngestBody[] = []
+    const committed: PendingReading[] = []
+    let pending: PendingReading = reading({ blocks: [pendingBlock(10, 10, 0)] })
+    let release: (() => void) | undefined
+    const uploader = createUploader({
+      takePending: () => pending,
+      commit: taken => {
+        committed.push(taken)
+        const sent = new Map(taken.blocks.map(block => [block.key, block]))
+        pending = {
+          ...pending,
+          blocks: pending.blocks.flatMap(block => {
+            const part = sent.get(block.key)
+            const delta = block.delta - (part?.delta ?? 0)
+            const activeMs = block.activeMs - (part?.activeMs ?? 0)
+            return delta > 0 || activeMs > 0 ? [{ ...block, delta, activeMs }] : []
+          }),
+        }
+      },
+      onStats: () => {},
+      onFailure: () => {},
+      send: body => {
+        requests.push(body)
+        return new Promise(resolve => { release = () => { resolve({}) } })
+      },
+      beacon: body => { bodies.push(body); return true },
+      now: () => new Date(2026, 11, 6, 10, 0, 0),
+    })
+    const inflightFlush = uploader.flush()
+    // 读取器的待上报在确认前不清零：冻结批与新进度累积在同一条目上。
+    pending = reading({ blocks: [pendingBlock(20, 20, 0)] })
+    uploader.flushSync()
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]?.batchId).toBe(requests[0]?.batchId)
+    expect(bodies[0]?.blocks[0]?.progress).toBe(20)
+    expect(bodies[0]?.blocks[0]?.delta).toBe(20)
+    expect(committed).toHaveLength(1)
+    release?.()
+    await inflightFlush
     expect(committed).toHaveLength(1)
   })
 })

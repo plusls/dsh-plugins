@@ -1,13 +1,14 @@
 /**
- * 定期清理：丢掉过期的段落状态、批次记录与 5 分钟桶。
+ * 定期清理：丢掉过期的段落状态、会话贡献、批次记录与 5 分钟桶。
  *
- * 日汇总长期保留，清理只影响明细。段落状态被删之后，那些段落再出现会被当成首次阅读，
+ * 日汇总长期保留，清理只影响明细；会话贡献按天过期，排行只覆盖最近两周。段落状态被删之后，那些段落再出现会被当成首次阅读，
  * 但它们早已不在屏幕上。
  *
  * @module host/prune
  */
 
 import type { DatabaseSync } from 'node:sqlite'
+import { RANKING_DAYS, shiftDayKey } from './records.ts'
 
 /** 段落状态保留时长。 */
 export const BLOCK_RETENTION_MS = 14 * 24 * 60 * 60 * 1000
@@ -43,6 +44,8 @@ export function prune(db: DatabaseSync, now: number, today: string): void {
   db.exec('BEGIN IMMEDIATE')
   try {
     db.prepare('DELETE FROM blocks WHERE last_at < ?').run(now - BLOCK_RETENTION_MS)
+    db.prepare('DELETE FROM sessions WHERE last_at < ?').run(now - BLOCK_RETENTION_MS)
+    db.prepare('DELETE FROM session_days WHERE day < ?').run(shiftDayKey(today, -(RANKING_DAYS - 1)))
     db.prepare('DELETE FROM batches WHERE at < ?').run(now - BATCH_RETENTION_MS)
     db.prepare('DELETE FROM messages WHERE first_seen_at < ?').run(now - MESSAGE_RETENTION_MS)
     db.prepare('DELETE FROM slots WHERE day < ?').run(cutoffKey)

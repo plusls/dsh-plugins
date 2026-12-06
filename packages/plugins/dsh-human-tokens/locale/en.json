@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "huken reading stats",
-    "description": "Counts the AI text you actually read, the characters you typed, reading time, rereads and revisit events, shown at the bottom of the sidebar. Only counters and paragraph identifiers are stored; message bodies never leave the browser. Data goes to a local SQLite file on this machine; nothing is uploaded and model token usage is not read. Read amounts and AI output are estimated from visible characters, not billed tokens. Reading time only counts when the page is foregrounded, focused and recently interacted with; it pauses after an idle delay without input. Measurement depends on DSH chat DOM marks and may need recalibration after an upgrade."
+    "description": "Counts the AI text you actually read, the characters you typed, reading time, rereads and revisit events, shown at the bottom of the sidebar. Only counters, content fingerprints and paragraph identifiers are stored; message bodies never leave the browser. Data goes to a local SQLite file on this machine; nothing is uploaded and model token usage is not read. Read amounts and AI output are estimated from visible characters, not billed tokens; the same content counted across forks and devices is deduplicated. Reading time only counts when the page is foregrounded, focused and recently interacted with; it pauses after an idle delay without input. Measurement depends on DSH chat DOM marks and may need recalibration after an upgrade."
   }
 }

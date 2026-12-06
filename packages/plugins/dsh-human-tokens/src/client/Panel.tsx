@@ -35,7 +35,7 @@ function metrics(stats: DayStats, withMessages: boolean, extras?: ReactNode) {
       {cell('回读', compact(stats.rereadChars))}
       {cell('回读占比', percent(rereadRateOf(stats)), '回读量占已读完内容的比例')}
       {cell('重读次数', `${stats.revisits} 次`)}
-      {cell('阅读时间', duration(readingTimeOf(stats)), `页面前台且有操作迹象时面对可见内容的时长；没有操作超过 ${IDLE_MS / 1000} 秒暂停`)}
+      {cell('阅读时间', duration(readingTimeOf(stats)), `页面前台且有操作迹象、还有可读内容时的时长；没有操作超过 ${IDLE_MS / 1000} 秒或可见内容全部读满时暂停`)}
       {cell('读速', speedText(readSpeedOf(stats)), `有效推进速度：读入除以首次阅读时间，按可见字符分摊活跃时间；最多 ${READ_SPEED} huk/秒，不是真实阅读速度`)}
       {cell('回读速度', speedText(rereadSpeedOf(stats)), '回读除以回读时间，含义与读速相同')}
       {cell('输入速度', typingSpeedText(typingSpeedOf(stats)), `人类输入除以活跃输入时间 ${duration(stats.activeTypingMs)}`)}
@@ -203,7 +203,7 @@ export function Panel() {
             )}
         </div>
         <div className='ht-dialogFoot'>
-          统计按可见字符与活跃时间估算：无操作超过 {IDLE_MS / 1000} 秒暂停计时，每段读入上限是它露出过的部分；不计推理、表格、公式与图片，读速最多 {READ_SPEED} huk/秒。
+          统计按可见字符与活跃时间估算：无操作超过 {IDLE_MS / 1000} 秒或可见内容全部读满时暂停计时，每段读入上限是它露出过的部分；同一内容跨 fork 与设备只计一次，不计推理、表格、公式与图片，读速最多 {READ_SPEED} huk/秒。
         </div>
       </div>
     </div>,

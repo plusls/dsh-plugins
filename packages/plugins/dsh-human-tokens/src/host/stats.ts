@@ -5,6 +5,7 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite'
+import { RANKING_DAYS, shiftDayKey } from './records.ts'
 
 /** 一天或累计的读数。 */
 export interface DayStats {
@@ -119,19 +120,18 @@ function textOf(record: Record<string, unknown>, key: string): string {
 }
 
 const SESSION_SQL = [
-  'SELECT session_id, MAX(project) AS project,',
-  '  SUM(read_chars) AS read_chars, SUM(completed_chars) AS completed_chars,',
-  '  COUNT(DISTINCT message_key) AS messages, MAX(last_at) AS last_at',
-  "FROM blocks WHERE session_id != ''",
-  'GROUP BY session_id ORDER BY last_at DESC LIMIT ?',
+  'SELECT s.session_id, s.project,',
+  '  SUM(d.read_chars) AS read_chars, SUM(d.completed_chars) AS completed_chars,',
+  '  SUM(d.messages) AS messages, MAX(d.last_at) AS last_at',
+  'FROM sessions s JOIN session_days d ON d.session_id = s.session_id',
+  'WHERE d.day >= ? GROUP BY s.session_id ORDER BY last_at DESC LIMIT ?',
 ].join(' ')
 
 const PROJECT_SQL = [
-  'SELECT project, SUM(read_chars) AS read_chars,',
-  '  COUNT(DISTINCT message_key) AS messages, COUNT(DISTINCT session_id) AS sessions,',
-  '  MAX(last_at) AS last_at',
-  "FROM blocks WHERE project != ''",
-  'GROUP BY project ORDER BY last_at DESC LIMIT ?',
+  'SELECT s.project, SUM(d.read_chars) AS read_chars, SUM(d.messages) AS messages,',
+  '  COUNT(DISTINCT s.session_id) AS sessions, MAX(d.last_at) AS last_at',
+  "FROM sessions s JOIN session_days d ON d.session_id = s.session_id WHERE s.project != '' AND d.day >= ?",
+  'GROUP BY s.project ORDER BY last_at DESC LIMIT ?',
 ].join(' ')
 
 const TOTAL_SQL = [
@@ -163,8 +163,9 @@ export function readStats(db: DatabaseSync, day: string, recentDays = 30): Stats
   const slotRows = db.prepare(
     'SELECT slot, read_chars, reread_chars, typed_chars, active_read_ms, active_reread_ms, active_typing_ms, switches FROM slots WHERE day = ? ORDER BY slot',
   ).all(day)
-  const sessionRows = db.prepare(SESSION_SQL).all(recentDays * 4)
-  const projectRows = db.prepare(PROJECT_SQL).all(recentDays * 4)
+  const cutoff = shiftDayKey(day, -(RANKING_DAYS - 1))
+  const sessionRows = db.prepare(SESSION_SQL).all(cutoff, recentDays * 4)
+  const projectRows = db.prepare(PROJECT_SQL).all(cutoff, recentDays * 4)
   const producedRow = db.prepare('SELECT COALESCE(SUM(chars), 0) AS n FROM produced_messages').get()
   return {
     day,

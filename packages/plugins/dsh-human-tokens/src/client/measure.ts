@@ -35,6 +35,8 @@ export const IDLE_MS = 60_000
 /** 一个段落的本地进度。 */
 export interface BlockProgress {
   readonly key: string
+  /** 这一份本地状态实例的标识，状态重建后更换，用于待上报按状态区分。 */
+  readonly stateId: string
   /** 所属消息。一条消息有多个段落，消息数按这个字段去重。 */
   readonly message: string
   /** 所属会话。 */
@@ -47,11 +49,6 @@ export interface BlockProgress {
   readonly readChars: number
   /** 累计可见时长，毫秒。 */
   readonly visibleMs: number
-  /**
-   * 这一份段落状态的实例标识。状态被丢弃后重建会换一个新值，
-   * Host 据此判断是同一轮阅读的延续还是新的一轮，不依赖时间间隔。
-   */
-  readonly roundId: string
   readonly visible: boolean
   /** 最近一次出现在视口的时间；不再可见时用作丢弃判据。 */
   readonly lastSeen: number
@@ -108,8 +105,8 @@ export function ratioOf(span: Interval): number {
 
 function emptyProgress(sample: BlockSample, now: number): BlockProgress {
   return {
-    key: sample.key, message: sample.message, sessionId: sample.sessionId, chars: sample.chars, intervals: [],
-    readChars: 0, visibleMs: 0, roundId: '', visible: sample.visible, lastSeen: now,
+    key: sample.key, stateId: '', message: sample.message, sessionId: sample.sessionId, chars: sample.chars, intervals: [],
+    readChars: 0, visibleMs: 0, visible: sample.visible, lastSeen: now,
   }
 }
 
@@ -147,7 +144,6 @@ export function advanceBlock(
     message: sample.message,
     sessionId: base.sessionId,
     chars: sample.chars,
-    roundId: base.roundId,
     visible: sample.visible,
     lastSeen: sample.visible ? now : base.lastSeen,
   }
@@ -194,6 +190,42 @@ export function canAdvance(previous: BlockProgress | undefined, sample: BlockSam
   return previous.readChars < cap
 }
 
+/**
+ * 判断这一段此刻是否还有可推进的空间。只看可见覆盖与已有进度，不看过时长与露出高度门槛：
+ * 新段落要先从这里获得计时，累计可见时长才可能越过推进门槛。
+ * @param previous - 已有进度；首次见到时为 undefined。
+ * @param sample - 这一轮的读数。
+ * @returns 是否还能产生新的进度。
+ */
+export function hasProgressRoom(previous: BlockProgress | undefined, sample: BlockSample): boolean {
+  if (!sample.visible) return false
+  const intervals = mergeIntervals(previous?.intervals ?? [], sample.span)
+  const cap = Math.min(1, intervalsLength(intervals)) * sample.chars
+  return (previous?.readChars ?? 0) < cap
+}
+
+/**
+ * 由节点标识和消息各段正文计算内容身份。turn:step 只在会话内稳定，跨 fork 与设备要考正文区分，
+ * 正文相同的同一 turn:step 回复因此视为同一条内容。
+ * @param nodeKey - DOM 上的节点标识，包含 kind 与 turn:step。
+ * @param texts - 消息内各统计块的原始文本，顺序固定。
+ * @returns 内容身份字符串。
+ */
+export function messageKeyOf(nodeKey: string, texts: readonly string[]): string {
+  let first = 0x811c9dc5
+  let second = 0x9e3779b9
+  let length = 0
+  for (const text of texts) {
+    length += text.length + 1
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index)
+      first = Math.imul(first ^ code, 0x01000193) >>> 0
+      second = Math.imul(second ^ code, 0x85ebca6b) >>> 0
+    }
+    first = Math.imul(first ^ 0x1f, 0x01000193) >>> 0
+  }
+  return `${nodeKey}#${length}:${first.toString(16)}:${second.toString(16)}:${texts.length}`
+}
 /** 段落选择器：Markdown 的块级元素。表格留在里面按整张识别，但不计数。 */
 export const BLOCK_SELECTOR = 'p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, dt, dd, table'
 

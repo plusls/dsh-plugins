@@ -20,7 +20,7 @@ function valid(batchId = 'b1') {
     batchId,
     day: '2026-12-06',
     slot: 0,
-    blocks: [{ key: 'k', message: 'm', chars: 100, delta: 100, activeMs: 1000, roundId: 'r1', project: '' }],
+    blocks: [{ key: 'k', message: 'm', chars: 100, progress: 100, delta: 100, activeMs: 1000, firstProgress: false, project: '' }],
     produced: [{ message: 'm-out', chars: 50 }],
     typedChars: 4,
     activeTypingMs: 0,

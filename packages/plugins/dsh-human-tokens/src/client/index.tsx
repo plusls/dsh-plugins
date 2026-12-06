@@ -178,15 +178,17 @@ export function apply(ctx: Context): void {
     uploader.flushSync()
     saveProgress(reader.snapshot())
   }
-  globalThis.addEventListener('pagehide', onLeave)
-  globalThis.document.addEventListener('visibilitychange', () => {
+  const onVisibility = (): void => {
     if (globalThis.document.visibilityState === 'hidden') onLeave()
-  })
+  }
+  globalThis.addEventListener('pagehide', onLeave)
+  globalThis.document.addEventListener('visibilitychange', onVisibility)
 
   ctx.effect(() => () => {
     reader.stop()
     uploader.stop()
     globalThis.removeEventListener('pagehide', onLeave)
+    globalThis.document.removeEventListener('visibilitychange', onVisibility)
   }, 'human-tokens: sampler')
   ctx.effect(() => ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
     name: 'sidebar.footer.action',

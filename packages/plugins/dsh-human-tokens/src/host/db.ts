@@ -12,9 +12,9 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 /**
- * 建表语句。六张表各管一件事：
- * `blocks` 存每个段落的累计与去重依据，`days` 存日汇总，`slots` 存 5 分钟桶，
- * `batches` 存已处理的批次，`messages` 保证一条消息只计一次；`produced_messages` 记录见过的 AI 产出量。
+ * 建表语句。各表分工：`blocks` 按内容身份存段落累计与完成状态，`sessions` 与 `session_days` 存会话维度贡献，
+ * `days` 存日汇总，`slots` 存 5 分钟桶，`batches` 存已处理的批次，
+ * `messages` 保证一条消息只计一次，`produced_messages` 记录见过的 AI 产出量。
  */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS blocks (
@@ -25,16 +25,32 @@ CREATE TABLE IF NOT EXISTS blocks (
   completed INTEGER NOT NULL DEFAULT 0,
   completed_chars INTEGER NOT NULL DEFAULT 0,
   revisits INTEGER NOT NULL DEFAULT 0,
-  round_id TEXT NOT NULL,
-  session_id TEXT NOT NULL DEFAULT '',
-  project TEXT NOT NULL DEFAULT '',
   first_seen_day TEXT NOT NULL,
   last_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS blocks_message ON blocks(message_key);
 CREATE INDEX IF NOT EXISTS blocks_last_at ON blocks(last_at);
-CREATE INDEX IF NOT EXISTS blocks_session ON blocks(session_id);
-CREATE INDEX IF NOT EXISTS blocks_project ON blocks(project);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  session_id TEXT PRIMARY KEY,
+  project TEXT NOT NULL DEFAULT '',
+  last_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_last_at ON sessions(last_at);
+CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project);
+
+-- 会话贡献按天保留，排行只查询近两周的日期行
+CREATE TABLE IF NOT EXISTS session_days (
+  session_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  read_chars INTEGER NOT NULL DEFAULT 0,
+  completed_chars INTEGER NOT NULL DEFAULT 0,
+  messages INTEGER NOT NULL DEFAULT 0,
+  last_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, day)
+);
+CREATE INDEX IF NOT EXISTS session_days_day ON session_days(day);
+CREATE INDEX IF NOT EXISTS session_days_last_at ON session_days(last_at);
 
 -- 消息去重单独一张表：blocks 会被清理，而一条消息只应计一次
 CREATE TABLE IF NOT EXISTS messages (
@@ -96,6 +112,13 @@ export function defaultDatabasePath(): string {
 const REQUIRED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   days: ['reread_chars', 'active_read_ms', 'active_reread_ms', 'active_typing_ms'],
   slots: ['reread_chars', 'active_read_ms', 'active_reread_ms', 'active_typing_ms'],
+  sessions: ['project', 'last_at'],
+  session_days: ['session_id', 'day', 'read_chars', 'completed_chars', 'messages', 'last_at'],
+}
+
+/** 已经废弃的列，出现就说明是旧结构，提示删库重建。 */
+const OBSOLETE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  blocks: ['round_id', 'session_id', 'project'],
 }
 
 function schemaError(path: string, cause?: unknown): Error {
@@ -115,6 +138,12 @@ function assertColumns(db: DatabaseSync, path: string): void {
       .map(row => row['name'])
       .filter(name => typeof name === 'string'))
     if (columns.some(column => !names.has(column))) throw schemaError(path)
+  }
+  for (const [table, columns] of Object.entries(OBSOLETE_COLUMNS)) {
+    const names = new Set(db.prepare(`PRAGMA table_info(${table})`).all()
+      .map(row => row['name'])
+      .filter(name => typeof name === 'string'))
+    if (columns.some(column => names.has(column))) throw schemaError(path)
   }
 }
 
