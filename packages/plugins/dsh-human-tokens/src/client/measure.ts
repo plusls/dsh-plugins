@@ -29,6 +29,8 @@ export interface BlockProgress {
   readonly key: string
   /** 所属消息。一条消息有多个段落，消息数按这个字段去重。 */
   readonly message: string
+  /** 所属会话。 */
+  readonly sessionId: string
   /** 段落当前的可见字符数。 */
   readonly chars: number
   /** 曾经露出的纵向区间并集。 */
@@ -51,6 +53,8 @@ export interface BlockProgress {
 export interface BlockSample {
   readonly key: string
   readonly message: string
+  /** 所属会话。会话标识允许含冒号，所以不能从 message 里拆。 */
+  readonly sessionId: string
   readonly chars: number
   /** 这一轮露出的纵向范围；完全不可见时传 { start: 0, end: 0 }。 */
   readonly span: Interval
@@ -96,7 +100,7 @@ export function ratioOf(span: Interval): number {
 
 function emptyProgress(sample: BlockSample, now: number): BlockProgress {
   return {
-    key: sample.key, message: sample.message, chars: sample.chars, intervals: [],
+    key: sample.key, message: sample.message, sessionId: sample.sessionId, chars: sample.chars, intervals: [],
     readChars: 0, visibleMs: 0, roundId: '', visible: sample.visible, lastSeen: now,
   }
 }
@@ -135,6 +139,7 @@ export function advanceBlock(
   return {
     key: sample.key,
     message: sample.message,
+    sessionId: base.sessionId,
     chars: sample.chars,
     intervals,
     readChars,

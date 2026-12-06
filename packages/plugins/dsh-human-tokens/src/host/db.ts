@@ -11,12 +11,10 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-/** 当前的表结构版本，写在 SQLite 的 user_version 里。 */
-const SCHEMA_VERSION = 3
-
 /**
- * 建表语句。四张表各管一件事：
- * `blocks` 存每个段落的累计与去重依据，`days` 存日汇总，`slots` 存 5 分钟桶，`batches` 存已处理的批次。
+ * 建表语句。五张表各管一件事：
+ * `blocks` 存每个段落的累计与去重依据，`days` 存日汇总，`slots` 存 5 分钟桶，
+ * `batches` 存已处理的批次，`messages` 保证一条消息只计一次。
  */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS blocks (
@@ -75,20 +73,6 @@ CREATE INDEX IF NOT EXISTS batches_at ON batches(at);
 `
 
 /**
- * 把旧版本的库补齐到当前结构。只处理已存在的库；新库由建表语句直接建成当前形状。
- * @param db - 数据库连接。
- * @param from - 升级前的版本号，0 表示新建。
- */
-function migrate(db: DatabaseSync, from: number): void {
-  if (from === 0 || from >= SCHEMA_VERSION) return
-  if (from < 3) {
-    // 早期版本没有会话与项目维度，已存在的行留空，接下来的上报会补上。
-    db.exec("ALTER TABLE blocks ADD COLUMN session_id TEXT NOT NULL DEFAULT ''")
-    db.exec("ALTER TABLE blocks ADD COLUMN project TEXT NOT NULL DEFAULT ''")
-  }
-}
-
-/**
  * 数据库文件的默认位置。放在 DSH 家目录的 data 分类下，与 DSH 自己的库分开。
  * @returns 绝对路径。
  */
@@ -98,8 +82,10 @@ export function defaultDatabasePath(): string {
 }
 
 /**
- * 打开数据库并建表。目录不存在时创建。
- * 表结构版本不匹配时直接抛错，不做自动迁移——统计数据的价值低于数据的正确性。
+ * 打开数据库并建表。目录不存在时创建，库文件不存在时新建。
+ *
+ * 不做结构迁移：建表语句都是 IF NOT EXISTS，已有的库按原样使用。改动表结构时删掉库文件重来，
+ * 统计数据的价值不值得维护升级路径。
  * @param path - 数据库文件路径。
  * @returns 已打开并完成建表的连接。
  */
@@ -109,15 +95,16 @@ export function openDatabase(path: string): DatabaseSync {
   const db = new DatabaseSync(path)
   db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA busy_timeout = 5000')
-  const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined
-  const version = row?.user_version ?? 0
-  if (version > SCHEMA_VERSION) {
+  try {
+    db.exec(SCHEMA)
+  } catch (error) {
+    // 旧版本留下的库缺少新列时，索引语句会在这里失败。原始错误只有列名，
+    // 看不出该删哪个文件，所以补上路径，并先把连接关掉。
     db.close()
-    throw new Error(`human-tokens: 数据库版本 ${version} 高于代码支持的 ${SCHEMA_VERSION}`)
+    throw new Error(
+      `human-tokens: 无法在 ${path} 上建立表结构。如果这是旧版本留下的库，删除该文件后重新开始`,
+      { cause: error },
+    )
   }
-  // 先补齐旧表缺的列，再执行建表与索引：索引语句会引用这些列。
-  migrate(db, version)
-  db.exec(SCHEMA)
-  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
   return db
 }

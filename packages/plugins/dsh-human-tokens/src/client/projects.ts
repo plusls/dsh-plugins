@@ -27,13 +27,3 @@ export function rememberProject(sessionId: string, cwd: string): void {
 export function projectOf(sessionId: string): string {
   return projects.get(sessionId) ?? ''
 }
-
-/**
- * 从消息标识里取出会话标识。消息标识的格式是「会话:行标识」。
- * @param message - 消息标识。
- * @returns 会话标识。
- */
-export function sessionOf(message: string): string {
-  const index = message.indexOf(':')
-  return index === -1 ? message : message.slice(0, index)
-}

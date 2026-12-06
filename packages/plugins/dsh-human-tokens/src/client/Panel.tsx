@@ -1,13 +1,22 @@
 import { useSyncExternalStore } from 'react'
-import { basenameOf, compact, duration, percent, shortId, speedText } from './format.ts'
+import { basenameOf, compact, duration, percent, shortId, speedText, tailPathOf } from './format.ts'
 import { getSnapshot, store, subscribe } from './instance.ts'
 import { completionRateOf, measuredSpeedOf, reviewRateOf } from './state.ts'
 
-function row(label: string, value: string) {
+function row(label: string, value: string, key: string = label, title?: string) {
   return (
-    <div key={label} style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}>
-      <span style={{ color: 'var(--dsw-alias-label-secondary, rgba(127,127,127,0.9))' }}>{label}</span>
-      <span>{value}</span>
+    <div key={key} style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', padding: '3px 0' }}>
+      <span
+        title={title ?? label}
+        style={{
+          minWidth: 0,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          color: 'var(--dsw-alias-label-secondary, rgba(127,127,127,0.9))',
+        }}
+      >{label}</span>
+      <span style={{ flexShrink: 0 }}>{value}</span>
     </div>
   )
 }
@@ -53,6 +62,8 @@ export function Panel() {
         style={{
           minWidth: '320px',
           maxWidth: '440px',
+          maxHeight: '80vh',
+          overflowY: 'auto',
           padding: '16px 20px',
           borderRadius: '12px',
           background: 'var(--dsw-alias-bg-layer-1, #1f1f21)',
@@ -85,15 +96,19 @@ export function Panel() {
         {row('阅读时长', duration(total.visibleMs))}
         {row('实测读速', speedText(measuredSpeedOf(total)))}
         {row('切换', `${total.switches} 次`)}
-        {state.stats.projects.length > 0 ? heading('按项目') : null}
+        {state.stats.projects.length > 0 ? heading('近两周按项目') : null}
         {state.stats.projects.slice(0, 5).map(project => row(
-          basenameOf(project.project),
+          tailPathOf(project.project),
           `${compact(project.readChars)} · ${project.messages} 条`,
+          project.project,
+          project.project,
         ))}
-        {state.stats.sessions.length > 0 ? heading('按会话') : null}
+        {state.stats.sessions.length > 0 ? heading('近两周按会话') : null}
         {state.stats.sessions.slice(0, 5).map(session => row(
           session.project === '' ? shortId(session.sessionId) : `${basenameOf(session.project)} ${shortId(session.sessionId)}`,
           compact(session.readChars),
+          session.sessionId,
+          `${session.project} ${session.sessionId}`.trim(),
         ))}
         <p style={{
           margin: '12px 0 0',

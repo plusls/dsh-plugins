@@ -13,7 +13,7 @@ function db(): DatabaseSync {
 }
 
 function block(over: Partial<IngestBatch['blocks'][number]> = {}) {
-  return { key: 's1:n1:0', message: 's1:n1', chars: 100, delta: 100, roundId: 'r1', project: '', ...over }
+  return { key: 's1:n1:0', message: 's1:n1', sessionId: 's1', chars: 100, delta: 100, roundId: 'r1', project: '', ...over }
 }
 
 function batch(over: Partial<IngestBatch> = {}): IngestBatch {

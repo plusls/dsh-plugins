@@ -16,6 +16,7 @@ import {
 export interface PendingBlock {
   readonly key: string
   readonly message: string
+  readonly sessionId: string
   readonly chars: number
   readonly delta: number
   readonly roundId: string
@@ -243,6 +244,7 @@ export function createReader(options: ReaderOptions): Reader {
         samples.push({
           key: `${message}:${suffix}`,
           message,
+          sessionId: owner,
           chars,
           span: spanOf(rect.top, rect.height, { start: top, end: bottom }),
           visiblePx,
@@ -272,7 +274,8 @@ export function createReader(options: ReaderOptions): Reader {
     const existing = pending.blocks.get(sample.key)
     if (existing === undefined) {
       pending.blocks.set(sample.key, {
-        key: sample.key, message: sample.message, chars: sample.chars, delta, roundId: sample.roundId,
+        key: sample.key, message: sample.message, sessionId: sample.sessionId,
+        chars: sample.chars, delta, roundId: sample.roundId,
       })
       return
     }
@@ -338,6 +341,7 @@ export function createReader(options: ReaderOptions): Reader {
         chars: progress.chars,
         span: { start: 0, end: 0 },
         visiblePx: 0,
+        sessionId: progress.sessionId,
         visible: false,
       }, now, 0, 0))
     }
@@ -350,6 +354,7 @@ export function createReader(options: ReaderOptions): Reader {
       totals.set(key, advanceBlock(progress, {
         key: progress.key,
         message: progress.message,
+        sessionId: progress.sessionId,
         chars: progress.chars,
         span: { start: 0, end: 0 },
         visiblePx: 0,

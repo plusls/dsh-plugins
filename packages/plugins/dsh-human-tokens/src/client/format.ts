@@ -23,12 +23,27 @@ export function basenameOf(path: string): string {
 }
 
 /**
- * 缩短会话标识，面板里只显示前几位。
+ * 取路径的最后几段。不同父目录下同名的 checkout 只显示目录名会分不开。
+ * @param path - 绝对路径。
+ * @param count - 保留几段，默认两段。
+ * @returns 用斜杠连起来的尾部片段。
+ */
+export function tailPathOf(path: string, count = 2): string {
+  const parts = path.split(/[\\/]/).filter(part => part.length > 0)
+  return parts.length === 0 ? path : parts.slice(-count).join('/')
+}
+
+/** 会话标识的固定前缀，直接截断会让所有会话看起来一样。 */
+const SESSION_PREFIX = 'session-'
+
+/**
+ * 缩短会话标识，面板里只显示随机段的前几位。
  * @param id - 会话标识。
  * @returns 短形式。
  */
 export function shortId(id: string): string {
-  return id.length <= 8 ? id : id.slice(0, 8)
+  const body = id.startsWith(SESSION_PREFIX) ? id.slice(SESSION_PREFIX.length) : id
+  return body.length <= 8 ? body : body.slice(0, 8)
 }
 
 /**

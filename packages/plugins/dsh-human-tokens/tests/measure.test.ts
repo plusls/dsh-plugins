@@ -9,11 +9,11 @@ import {
 const FULL: Interval = { start: 0, end: 1 }
 
 function sample(key: string, chars: number, span: Interval = FULL, visiblePx = 400): BlockSample {
-  return { key, message: 'm1', chars, span, visiblePx, visible: span.end > span.start }
+  return { key, message: 'm1', sessionId: 's1', chars, span, visiblePx, visible: span.end > span.start }
 }
 
 function hidden(key: string, chars: number): BlockSample {
-  return { key, message: 'm1', chars, span: { start: 0, end: 0 }, visiblePx: 0, visible: false }
+  return { key, message: 'm1', sessionId: 's1', chars, span: { start: 0, end: 0 }, visiblePx: 0, visible: false }
 }
 
 function tick(

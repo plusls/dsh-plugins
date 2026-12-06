@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { advanceBlock, READ_SPEED, type BlockProgress } from '../src/client/measure.ts'
 import { quantizeReading, type PendingReading } from '../src/client/reader.ts'
 import { buildBody, createUploader, randomId, UploadError, type IngestBody } from '../src/client/upload.ts'
+import { rememberProject } from '../src/client/projects.ts'
 import { parseIngest } from '../src/host/records.ts'
 
 function reading(over: Partial<PendingReading> = {}): PendingReading {
   return {
-    blocks: [{ key: 'k', message: 'm', chars: 100, delta: 10, roundId: 'r1' }],
+    blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 10, roundId: 'r1' }],
     visibleMs: 1000,
     switches: 0,
     ...over,
@@ -52,20 +53,20 @@ describe('randomId', () => {
 describe('quantizeReading', () => {
   it('floors fractional progress so the Host integer check accepts it', () => {
     const quantized = quantizeReading(reading({
-      blocks: [{ key: 'k', message: 'm', chars: 100, delta: 5.01, roundId: 'r1' }],
+      blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 5.01, roundId: 'r1' }],
     }))
     expect(quantized.blocks[0]?.delta).toBe(5)
   })
 
   it('drops a block whose whole increment is still below one character', () => {
     expect(quantizeReading(reading({
-      blocks: [{ key: 'k', message: 'm', chars: 100, delta: 0.4, roundId: 'r1' }],
+      blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 0.4, roundId: 'r1' }],
     })).blocks).toHaveLength(0)
   })
 })
 
 function sample(key: string, chars: number) {
-  return { key, message: 'm', chars, span: { start: 0, end: 1 }, visiblePx: 400, roundId: 'r1', visible: true }
+  return { key, message: 'm', sessionId: 's1', chars, span: { start: 0, end: 1 }, visiblePx: 400, roundId: 'r1', visible: true }
 }
 
 describe('采样到入库的链路', () => {
@@ -81,7 +82,7 @@ describe('采样到入库的链路', () => {
     expect(Number.isInteger(raw)).toBe(false)
 
     const pending = reading({
-      blocks: [{ key: 'a', message: 'm', chars: 100, delta: raw, roundId: 'r1' }],
+      blocks: [{ key: 'a', message: 'm', sessionId: 's1', chars: 100, delta: raw, roundId: 'r1' }],
     })
     const body = buildBody('batch', quantizeReading(pending), 0, new Date(2026, 11, 6, 10, 0, 0))
     expect(() => parseIngest(body)).not.toThrow()
@@ -89,6 +90,25 @@ describe('采样到入库的链路', () => {
 
   it('keeps the whole read speed shared between blocks', () => {
     expect(READ_SPEED).toBe(10)
+  })
+
+  it('carries the project recorded for the message session', () => {
+    rememberProject('proj-session', '/home/plusls/work/a')
+    const body = buildBody('batch', {
+      blocks: [{ key: 'k', message: 'proj-session:n1', sessionId: 'proj-session', chars: 100, delta: 10, roundId: 'r1' }],
+      visibleMs: 0,
+      switches: 0,
+    }, 0, new Date(2026, 11, 6, 10, 0, 0))
+    expect(body.blocks[0]?.project).toBe('/home/plusls/work/a')
+  })
+
+  it('leaves the project empty when the session was never recorded', () => {
+    const body = buildBody('batch', {
+      blocks: [{ key: 'k', message: 'unknown-session:n1', sessionId: 'unknown-session', chars: 100, delta: 10, roundId: 'r1' }],
+      visibleMs: 0,
+      switches: 0,
+    }, 0, new Date(2026, 11, 6, 10, 0, 0))
+    expect(body.blocks[0]?.project).toBe('')
   })
 })
 

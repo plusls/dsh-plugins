@@ -10,8 +10,8 @@ interface SessionRow { readonly cwd?: string }
 export interface InputProbeProps {
   readonly input?: { readonly draft?: string; readonly draftRev?: number } | undefined
   readonly session?: { readonly sessionId?: string } | undefined
-  /** 全局插槽属性里的会话选择器；拿不到时项目维度降级为空。 */
-  readonly useSessions?: (selector: (state: { readonly byId: Record<string, SessionRow> }) => string | undefined) => string | undefined
+  /** 全局插槽属性里的会话选择器，DSH 对所有插槽都会提供。 */
+  readonly useSessions: (selector: (state: { readonly byId: Record<string, SessionRow> }) => string | undefined) => string | undefined
 }
 
 /**
@@ -24,7 +24,7 @@ export function InputProbe(props: InputProbeProps) {
   const draft = props.input?.draft ?? ''
   const revision = props.input?.draftRev ?? 0
   const sessionId = props.session?.sessionId
-  const cwd = props.useSessions?.(state => (sessionId === undefined ? undefined : state.byId[sessionId]?.cwd))
+  const cwd = props.useSessions(state => (sessionId === undefined ? undefined : state.byId[sessionId]?.cwd))
   useEffect(() => attachPasteTracking(globalThis.document), [])
   useEffect(() => {
     if (sessionId !== undefined && cwd !== undefined) rememberProject(sessionId, cwd)

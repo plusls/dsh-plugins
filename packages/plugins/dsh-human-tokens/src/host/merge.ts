@@ -13,12 +13,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { IngestBatch, IngestBlock } from './records.ts'
 
-/** 从消息标识里取出会话标识。消息标识的格式是「会话:行标识」。 */
-function sessionOf(message: string): string {
-  const index = message.indexOf(':')
-  return index === -1 ? message : message.slice(0, index)
-}
-
 /** 已读字符数达到该段字符数的这个比例即视为读完。 */
 export const COMPLETE_RATIO = 0.95
 
@@ -115,7 +109,7 @@ function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: numb
     const messages = claimMessage(db, block.message, now) ? 1 : 0
     db.prepare(
       'INSERT INTO blocks (key, message_key, chars, read_chars, completed, completed_chars, revisits, round_id, session_id, project, first_seen_day, last_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)',
-    ).run(block.key, block.message, block.chars, readChars, completed ? 1 : 0, completed ? block.chars : 0, block.roundId, sessionOf(block.message), block.project, day, now)
+    ).run(block.key, block.message, block.chars, readChars, completed ? 1 : 0, completed ? block.chars : 0, block.roundId, block.sessionId, block.project, day, now)
     return { ...emptyResult(), readChars, completedChars: completed ? block.chars : 0, messages }
   }
 
@@ -202,6 +196,14 @@ export function mergeBatch(db: DatabaseSync, batch: IngestBatch, now: number): M
       total.missChars += part.missChars
       total.revisits += part.revisits
       total.messages += part.messages
+    }
+    // 会话目录可能比段落晚到。把同会话里还空着的行补上，否则那些段落永远归不到项目。
+    const projects = new Map<string, string>()
+    for (const block of batch.blocks) {
+      if (block.project !== '') projects.set(block.sessionId, block.project)
+    }
+    for (const [sessionId, project] of projects) {
+      db.prepare("UPDATE blocks SET project = ? WHERE session_id = ? AND project = ''").run(project, sessionId)
     }
     addDay(db, batch.day, total, batch)
     addSlot(db, batch.day, batch.slot, total, batch)

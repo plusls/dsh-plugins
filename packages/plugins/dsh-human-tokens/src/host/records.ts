@@ -12,6 +12,8 @@ export interface IngestBlock {
   readonly delta: number
   /** 段落状态实例标识，用于区分同一轮阅读的延续和新的一轮。 */
   readonly roundId: string
+  /** 所属会话标识。会话标识允许含冒号，所以不从 message 里拆。 */
+  readonly sessionId: string
   /** 所属会话的工作目录；界面还没拿到时是空字符串。 */
   readonly project: string
 }
@@ -49,7 +51,8 @@ function requireString(value: unknown, name: string): string {
  */
 function optionalString(value: unknown, name: string): string {
   if (value === undefined) return ''
-  if (typeof value !== 'string' || value.length > 1024) throw new Error(`${name} 必须是字符串`)
+  // 上限取 Linux 的 PATH_MAX：工作目录是合法路径，不能比它更短。
+  if (typeof value !== 'string' || value.length > 4096) throw new Error(`${name} 必须是长度不超过 4096 的字符串`)
   return value
 }
 
@@ -112,6 +115,7 @@ function parseBlock(value: unknown): IngestBlock {
     chars: requireInteger(field(value, 'chars'), 'block.chars', 1, 10_000_000),
     delta,
     roundId: requireString(field(value, 'roundId'), 'block.roundId'),
+    sessionId: optionalString(field(value, 'sessionId'), 'block.sessionId'),
     project: optionalString(field(value, 'project'), 'block.project'),
   }
 }
