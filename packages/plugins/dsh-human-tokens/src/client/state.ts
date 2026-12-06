@@ -15,7 +15,9 @@ const EMPTY_DAY: DayStats = {
 }
 
 /** 空汇总。 */
-export const EMPTY_STATS: StatsResponse = { today: EMPTY_DAY, total: EMPTY_DAY, days: [], slots: [] }
+export const EMPTY_STATS: StatsResponse = {
+  today: EMPTY_DAY, total: EMPTY_DAY, days: [], slots: [], sessions: [], projects: [],
+}
 
 /** 界面读到的完整状态。 */
 export interface HumanTokensState {

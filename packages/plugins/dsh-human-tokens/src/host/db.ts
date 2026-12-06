@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 /** 当前的表结构版本，写在 SQLite 的 user_version 里。 */
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 
 /**
  * 建表语句。四张表各管一件事：
@@ -28,11 +28,15 @@ CREATE TABLE IF NOT EXISTS blocks (
   completed_chars INTEGER NOT NULL DEFAULT 0,
   revisits INTEGER NOT NULL DEFAULT 0,
   round_id TEXT NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  project TEXT NOT NULL DEFAULT '',
   first_seen_day TEXT NOT NULL,
   last_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS blocks_message ON blocks(message_key);
 CREATE INDEX IF NOT EXISTS blocks_last_at ON blocks(last_at);
+CREATE INDEX IF NOT EXISTS blocks_session ON blocks(session_id);
+CREATE INDEX IF NOT EXISTS blocks_project ON blocks(project);
 
 -- 消息去重单独一张表：blocks 会被清理，而一条消息只应计一次
 CREATE TABLE IF NOT EXISTS messages (
@@ -71,6 +75,20 @@ CREATE INDEX IF NOT EXISTS batches_at ON batches(at);
 `
 
 /**
+ * 把旧版本的库补齐到当前结构。只处理已存在的库；新库由建表语句直接建成当前形状。
+ * @param db - 数据库连接。
+ * @param from - 升级前的版本号，0 表示新建。
+ */
+function migrate(db: DatabaseSync, from: number): void {
+  if (from === 0 || from >= SCHEMA_VERSION) return
+  if (from < 3) {
+    // 早期版本没有会话与项目维度，已存在的行留空，接下来的上报会补上。
+    db.exec("ALTER TABLE blocks ADD COLUMN session_id TEXT NOT NULL DEFAULT ''")
+    db.exec("ALTER TABLE blocks ADD COLUMN project TEXT NOT NULL DEFAULT ''")
+  }
+}
+
+/**
  * 数据库文件的默认位置。放在 DSH 家目录的 data 分类下，与 DSH 自己的库分开。
  * @returns 绝对路径。
  */
@@ -91,13 +109,15 @@ export function openDatabase(path: string): DatabaseSync {
   const db = new DatabaseSync(path)
   db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA busy_timeout = 5000')
-  db.exec(SCHEMA)
   const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined
   const version = row?.user_version ?? 0
-  if (version !== 0 && version !== SCHEMA_VERSION) {
+  if (version > SCHEMA_VERSION) {
     db.close()
-    throw new Error(`human-tokens: 数据库版本 ${version} 与代码要求的 ${SCHEMA_VERSION} 不符`)
+    throw new Error(`human-tokens: 数据库版本 ${version} 高于代码支持的 ${SCHEMA_VERSION}`)
   }
+  // 先补齐旧表缺的列，再执行建表与索引：索引语句会引用这些列。
+  migrate(db, version)
+  db.exec(SCHEMA)
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
   return db
 }

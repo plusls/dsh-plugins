@@ -65,6 +65,8 @@ function dayFrom(value: unknown): DayStats {
 function statsFrom(value: unknown): StatsResponse {
   const rawDays = fieldOf(value, 'days')
   const rawSlots = fieldOf(value, 'slots')
+  const rawSessions = fieldOf(value, 'sessions')
+  const rawProjects = fieldOf(value, 'projects')
   return {
     today: dayFrom(fieldOf(value, 'today')),
     total: dayFrom(fieldOf(value, 'total')),
@@ -75,6 +77,21 @@ function statsFrom(value: unknown): StatsResponse {
       typedChars: count(fieldOf(row, 'typedChars')),
       visibleMs: count(fieldOf(row, 'visibleMs')),
       switches: count(fieldOf(row, 'switches')),
+    })) : [],
+    sessions: Array.isArray(rawSessions) ? rawSessions.map(row => ({
+      sessionId: textOf(row, 'sessionId'),
+      project: textOf(row, 'project'),
+      readChars: count(fieldOf(row, 'readChars')),
+      completedChars: count(fieldOf(row, 'completedChars')),
+      messages: count(fieldOf(row, 'messages')),
+      lastAt: count(fieldOf(row, 'lastAt')),
+    })) : [],
+    projects: Array.isArray(rawProjects) ? rawProjects.map(row => ({
+      project: textOf(row, 'project'),
+      readChars: count(fieldOf(row, 'readChars')),
+      messages: count(fieldOf(row, 'messages')),
+      sessions: count(fieldOf(row, 'sessions')),
+      lastAt: count(fieldOf(row, 'lastAt')),
     })) : [],
   }
 }

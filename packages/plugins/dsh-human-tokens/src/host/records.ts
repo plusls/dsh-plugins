@@ -12,6 +12,8 @@ export interface IngestBlock {
   readonly delta: number
   /** 段落状态实例标识，用于区分同一轮阅读的延续和新的一轮。 */
   readonly roundId: string
+  /** 所属会话的工作目录；界面还没拿到时是空字符串。 */
+  readonly project: string
 }
 
 /** 一次上报。 */
@@ -36,6 +38,18 @@ function requireString(value: unknown, name: string): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 512) {
     throw new Error(`${name} 必须是非空字符串`)
   }
+  return value
+}
+
+/**
+ * 读一个可以缺席的字符串。界面还没加载出会话目录时这里就是空的。
+ * @param value - 原始值。
+ * @param name - 字段名。
+ * @returns 字符串，缺席时为 empty。
+ */
+function optionalString(value: unknown, name: string): string {
+  if (value === undefined) return ''
+  if (typeof value !== 'string' || value.length > 1024) throw new Error(`${name} 必须是字符串`)
   return value
 }
 
@@ -98,6 +112,7 @@ function parseBlock(value: unknown): IngestBlock {
     chars: requireInteger(field(value, 'chars'), 'block.chars', 1, 10_000_000),
     delta,
     roundId: requireString(field(value, 'roundId'), 'block.roundId'),
+    project: optionalString(field(value, 'project'), 'block.project'),
   }
 }
 

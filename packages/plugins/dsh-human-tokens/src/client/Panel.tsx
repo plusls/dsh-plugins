@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { compact, duration, percent, speedText } from './format.ts'
+import { basenameOf, compact, duration, percent, shortId, speedText } from './format.ts'
 import { getSnapshot, store, subscribe } from './instance.ts'
 import { completionRateOf, measuredSpeedOf, reviewRateOf } from './state.ts'
 
@@ -85,6 +85,16 @@ export function Panel() {
         {row('阅读时长', duration(total.visibleMs))}
         {row('实测读速', speedText(measuredSpeedOf(total)))}
         {row('切换', `${total.switches} 次`)}
+        {state.stats.projects.length > 0 ? heading('按项目') : null}
+        {state.stats.projects.slice(0, 5).map(project => row(
+          basenameOf(project.project),
+          `${compact(project.readChars)} · ${project.messages} 条`,
+        ))}
+        {state.stats.sessions.length > 0 ? heading('按会话') : null}
+        {state.stats.sessions.slice(0, 5).map(session => row(
+          session.project === '' ? shortId(session.sessionId) : `${basenameOf(session.project)} ${shortId(session.sessionId)}`,
+          compact(session.readChars),
+        ))}
         <p style={{
           margin: '12px 0 0',
           fontSize: '11px',

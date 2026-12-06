@@ -13,6 +13,12 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { IngestBatch, IngestBlock } from './records.ts'
 
+/** 从消息标识里取出会话标识。消息标识的格式是「会话:行标识」。 */
+function sessionOf(message: string): string {
+  const index = message.indexOf(':')
+  return index === -1 ? message : message.slice(0, index)
+}
+
 /** 已读字符数达到该段字符数的这个比例即视为读完。 */
 export const COMPLETE_RATIO = 0.95
 
@@ -108,8 +114,8 @@ function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: numb
     // 一条消息可能有多个段落，消息数只在它第一次被读到时计一次。
     const messages = claimMessage(db, block.message, now) ? 1 : 0
     db.prepare(
-      'INSERT INTO blocks (key, message_key, chars, read_chars, completed, completed_chars, revisits, round_id, first_seen_day, last_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)',
-    ).run(block.key, block.message, block.chars, readChars, completed ? 1 : 0, completed ? block.chars : 0, block.roundId, day, now)
+      'INSERT INTO blocks (key, message_key, chars, read_chars, completed, completed_chars, revisits, round_id, session_id, project, first_seen_day, last_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)',
+    ).run(block.key, block.message, block.chars, readChars, completed ? 1 : 0, completed ? block.chars : 0, block.roundId, sessionOf(block.message), block.project, day, now)
     return { ...emptyResult(), readChars, completedChars: completed ? block.chars : 0, messages }
   }
 
@@ -120,16 +126,17 @@ function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: numb
 
   if (row.completed === 1) {
     const revisits = newRound ? 1 : 0
-    db.prepare('UPDATE blocks SET revisits = revisits + ?, round_id = ?, last_at = ? WHERE key = ?')
-      .run(revisits, block.roundId, now, block.key)
+    db.prepare('UPDATE blocks SET revisits = revisits + ?, round_id = ?, project = CASE WHEN ? = \'\' THEN project ELSE ? END, last_at = ? WHERE key = ?')
+      .run(revisits, block.roundId, block.project, block.project, now, block.key)
     return { ...emptyResult(), missChars: block.delta, revisits }
   }
 
   const readChars = Math.min(row.read_chars + block.delta, chars)
   const completed = readChars >= COMPLETE_RATIO * chars
   const completedChars = completed ? chars : row.completed_chars
-  db.prepare('UPDATE blocks SET chars = ?, read_chars = ?, completed = ?, completed_chars = ?, round_id = ?, last_at = ? WHERE key = ?')
-    .run(chars, readChars, completed ? 1 : 0, completedChars, block.roundId, now, block.key)
+  // 项目标识可能这次才有值（界面刚加载完会话列表），空值不要覆盖已有的。
+  db.prepare('UPDATE blocks SET chars = ?, read_chars = ?, completed = ?, completed_chars = ?, round_id = ?, project = CASE WHEN ? = \'\' THEN project ELSE ? END, last_at = ? WHERE key = ?')
+    .run(chars, readChars, completed ? 1 : 0, completedChars, block.roundId, block.project, block.project, now, block.key)
   return {
     ...emptyResult(),
     readChars: readChars - row.read_chars,

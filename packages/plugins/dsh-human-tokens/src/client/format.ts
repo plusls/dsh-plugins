@@ -13,6 +13,25 @@ export function duration(ms: number): string {
 }
 
 /**
+ * 取路径的最后一段，用来在窄面板里显示项目名。
+ * @param path - 绝对路径。
+ * @returns 最后一段；路径为空时返回空字符串。
+ */
+export function basenameOf(path: string): string {
+  const parts = path.split(/[\\/]/).filter(part => part.length > 0)
+  return parts[parts.length - 1] ?? path
+}
+
+/**
+ * 缩短会话标识，面板里只显示前几位。
+ * @param id - 会话标识。
+ * @returns 短形式。
+ */
+export function shortId(id: string): string {
+  return id.length <= 8 ? id : id.slice(0, 8)
+}
+
+/**
  * 比率显示。没有意义的值显示破折号。
  * @param rate - 0 以上的比率，或 undefined。
  * @returns 百分比文本。

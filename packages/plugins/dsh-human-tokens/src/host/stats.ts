@@ -32,12 +32,33 @@ export interface DatedStats extends DayStats {
   readonly day: string
 }
 
+/** 一个会话的累计读数。 */
+export interface SessionStats {
+  readonly sessionId: string
+  readonly project: string
+  readonly readChars: number
+  readonly completedChars: number
+  readonly messages: number
+  readonly lastAt: number
+}
+
+/** 一个项目的累计读数。 */
+export interface ProjectStats {
+  readonly project: string
+  readonly readChars: number
+  readonly messages: number
+  readonly sessions: number
+  readonly lastAt: number
+}
+
 /** 界面的全部数据。 */
 export interface StatsResponse {
   readonly today: DayStats
   readonly total: DayStats
   readonly days: readonly DatedStats[]
   readonly slots: readonly SlotStats[]
+  readonly sessions: readonly SessionStats[]
+  readonly projects: readonly ProjectStats[]
 }
 
 /** 空的一天。 */
@@ -80,6 +101,27 @@ function dayOf(value: unknown): string {
   return typeof day === 'string' ? day : ''
 }
 
+function textOf(record: Record<string, unknown>, key: string): string {
+  const value = record[key]
+  return typeof value === 'string' ? value : ''
+}
+
+const SESSION_SQL = [
+  'SELECT session_id, MAX(project) AS project,',
+  '  SUM(read_chars) AS read_chars, SUM(completed_chars) AS completed_chars,',
+  '  COUNT(DISTINCT message_key) AS messages, MAX(last_at) AS last_at',
+  "FROM blocks WHERE session_id != ''",
+  'GROUP BY session_id ORDER BY last_at DESC LIMIT ?',
+].join(' ')
+
+const PROJECT_SQL = [
+  'SELECT project, SUM(read_chars) AS read_chars,',
+  '  COUNT(DISTINCT message_key) AS messages, COUNT(DISTINCT session_id) AS sessions,',
+  '  MAX(last_at) AS last_at',
+  "FROM blocks WHERE project != ''",
+  'GROUP BY project ORDER BY last_at DESC LIMIT ?',
+].join(' ')
+
 const TOTAL_SQL = [
   'SELECT',
   '  COALESCE(SUM(read_chars), 0) AS read_chars,',
@@ -105,6 +147,8 @@ export function readStats(db: DatabaseSync, day: string, recentDays = 7): StatsR
   const totalRow = db.prepare(TOTAL_SQL).get()
   const dayRows = db.prepare('SELECT * FROM days ORDER BY day DESC LIMIT ?').all(recentDays)
   const slotRows = db.prepare('SELECT slot, read_chars, typed_chars, visible_ms, switches FROM slots WHERE day = ? ORDER BY slot').all(day)
+  const sessionRows = db.prepare(SESSION_SQL).all(recentDays * 4)
+  const projectRows = db.prepare(PROJECT_SQL).all(recentDays * 4)
   return {
     today: dayStatsOf(todayRow),
     total: dayStatsOf(totalRow),
@@ -117,6 +161,27 @@ export function readStats(db: DatabaseSync, day: string, recentDays = 7): StatsR
         typedChars: numberField(record, 'typed_chars'),
         visibleMs: numberField(record, 'visible_ms'),
         switches: numberField(record, 'switches'),
+      }
+    }),
+    sessions: sessionRows.map(row => {
+      const record = toRecord(row) ?? {}
+      return {
+        sessionId: textOf(record, 'session_id'),
+        project: textOf(record, 'project'),
+        readChars: numberField(record, 'read_chars'),
+        completedChars: numberField(record, 'completed_chars'),
+        messages: numberField(record, 'messages'),
+        lastAt: numberField(record, 'last_at'),
+      }
+    }),
+    projects: projectRows.map(row => {
+      const record = toRecord(row) ?? {}
+      return {
+        project: textOf(record, 'project'),
+        readChars: numberField(record, 'read_chars'),
+        messages: numberField(record, 'messages'),
+        sessions: numberField(record, 'sessions'),
+        lastAt: numberField(record, 'last_at'),
       }
     }),
   }

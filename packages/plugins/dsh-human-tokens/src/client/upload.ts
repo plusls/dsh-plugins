@@ -10,6 +10,7 @@
  */
 
 import type { PendingReading } from './reader.ts'
+import { projectOf, sessionOf } from './projects.ts'
 
 /** Host 注册路径，始终是绝对路径名。 */
 export const INGEST_PATH = '/api/human-tokens/ingest'
@@ -31,7 +32,7 @@ export interface IngestBody {
   readonly batchId: string
   readonly day: string
   readonly slot: number
-  readonly blocks: readonly { key: string; message: string; chars: number; delta: number; roundId: string }[]
+  readonly blocks: readonly { key: string; message: string; chars: number; delta: number; roundId: string; project: string }[]
   readonly typedChars: number
   readonly visibleMs: number
   readonly switches: number
@@ -120,6 +121,7 @@ export function buildBody(batchId: string, pending: PendingReading, typedChars: 
       chars: block.chars,
       delta: block.delta,
       roundId: block.roundId,
+      project: projectOf(sessionOf(block.message)),
     })),
     typedChars,
     visibleMs: pending.visibleMs,
