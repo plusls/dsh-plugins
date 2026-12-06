@@ -67,44 +67,6 @@ export function randomId(): string {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-/** 待上报按段落、状态与会话区分。 */
-function pendingEntryKey(block: { key: string; stateId: string; sessionId: string }): string {
-  return `${block.key}\u0000${block.stateId}\u0000${block.sessionId}`
-}
-/**
- * 把两批增量合并。同一个段落的两条记录相加增量，进度与字符数取较大者。
- * @param left - 已有的一批。
- * @param right - 并入的一批。
- * @returns 合并结果，不修改入参。
- */
-export function mergePending(left: PendingReading, right: PendingReading): PendingReading {
-  const blocks = new Map(left.blocks.map(block => [pendingEntryKey(block), block]))
-  for (const block of right.blocks) {
-    const key = pendingEntryKey(block)
-    const existing = blocks.get(key)
-    blocks.set(key, existing === undefined
-      ? block
-      : {
-          ...existing,
-          chars: Math.max(existing.chars, block.chars),
-          progress: Math.max(existing.progress, block.progress),
-          delta: existing.delta + block.delta,
-          activeMs: existing.activeMs + block.activeMs,
-          firstProgress: existing.firstProgress || block.firstProgress,
-        })
-  }
-  const produced = new Map(left.produced.map(entry => [entry.message, entry]))
-  for (const entry of right.produced) {
-    const existing = produced.get(entry.message)
-    produced.set(entry.message, existing === undefined || entry.chars > existing.chars ? entry : existing)
-  }
-  return {
-    blocks: [...blocks.values()].filter(block => block.delta > 0 || block.activeMs > 0),
-    produced: [...produced.values()],
-    switches: left.switches + right.switches,
-  }
-}
-
 /**
  * 判断一批增量是否为空。
  * @param pending - 待上报增量。

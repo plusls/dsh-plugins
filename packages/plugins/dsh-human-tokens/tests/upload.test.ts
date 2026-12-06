@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { advanceBlock, attentionOf, poolWeightOf, READ_SPEED, type BlockProgress } from '../src/client/measure.ts'
 import { quantizeReading, type PendingBlock, type PendingReading } from '../src/client/reader.ts'
-import { buildBody, createUploader, mergePending, randomId, TYPED_EVENT_MS, UploadError, type IngestBody } from '../src/client/upload.ts'
+import { buildBody, createUploader, randomId, TYPED_EVENT_MS, UploadError, type IngestBody } from '../src/client/upload.ts'
 import { rememberProject } from '../src/client/projects.ts'
 import { parseIngest } from '../src/host/records.ts'
 
@@ -85,28 +85,8 @@ describe('quantizeReading', () => {
   })
 })
 
-describe('待上报合并', () => {
-  it('sums increments, keeps the largest progress and produced count', () => {
-    const merged = mergePending(
-      reading({ blocks: [pendingBlock(5, 5, 500)], produced: [{ message: 'm', chars: 10 }] }),
-      reading({ blocks: [pendingBlock(12, 7, 700)], produced: [{ message: 'm', chars: 20 }] }),
-    )
-    expect(merged.blocks[0]?.delta).toBe(12)
-    expect(merged.blocks[0]?.activeMs).toBe(1200)
-    expect(merged.blocks[0]?.progress).toBe(12)
-    expect(merged.produced).toEqual([{ message: 'm', chars: 20 }])
-  })
-
-  it('keeps the first-progress marker when either side carries it', () => {
-    const merged = mergePending(
-      reading({ blocks: [pendingBlock(5, 5, 0, { firstProgress: true })] }),
-      reading({ blocks: [pendingBlock(8, 3, 0)] }),
-    )
-    expect(merged.blocks).toHaveLength(1)
-    expect(merged.blocks[0]?.firstProgress).toBe(true)
-  })
-
-  it('carries absolute progress and the marker into the body', () => {
+describe('buildBody', () => {
+  it('carries absolute progress and the marker into an accepted body', () => {
     const body = buildBody('batch', reading({
       blocks: [pendingBlock(30, 3, 300, { firstProgress: true })],
       produced: [{ message: 'm', chars: 40 }],
