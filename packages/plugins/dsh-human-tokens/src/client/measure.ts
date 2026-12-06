@@ -1,5 +1,5 @@
 /**
- * 阅读模型：把每个段落看成一个进度条，按停留时间推进，上限由累计可见覆盖决定。
+ * 阅读模型：把每个段落看成一个进度条，按活跃时间推进，上限由累计可见覆盖决定。
  *
  * 这个模块只做纯计算，不碰 DOM，也不碰网络，因此全部行为都能用单测固定。
  *
@@ -12,7 +12,12 @@ export interface Interval {
   readonly end: number
 }
 
-/** 估算阅读速度，字符每秒。所有段落共享同一个速度，所以一屏多段时总速率不变。 */
+/**
+ * 进度推进速率，字符每秒（huk/秒）。
+ *
+ * 它同时决定两件事：所有可推进段落合计每秒最多推进 READ_SPEED 个字符，因此读入与读速都不可能超过它。
+ * 读速 = 读入除以首读时间，上限就是这个常数；界面上的读速因此表示有效推进速度，不是真实阅读速度。
+ */
 export const READ_SPEED = 10
 
 /** 段落累计可见不足这个时长就完全不推进，用来过滤快速滑过。 */
@@ -23,6 +28,9 @@ export const FORGET_AFTER_MS = 20_000
 
 /** 一轮里露出不足这个高度的段落不推进。 */
 export const MIN_VISIBLE_PX = 24
+
+/** 一次采样里可计入阅读的空闲阈值，超过这个时长没有操作就认为不在阅读。 */
+export const IDLE_MS = 60_000
 
 /** 一个段落的本地进度。 */
 export interface BlockProgress {
@@ -105,58 +113,75 @@ function emptyProgress(sample: BlockSample, now: number): BlockProgress {
   }
 }
 
+/** 一次采样对段落状态的影响。 */
+export interface AdvanceInput {
+  /** 距上一轮采样的毫秒数。 */
+  readonly elapsedMs: number
+  /** 分摊到这一段的活跃毫秒数，来自所有可见段落的权重分摊。 */
+  readonly attentionMs: number
+  /** 这一轮是否算活跃（页面前台、有焦点、未空闲）。空闲时只更新可见性与时间戳。 */
+  readonly active: boolean
+}
+
 /**
- * 用一次采样推进一个段落。
+ * 用一次采样更新一个段落。
  *
- * 进度条上涨的量与这一段的可见字符数成正比，所有可推进段落共享同一个读速，因此总速率守恒。
- * 上限是「累计可见覆盖 × 字符数」，所以到顶之后继续停留不会产生任何增量。
- * 累计可见时长未到 {@link DROP_MS} 的段落不推进，这是过滤快速滑过的唯一机制。
- *
+ * 只有活跃采样才会累计覆盖区间、可见时长与进度；空闲采样只更新可见标记和最后出现时间，
+ * 否则挂机会帮段落通过可见时长门槛。进度增量 = 读速 × 本段分到的活跃时间，裁剪到覆盖上限，
+ * 所以全场总推进速度不会超过 {@link READ_SPEED}。
  * @param previous - 已有进度；首次见到时为 undefined。
  * @param sample - 这一轮的读数。
  * @param now - 采样时刻，毫秒。
- * @param elapsedMs - 距上一轮的毫秒数。
- * @param poolChars - 这一轮所有可推进段落的可见字符数之和。
- * @returns 推进后的进度。
+ * @param input - 本轮经过时间、分摊的活跃时间与是否活跃。
+ * @returns 更新后的进度。
  */
 export function advanceBlock(
   previous: BlockProgress | undefined,
   sample: BlockSample,
   now: number,
-  elapsedMs: number,
-  poolChars: number,
+  input: AdvanceInput,
 ): BlockProgress {
   const base = previous ?? emptyProgress(sample, now)
-  const ratio = sample.visible ? ratioOf(sample.span) : 0
-  const intervals = sample.visible ? mergeIntervals(base.intervals, sample.span) : base.intervals
-  const cap = Math.min(1, intervalsLength(intervals)) * sample.chars
-  const visibleMs = base.visibleMs + (sample.visible ? elapsedMs : 0)
-  // 门槛用累计时长判断，且只在跳过门槛之后的轮次推进，快速滑过的段落因此始终为零。
-  const credited = base.visible && sample.visible && sample.visiblePx >= MIN_VISIBLE_PX
-    && base.visibleMs >= DROP_MS && elapsedMs > 0 && poolChars > 0
-  const step = credited ? (elapsedMs / 1000) * READ_SPEED * (ratio * sample.chars) / poolChars : 0
-  const readChars = Math.min(base.readChars + step, cap)
-  return {
+  const observation = {
     key: sample.key,
     message: sample.message,
     sessionId: base.sessionId,
     chars: sample.chars,
-    intervals,
-    readChars,
-    visibleMs,
     roundId: base.roundId,
     visible: sample.visible,
     lastSeen: sample.visible ? now : base.lastSeen,
   }
+  if (!input.active) {
+    return { ...base, ...observation }
+  }
+  const intervals = sample.visible ? mergeIntervals(base.intervals, sample.span) : base.intervals
+  const visibleMs = base.visibleMs + (sample.visible ? input.elapsedMs : 0)
+  const cap = Math.min(1, intervalsLength(intervals)) * sample.chars
+  const credited = input.attentionMs > 0 && canAdvance(base, sample)
+  const step = credited ? READ_SPEED * input.attentionMs / 1000 : 0
+  const readChars = Math.min(base.readChars + step, cap)
+  return { ...base, ...observation, intervals, visibleMs, readChars }
 }
-
-/** 一个段落当前贡献的读速权重：可见字符数。 */
+/** 一个段落当前贡献的权重：可见字符数。 */
 export function poolWeightOf(block: BlockSample): number {
   return block.chars * ratioOf(block.span)
 }
 
 /**
- * 判断这一段这一轮是否还能推进。到顶的段落不再占预算，否则同屏的新段落只能分到一部分读速。
+ * 把一轮墙钟时间按可见字符数分摊给所有可见段落。分摊总和等于本轮经过时间，
+ * 所以多段同屏不会重复计算同一段墙钟。
+ * @param block - 这一段的读数。
+ * @param elapsedMs - 本轮经过时间。
+ * @param totalWeight - 所有可见段落的权重之和。
+ * @returns 分摊到这一段的毫秒数。
+ */
+export function attentionOf(block: BlockSample, elapsedMs: number, totalWeight: number): number {
+  if (elapsedMs <= 0 || totalWeight <= 0) return 0
+  return elapsedMs * poolWeightOf(block) / totalWeight
+}
+
+/**
+ * 判断这一段这一轮是否还能推进。到顶的段落没有进度可涨，但仍占用活跃时间的分摊。
  * @param previous - 已有进度。
  * @param sample - 这一轮的读数。
  * @returns 是否可分到读速。
@@ -244,7 +269,7 @@ export interface BlockUnitFacts {
 /**
  * 判断一个段落是否计入阅读统计。
  *
- * 表格不计：宽表会横向溢出，看不见的单元格也会被算进来；表格是扫读，按读速折算停留时间会高估。
+ * 表格不计：宽表会横向溢出，看不见的单元格也会被算进来；表格是扫读，按可见字符折算活跃时间会高估。
  * 流式消息不计：文本在变长，读数会随之跳。
  * 表格仍留在选择器里，这样匹配不到时不会退化成整行兜底，把表格文字又算一遍。
  * @param facts - 单位的情况。

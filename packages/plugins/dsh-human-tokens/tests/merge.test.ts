@@ -128,13 +128,24 @@ function completedDb(): DatabaseSync {
 }
 
 describe('mergeBatch 读完与新轮次', () => {
-  it('keeps reading the same round as read characters, not re-reads', () => {
-    // 覆盖不完整的段落在判定读完之后继续补齐，属于同一轮首读的延续。
+  it('keeps the tail of the same round as read characters', () => {
+    // 达到完成阈值后同一轮继续补齐到上限，仍属于首读。
+    const database = db()
+    mergeBatch(database, batch({ blocks: [block({ delta: 96 })] }), 1000)
+    const result = mergeBatch(database, batch({ batchId: 'b2', blocks: [block({ delta: 4 })] }), 2000)
+    expect(result.readChars).toBe(4)
+    expect(result.rereadChars).toBe(0)
+    expect(result.revisits).toBe(0)
+    expect(result.activeRereadMs).toBe(0)
+    expect(readStats(database, DAY).today.readChars).toBe(100)
+  })
+
+  it('caps same-round tail progress at the character count', () => {
     const database = completedDb()
     const result = mergeBatch(database, batch({ batchId: 'b2', blocks: [block({ delta: 40 })] }), 2000)
     expect(result.readChars).toBe(0)
-    expect(result.rereadChars).toBe(40)
-    expect(result.revisits).toBe(0)
+    expect(result.rereadChars).toBe(0)
+    expect(readStats(database, DAY).today.revisits).toBe(0)
   })
 
   it('counts one re-read when the paragraph state was rebuilt', () => {
@@ -165,7 +176,7 @@ describe('mergeBatch 读完与新轮次', () => {
 
   it('never invents a re-read out of arrival delay, whatever the order', () => {
     // 客户端一次只发一个请求，正常不会乱序；但延迟重试可能让批次晚到，
-    // 那时不能凭空多出一次重读。读入与回读的划分仍按到达时的完成状态，因此两边的比例可以不同。
+    // 那时不能凭空多出一次重读。读入与回读按轮次与完成状态归类，晚到的批次不会凭空制造重读。
     const forward = db()
     mergeBatch(forward, batch({ blocks: [block({ delta: 95 })] }), 1000)
     mergeBatch(forward, batch({ batchId: 'b2', blocks: [block({ delta: 10 })] }), 2000)
@@ -209,45 +220,83 @@ describe('mergeBatch 其他字段', () => {
     expect(today.switches).toBe(2)
   })
 
-  it('classifies attention time by the same completion state as characters', () => {
+  it('classifies time and characters together by the paragraph round', () => {
     const database = db()
     const first = mergeBatch(database, batch({ blocks: [block({ delta: 100, activeMs: 10_000 })] }), 1000)
     expect(first.readChars).toBe(100)
     expect(first.activeReadMs).toBe(10_000)
     expect(first.activeRereadMs).toBe(0)
-    const second = mergeBatch(database, batch({
+    // 同一轮读完后的时间仍记首读。
+    const tail = mergeBatch(database, batch({
       batchId: 'b2',
       blocks: [block({ delta: 30, activeMs: 2500 })],
     }), 2000)
-    expect(second.rereadChars).toBe(30)
-    expect(second.activeReadMs).toBe(0)
-    expect(second.activeRereadMs).toBe(2500)
+    expect(tail.rereadChars).toBe(0)
+    expect(tail.activeReadMs).toBe(2500)
+    expect(tail.activeRereadMs).toBe(0)
+    // 状态重建出的新轮次，增量与时间都记回读。
+    const reread = mergeBatch(database, batch({
+      batchId: 'b3',
+      blocks: [block({ roundId: 'r2', delta: 30, activeMs: 800 })],
+    }), 3000)
+    expect(reread.rereadChars).toBe(30)
+    expect(reread.revisits).toBe(1)
+    expect(reread.activeReadMs).toBe(0)
+    expect(reread.activeRereadMs).toBe(800)
     const today = readStats(database, DAY).today
-    expect(today.activeReadMs).toBe(10_000)
-    expect(today.activeRereadMs).toBe(2500)
+    expect(today.activeReadMs).toBe(12_500)
+    expect(today.activeRereadMs).toBe(800)
   })
 
-  it('classifies attention-only entries by the stored completion state', () => {
+  it('classifies attention-only entries by the stored round without touching state', () => {
     const database = db()
     mergeBatch(database, batch(), 1000)
-    const second = mergeBatch(database, batch({
+    const sameRound = mergeBatch(database, batch({
       batchId: 'b2',
       blocks: [block({ delta: 0, activeMs: 400 })],
     }), 2000)
-    expect(second.rereadChars).toBe(0)
-    expect(second.activeReadMs).toBe(0)
-    expect(second.activeRereadMs).toBe(400)
-    const today = readStats(database, DAY).today
-    expect(today.revisits).toBe(0)
-    expect(today.rereadChars).toBe(0)
+    expect(sameRound.activeReadMs).toBe(400)
+    expect(sameRound.activeRereadMs).toBe(0)
+    expect(readStats(database, DAY).today.revisits).toBe(0)
+    const newRound = mergeBatch(database, batch({
+      batchId: 'b3',
+      blocks: [block({ roundId: 'r2', delta: 0, activeMs: 300 })],
+    }), 3000)
+    expect(newRound.activeRereadMs).toBe(300)
+    expect(newRound.revisits).toBe(0)
+    expect(newRound.rereadChars).toBe(0)
+    // 只有时间的新轮次不更新轮次标识，第一次正增量才计一次重读。
+    const visit = mergeBatch(database, batch({
+      batchId: 'b4',
+      blocks: [block({ roundId: 'r2', delta: 20, activeMs: 100 })],
+    }), 4000)
+    expect(visit.revisits).toBe(1)
+    expect(visit.rereadChars).toBe(20)
+    expect(visit.activeRereadMs).toBe(100)
+    expect(readStats(database, DAY).today.revisits).toBe(1)
   })
 
-  it('records attention for a block that gains less than one character', () => {
+  it('records attention without creating a paragraph row or message', () => {
     const database = db()
     mergeBatch(database, batch({ blocks: [block({ delta: 0, activeMs: 60 })] }), 1000)
     const today = readStats(database, DAY).today
     expect(today.readChars).toBe(0)
+    expect(today.messages).toBe(0)
     expect(today.activeReadMs).toBe(60)
+    const rows = database.prepare('SELECT COUNT(*) AS n FROM blocks').get()
+    expect(rows?.['n']).toBe(0)
+  })
+
+  it('refreshes the last activity of an existing paragraph on attention-only batches', () => {
+    const database = db()
+    mergeBatch(database, batch({ blocks: [block({ delta: 40 })] }), 1000)
+    mergeBatch(database, batch({
+      batchId: 'b2',
+      blocks: [block({ delta: 0, activeMs: 500 })],
+    }), 9000)
+    const row = database.prepare('SELECT last_at, read_chars FROM blocks').get()
+    expect(row?.['last_at']).toBe(9000)
+    expect(row?.['read_chars']).toBe(40)
   })
 
   it('writes the five minute slot', () => {

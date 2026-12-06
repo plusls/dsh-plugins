@@ -1,6 +1,6 @@
 {
   "name": "@plusls/dsh-human-tokens",
-  "description": "统计人类实际读入的 AI 文字、自己输入的字数、阅读停留与重复阅读，显示在侧边栏。",
+  "description": "统计人类实际读入的 AI 文字、自己输入的字数、阅读活跃时间与重复阅读，显示在侧边栏。",
   "version": "0.1.0",
   "type": "module",
   "main": "lib/index.js",

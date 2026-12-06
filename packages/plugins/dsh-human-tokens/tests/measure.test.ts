@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  advanceBlock, blockUnits, canAdvance, countsAsReading, countsBlockUnit, countsSubtree,
+  advanceBlock, attentionOf, blockUnits, canAdvance, countsAsReading, countsBlockUnit, countsSubtree,
   DROP_MS, FORGET_AFTER_MS, intervalsLength, mergeIntervals, MIN_VISIBLE_PX, poolWeightOf,
   READ_SPEED, rowIdentity,
   type BlockElement, type BlockProgress, type BlockSample, type Interval,
@@ -20,11 +20,10 @@ function tick(
   previous: BlockProgress | undefined,
   next: BlockSample,
   now: number,
-  elapsedMs = 500,
-  poolChars?: number,
+  attentionMs = 500,
+  active = true,
 ): BlockProgress {
-  const pool = poolChars ?? next.chars * Math.max(0, next.span.end - next.span.start)
-  return advanceBlock(previous, next, now, elapsedMs, pool)
+  return advanceBlock(previous, next, now, { elapsedMs: 500, attentionMs: active ? attentionMs : 0, active })
 }
 
 /** 连续采样若干轮，用来跳过 DROP_MS 门槛。 */
@@ -99,12 +98,18 @@ describe('advanceBlock 推进', () => {
     expect(next.readChars - warmed.readChars).toBeCloseTo(READ_SPEED * 0.5)
   })
 
-  it('shares one read speed between blocks visible at the same time', () => {
+  it('keeps the total advance within one read speed when both blocks share the interval', () => {
     const a = run(undefined, sample('a', 500), 2)
     const b = run(undefined, sample('b', 500), 2)
-    const a2 = tick(a, sample('a', 500), 5000, 500, 1000)
-    const b2 = tick(b, sample('b', 500), 5000, 500, 1000)
+    const weightA = poolWeightOf(sample('a', 500))
+    const weightB = poolWeightOf(sample('b', 500))
+    const shareA = attentionOf(sample('a', 500), 500, weightA + weightB)
+    const shareB = attentionOf(sample('b', 500), 500, weightA + weightB)
+    expect(shareA + shareB).toBeCloseTo(500)
+    const a2 = tick(a, sample('a', 500), 5000, shareA)
+    const b2 = tick(b, sample('b', 500), 5000, shareB)
     expect((a2.readChars - a.readChars) + (b2.readChars - b.readChars)).toBeCloseTo(READ_SPEED * 0.5)
+    expect(a2.readChars - a.readChars).toBeCloseTo(READ_SPEED * shareA / 1000)
   })
 
   it('never advances past the accumulated coverage', () => {
@@ -119,6 +124,23 @@ describe('advanceBlock 推进', () => {
     expect(capped).toBeCloseTo(500)
     const scrolled = run(first, sample('a', 1000, { start: 0.5, end: 1 }), 2, 50_000)
     expect(scrolled.readChars).toBeGreaterThan(capped)
+  })
+
+  it('stops advancing after the cap but still records the observation', () => {
+    const capped = run(undefined, sample('a', 10), 40)
+    expect(capped.readChars).toBeCloseTo(10)
+    const later = tick(capped, sample('a', 10), 100_000, 500)
+    expect(later.readChars).toBeCloseTo(10)
+    expect(later.visibleMs).toBe(capped.visibleMs + 500)
+  })
+
+  it('ignores idle samples entirely except for visibility timestamps', () => {
+    const active = tick(undefined, sample('a', 100), 1000)
+    const idle = tick(active, sample('a', 100), 1500, 500, false)
+    expect(idle.readChars).toBe(active.readChars)
+    expect(idle.visibleMs).toBe(active.visibleMs)
+    expect(idle.intervals).toEqual(active.intervals)
+    expect(idle.lastSeen).toBe(1500)
   })
 
   it('ignores a sliver thinner than a line', () => {
@@ -158,6 +180,21 @@ describe('canAdvance', () => {
     const block = run(undefined, sample('a', 1000, { start: 0, end: 0.5 }), 120)
     expect(canAdvance(block, sample('a', 1000, { start: 0, end: 0.5 }))).toBe(false)
     expect(canAdvance(block, sample('a', 1000, { start: 0.5, end: 1 }))).toBe(true)
+  })
+})
+
+describe('attentionOf', () => {
+  it('splits the interval by visible characters and conserves it', () => {
+    const a = sample('a', 400, { start: 0, end: 0.25 })
+    const b = sample('b', 100)
+    const total = poolWeightOf(a) + poolWeightOf(b)
+    expect(attentionOf(a, 500, total) + attentionOf(b, 500, total)).toBeCloseTo(500)
+    expect(attentionOf(a, 500, total)).toBeCloseTo(250)
+  })
+
+  it('returns zero without time or visible weight', () => {
+    expect(attentionOf(sample('a', 100), 0, 100)).toBe(0)
+    expect(attentionOf(sample('a', 100), 500, 0)).toBe(0)
   })
 })
 

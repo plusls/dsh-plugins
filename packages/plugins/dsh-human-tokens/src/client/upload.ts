@@ -66,17 +66,23 @@ export function randomId(): string {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
+/** 待上报条目按段落与轮次区分，状态重建后的新轮次不能被并进旧轮次。 */
+function pendingEntryKey(key: string, roundId: string): string {
+  return `${key}\u0000${roundId}`
+}
+
 /**
- * 把两批增量合并。同一个段落的两段增量相加，字符数取较大者。
+ * 把两批增量合并。同一个段落同一轮次的两段增量相加，字符数取较大者；不同轮次分开保留。
  * @param left - 已有的一批。
  * @param right - 并入的一批。
  * @returns 合并结果，不修改入参。
  */
 export function mergePending(left: PendingReading, right: PendingReading): PendingReading {
-  const blocks = new Map(left.blocks.map(block => [block.key, block]))
+  const blocks = new Map(left.blocks.map(block => [pendingEntryKey(block.key, block.roundId), block]))
   for (const block of right.blocks) {
-    const existing = blocks.get(block.key)
-    blocks.set(block.key, existing === undefined
+    const key = pendingEntryKey(block.key, block.roundId)
+    const existing = blocks.get(key)
+    blocks.set(key, existing === undefined
       ? block
       : {
           ...existing,

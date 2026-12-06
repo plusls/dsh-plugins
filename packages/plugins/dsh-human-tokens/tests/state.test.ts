@@ -14,7 +14,7 @@ describe('state helpers', () => {
     expect(rereadRateOf({ ...stats, rereadChars: 200 })).toBe(1)
   })
 
-  it('computes speeds against their own attention time', () => {
+  it('computes speeds against their own active time', () => {
     const stats = {
       ...EMPTY_DAY, readChars: 50, rereadChars: 10, typedChars: 30,
       activeReadMs: 5000, activeRereadMs: 2000, activeTypingMs: 10_000,
@@ -23,6 +23,9 @@ describe('state helpers', () => {
     expect(rereadSpeedOf(stats)).toBeCloseTo(5)
     expect(typingSpeedOf(stats)).toBeCloseTo(3)
     expect(readSpeedOf(EMPTY_DAY)).toBeUndefined()
+    // 取整与跨日批次可能让单日比值越界，展示值封顶在模型上限。
+    expect(readSpeedOf({ ...stats, readChars: 500, activeReadMs: 1000 })).toBe(10)
+    expect(rereadSpeedOf({ ...stats, rereadChars: 500, activeRereadMs: 1000 })).toBe(10)
   })
 
   it('sums reading time and clamps the read share', () => {

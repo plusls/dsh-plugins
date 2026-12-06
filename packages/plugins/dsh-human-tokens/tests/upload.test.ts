@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { advanceBlock, READ_SPEED, type BlockProgress } from '../src/client/measure.ts'
+import { advanceBlock, attentionOf, poolWeightOf, READ_SPEED, type BlockProgress } from '../src/client/measure.ts'
 import { quantizeReading, type PendingReading } from '../src/client/reader.ts'
 import { buildBody, createUploader, mergePending, randomId, TYPED_EVENT_MS, UploadError, type IngestBody } from '../src/client/upload.ts'
 import { rememberProject } from '../src/client/projects.ts'
@@ -88,6 +88,15 @@ describe('待上报合并', () => {
     expect(merged.produced).toEqual([{ message: 'm', chars: 20 }])
   })
 
+  it('keeps entries from different rounds apart', () => {
+    const merged = mergePending(
+      reading({ blocks: [pendingBlock(5, 500)] }),
+      reading({ blocks: [{ ...pendingBlock(7, 700), roundId: 'r2' }] }),
+    )
+    expect(merged.blocks).toHaveLength(2)
+    expect(merged.blocks.map(block => block.roundId).toSorted()).toEqual(['r1', 'r2'])
+  })
+
   it('carries block attention and produced entries into the body', () => {
     const body = buildBody('batch', reading({
       blocks: [{ key: 'k', message: 'm', sessionId: 's1', chars: 100, delta: 3, activeMs: 300, roundId: 'r1' }],
@@ -110,8 +119,9 @@ describe('采样到入库的链路', () => {
     let a: BlockProgress | undefined
     let b: BlockProgress | undefined
     for (let index = 0; index < 3; index += 1) {
-      a = advanceBlock(a, sample('a', 100), index * 500, 500, 137)
-      b = advanceBlock(b, sample('b', 37), index * 500, 500, 137)
+      const total = poolWeightOf(sample('a', 100)) + poolWeightOf(sample('b', 37))
+      a = advanceBlock(a, sample('a', 100), index * 500, { elapsedMs: 500, attentionMs: attentionOf(sample('a', 100), 500, total), active: true })
+      b = advanceBlock(b, sample('b', 37), index * 500, { elapsedMs: 500, attentionMs: attentionOf(sample('b', 37), 500, total), active: true })
     }
     const raw = (a?.readChars ?? 0)
     expect(Number.isInteger(raw)).toBe(false)

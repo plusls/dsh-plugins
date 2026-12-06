@@ -1,20 +1,28 @@
 /**
  * DOM 采样器：每 500 毫秒读一次聊天区的几何与文字长度，推进各段落的进度条。
  *
- * 它只认三件事：段落可见多久、露出多大范围、这一轮有没有能推进的段落。
- * 「这是第几次读」的语义判断在 Host，完成状态通过上报响应回传给浏览器。
+ * 它只认三件事：段落可见多久、露出多大范围、这一轮是否在活跃阅读。段落进度与活跃时间都来自
+ * 同一份按可见字符分摊的活跃时间，但进度只给通过门槛且未读满的段落。
+ * 「这是第几次读」的语义判断在 Host，通过轮次标识区分首读与回读。
  *
  * @module client/reader
  */
 
 import {
-  advanceBlock, BLOCK_SELECTOR, blockUnits, canAdvance, countsAsReading, countsBlockUnit, countsSubtree,
-  FORGET_AFTER_MS, isElementNode, poolWeightOf, rowIdentity, TEXT_NODE,
+  advanceBlock, attentionOf, BLOCK_SELECTOR, blockUnits, countsAsReading, countsBlockUnit, countsSubtree,
+  FORGET_AFTER_MS, IDLE_MS, isElementNode, poolWeightOf, rowIdentity, TEXT_NODE,
   type BlockProgress, type BlockSample, type Interval, type SampledElement, type SubtreeFacts,
 } from './measure.ts'
 
 /** 单批最多带多少条消息产出记录，与 Host 的校验上限一致；剩下的留到下一批。 */
 const MAX_PRODUCED_PER_BATCH = 2000
+
+/** 计入活跃操作的事件类型。它们只用于刷新最后操作时间。 */
+// 不监听 scroll：DSH 的自动跟随滚动由程序改写 scrollTop 触发，会冒充用户操作，让挂机永不空闲。
+const ACTIVITY_EVENTS = [
+  'keydown', 'pointerdown', 'pointermove', 'wheel',
+  'touchstart', 'touchmove', 'input', 'compositionupdate',
+] as const
 
 /** 一个段落在待上报批次里的样子。 */
 export interface PendingBlock {
@@ -23,7 +31,7 @@ export interface PendingBlock {
   readonly sessionId: string
   readonly chars: number
   readonly delta: number
-  /** 分摊到这一段的注意力毫秒数。 */
+  /** 分摊到这一段的活跃毫秒数。 */
   readonly activeMs: number
   readonly roundId: string
 }
@@ -83,8 +91,14 @@ export interface Reader {
   restoreProgress(rows: readonly BlockProgress[]): void
 }
 
+/** 事件监听需要的最小接口。 */
+export interface SampledEventTarget {
+  addEventListener(type: string, listener: () => void, options?: { capture?: boolean; passive?: boolean }): void
+  removeEventListener(type: string, listener: () => void, options?: { capture?: boolean }): void
+}
+
 /** 采样器读到的文档能力。 */
-export interface SampledDocument {
+export interface SampledDocument extends SampledEventTarget {
   readonly documentElement: { readonly clientHeight: number }
   readonly visibilityState: string
   hasFocus(): boolean
@@ -92,7 +106,7 @@ export interface SampledDocument {
 }
 
 /** 采样器读到的窗口能力。 */
-export interface SampledWindow {
+export interface SampledWindow extends SampledEventTarget {
   readonly innerWidth: number
   readonly visualViewport?: { readonly height: number; readonly offsetTop: number } | null
 }
@@ -219,6 +233,11 @@ function emptyPending(): PendingState {
   return { blocks: new Map(), switches: 0 }
 }
 
+/** 待上报条目按段落与轮次区分，否则状态重建后的新轮次会被并进旧轮次的余量里。 */
+function pendingKeyOf(key: string, roundId: string): string {
+  return `${key} ${roundId}`
+}
+
 /** 每个段落状态实例一个标识，状态被丢弃后重建会换新值。 */
 function nextRoundId(): string {
   const bytes = new Uint8Array(8)
@@ -243,6 +262,35 @@ export function createReader(options: ReaderOptions): Reader {
   let session: string | undefined
   let lastTick = 0
   let timer: ReturnType<typeof setInterval> | undefined
+  /** 最后一次操作的时间，用于空闲判定。 */
+  let lastInteraction = clock()
+  let listening = false
+
+  // 事件处理器集中刷新时间戳，不读 DOM、不做分配，所以高频 pointermove 的开销可以忽略。
+  const onActivity = (): void => { lastInteraction = clock() }
+  // 回到前台或重新聚焦与上一次采样之间可能隔着冻结的整段墙钟，重置计时基线避免补记。
+  const onResume = (): void => {
+    lastInteraction = clock()
+    lastTick = 0
+  }
+  const onVisibility = (): void => {
+    if (document.visibilityState === 'visible') onResume()
+  }
+  const listen = (): void => {
+    if (listening) return
+    listening = true
+    lastInteraction = clock()
+    document.addEventListener('visibilitychange', onVisibility)
+    for (const type of ACTIVITY_EVENTS) window.addEventListener(type, onActivity, { capture: true, passive: true })
+    window.addEventListener('focus', onResume, { capture: true })
+  }
+  const unlisten = (): void => {
+    if (!listening) return
+    listening = false
+    document.removeEventListener('visibilitychange', onVisibility)
+    for (const type of ACTIVITY_EVENTS) window.removeEventListener(type, onActivity, { capture: true })
+    window.removeEventListener('focus', onResume, { capture: true })
+  }
 
   const collect = (band: Interval, viewportWidth: number): BlockSample[] => {
     const samples: BlockSample[] = []
@@ -330,15 +378,21 @@ export function createReader(options: ReaderOptions): Reader {
   }
 
   const addPending = (sample: BlockSample & { roundId: string }, delta: number, activeMs: number): void => {
-    const existing = pending.blocks.get(sample.key)
+    const pendingKey = pendingKeyOf(sample.key, sample.roundId)
+    const existing = pending.blocks.get(pendingKey)
     if (existing === undefined) {
-      pending.blocks.set(sample.key, {
+      // 同一段落旧轮次里不足一个上报单位的余量永远发不出去，状态重建后清掉，避免条目堆积。
+      for (const [key, block] of pending.blocks) {
+        if (block.key !== sample.key || block.roundId === sample.roundId) continue
+        if (block.delta < 1 && block.activeMs < 1) pending.blocks.delete(key)
+      }
+      pending.blocks.set(pendingKey, {
         key: sample.key, message: sample.message, sessionId: sample.sessionId,
         chars: sample.chars, delta, activeMs, roundId: sample.roundId,
       })
       return
     }
-    pending.blocks.set(sample.key, {
+    pending.blocks.set(pendingKey, {
       ...existing, chars: sample.chars, delta: existing.delta + delta, activeMs: existing.activeMs + activeMs,
     })
   }
@@ -364,29 +418,24 @@ export function createReader(options: ReaderOptions): Reader {
       totals.delete(block.key)
     }
 
-    // 分配池只算这一轮真能推进的段落，到顶的段落不占预算。注意力时间按同样权重分摊；
-    // 段落读满上限后不再参与，停留再多也不会继续计时。
-    const advanceable = new Set<string>()
-    let poolChars = 0
-    for (const block of samples) {
-      if (!canAdvance(totals.get(block.key), block)) continue
-      advanceable.add(block.key)
-      poolChars += poolWeightOf(block)
-    }
+    // 活跃时间按所有可见段落的可见字符数守恒分摊；进度只给通过门槛且未读满的段落，
+    // 其余时间照样占用份额，因此读速不会超过 READ_SPEED。
+    const active = now - lastInteraction <= IDLE_MS
+    let totalWeight = 0
+    for (const block of samples) totalWeight += poolWeightOf(block)
 
     for (const block of samples) {
       const previous = totals.get(block.key)
       // 轮次标识跟着段落状态走：第一次创建时生成，状态被丢弃重建时换新值。
       // 采样读数本身不携带它，否则每轮都会把已有的标识冲掉。
       const roundId = previous?.roundId ?? nextRoundId()
-      const advanced = advanceBlock(previous, block, now, elapsed, poolChars)
+      const attentionMs = active ? attentionOf(block, elapsed, totalWeight) : 0
+      const advanced = advanceBlock(previous, block, now, { elapsedMs: elapsed, attentionMs, active })
       const next = { ...advanced, roundId }
       totals.set(block.key, next)
+      if (!active) continue
       const delta = next.readChars - (previous?.readChars ?? 0)
-      const activeMs = advanceable.has(block.key) && poolChars > 0
-        ? elapsed * poolWeightOf(block) / poolChars
-        : 0
-      if (delta > 0 || activeMs > 0) addPending({ ...block, roundId }, delta, activeMs)
+      if (delta > 0 || attentionMs > 0) addPending({ ...block, roundId }, delta, attentionMs)
     }
 
     // 离开视口的段落标记为不可见，超过丢弃时长就从内存里删掉。
@@ -406,7 +455,7 @@ export function createReader(options: ReaderOptions): Reader {
         visiblePx: 0,
         sessionId: progress.sessionId,
         visible: false,
-      }, now, 0, 0))
+      }, now, { elapsedMs: 0, attentionMs: 0, active: false }))
     }
   }
 
@@ -422,13 +471,14 @@ export function createReader(options: ReaderOptions): Reader {
         span: { start: 0, end: 0 },
         visiblePx: 0,
         visible: false,
-      }, now, 0, 0))
+      }, now, { elapsedMs: 0, attentionMs: 0, active: false }))
     }
   }
 
   return {
     start: () => {
       if (timer !== undefined) return
+      listen()
       lastTick = 0
       timer = setInterval(() => {
         if (document.visibilityState !== 'visible' || !document.hasFocus()) {
@@ -443,6 +493,7 @@ export function createReader(options: ReaderOptions): Reader {
       if (timer === undefined) return
       clearInterval(timer)
       timer = undefined
+      unlisten()
       markAllHidden(clock())
     },
     takePending: () => {
@@ -456,14 +507,15 @@ export function createReader(options: ReaderOptions): Reader {
     },
     commit: taken => {
       for (const block of taken.blocks) {
-        const existing = pending.blocks.get(block.key)
+        const pendingKey = pendingKeyOf(block.key, block.roundId)
+        const existing = pending.blocks.get(pendingKey)
         if (existing === undefined) continue
         const deltaLeft = existing.delta - block.delta
         const msLeft = existing.activeMs - block.activeMs
         if (deltaLeft > 0 || msLeft > 0) {
-          pending.blocks.set(block.key, { ...existing, delta: Math.max(0, deltaLeft), activeMs: Math.max(0, msLeft) })
+          pending.blocks.set(pendingKey, { ...existing, delta: Math.max(0, deltaLeft), activeMs: Math.max(0, msLeft) })
         } else {
-          pending.blocks.delete(block.key)
+          pending.blocks.delete(pendingKey)
         }
       }
       for (const entry of taken.produced) {

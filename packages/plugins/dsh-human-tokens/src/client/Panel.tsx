@@ -5,6 +5,7 @@ import { Charts } from './charts.tsx'
 import { basenameOf, compact, duration, percent, shortId, speedText, tailPathOf, typingSpeedText } from './format.ts'
 import { ArrowDownIcon, ArrowUpIcon, ChartIcon } from './icons.tsx'
 import { getSnapshot, store, subscribe } from './instance.ts'
+import { IDLE_MS, READ_SPEED } from './measure.ts'
 import {
   completionRateOf, readShareOf, readSpeedOf, readingTimeOf, rereadRateOf, rereadSpeedOf, typingSpeedOf,
 } from './state.ts'
@@ -30,13 +31,13 @@ function metrics(stats: DayStats, withMessages: boolean, extras?: ReactNode) {
   return (
     <div className='ht-grid'>
       {cell('读完', compact(stats.completedChars))}
-      {cell('读完率', percent(completionRateOf(stats)), '健康区间大约六成到八成')}
+      {cell('读完率', percent(completionRateOf(stats)), '被判断为读完的字符量占读入的比例，受段落长度与可见范围影响，没有通用健康区间')}
       {cell('回读', compact(stats.rereadChars))}
       {cell('回读占比', percent(rereadRateOf(stats)), '回读量占已读完内容的比例')}
       {cell('重读次数', `${stats.revisits} 次`)}
-      {cell('阅读时间', duration(readingTimeOf(stats)), '首次阅读时间与回读时间之和')}
-      {cell('读速', speedText(readSpeedOf(stats)), '读入字符数除以首次阅读时间；推进按固定速率进行，这一项只用于对照读速常数')}
-      {cell('回读速度', speedText(rereadSpeedOf(stats)), '回读字符数除以回读时间；同样只用于对照读速常数')}
+      {cell('阅读时间', duration(readingTimeOf(stats)), `页面前台且有操作迹象时面对可见内容的时长；没有操作超过 ${IDLE_MS / 1000} 秒暂停`)}
+      {cell('读速', speedText(readSpeedOf(stats)), `有效推进速度：读入除以首次阅读时间，按可见字符分摊活跃时间；最多 ${READ_SPEED} huk/秒，不是真实阅读速度`)}
+      {cell('回读速度', speedText(rereadSpeedOf(stats)), '回读除以回读时间，含义与读速相同')}
       {cell('输入速度', typingSpeedText(typingSpeedOf(stats)), `人类输入除以活跃输入时间 ${duration(stats.activeTypingMs)}`)}
       {cell('会话切换', `${stats.switches} 次`)}
       {withMessages ? cell('消息数', String(stats.messages)) : null}
@@ -202,7 +203,7 @@ export function Panel() {
             )}
         </div>
         <div className='ht-dialogFoot'>
-          读入按可见字符数与停留时间估算，每段上限是它露出过的部分；不计推理、表格、公式与图片。
+          统计按可见字符与活跃时间估算：无操作超过 {IDLE_MS / 1000} 秒暂停计时，每段读入上限是它露出过的部分；不计推理、表格、公式与图片，读速最多 {READ_SPEED} huk/秒。
         </div>
       </div>
     </div>,

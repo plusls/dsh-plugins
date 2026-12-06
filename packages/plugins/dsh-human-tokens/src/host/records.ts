@@ -10,7 +10,7 @@ export interface IngestBlock {
   readonly message: string
   readonly chars: number
   readonly delta: number
-  /** 这一批分摊到该段落的注意力时间，Host 按完成状态决定记首次阅读还是回读。 */
+  /** 这一批分摊到该段落的活跃毫秒数，Host 按轮次与完成状态决定记首次阅读还是回读。 */
   readonly activeMs: number
   /** 段落状态实例标识，用于区分同一轮阅读的延续和新的一轮。 */
   readonly roundId: string
@@ -113,7 +113,7 @@ function requireDay(value: unknown, name: string): string {
 function parseBlock(value: unknown): IngestBlock {
   const delta = requireCount(field(value, 'delta'), 'block.delta', 0, 10_000_000)
   const activeMs = requireCount(field(value, 'activeMs'), 'block.activeMs', 0, 86_400_000)
-  // 既没有新字符也没有注意力时间的条目只是空记录。
+  // 既没有新字符也没有活跃时间的条目只是空记录。
   if (delta === 0 && activeMs === 0) throw new Error('block.delta 与 activeMs 不能同时为 0')
   return {
     key: requireString(field(value, 'key'), 'block.key'),

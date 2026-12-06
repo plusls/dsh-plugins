@@ -1,10 +1,11 @@
 /**
  * 上报合并：把浏览器发来的增量并入累计，并算出这次让各个指标增加了多少。
  *
- * 合并的判据只有一条：这个段落以前读完过没有。读完过的段落，新来的增量算回读；
- * 没读完的算读入，并被该段字符数截断，所以读入量不会超过内容总量。
+ * 首读与回读按段落状态的轮次归类：已有记录且已读完，轮次标识变化或已经出现过重读，算回读；
+ * 否则算读入。同一轮里读完之后的剩余进度仍记读入，读入量被该段字符数截断。
  *
- * 重读次数另有一个条件：段落的轮次标识变化，说明浏览器丢弃过状态，这是一次新的阅读。
+ * 重读次数只在已完成段落的新轮次第一次产生正增量时增加。只有活跃时间、没有进度的条目
+ * 不建段落记录，也不计消息数，只按所属轮次计入首读或回读时间。
  *
  * @module host/merge
  */
@@ -87,7 +88,7 @@ function readBlock(db: DatabaseSync, key: string): BlockRow | undefined {
  * @param db - 数据库连接。
  * @param message - 消息标识。
  * @param now - 记录时刻，毫秒。
- * @returns 这是不是这条消息第一次被读到。
+ * @returns 这是不是这条消息第一次产生读入。
  */
 function claimMessage(db: DatabaseSync, message: string, now: number): boolean {
   if (db.prepare('SELECT 1 FROM messages WHERE message_key = ?').get(message) !== undefined) return false
@@ -100,8 +101,10 @@ interface BlockMerge {
 }
 
 /**
- * 合并一个段落。字符与注意力时间按同一个完成状态归类：段落在这批之前已经读完，
- * 这一批的增量与时间都记回读；否则记读入。
+ * 合并一个段落。
+ *
+ * 首读与回读按轮次判断：同一轮读完后的尾部进度仍算读入；段落状态被丢弃后重建出新的轮次，
+ * 才把增量与时间记回读。纯时间条目沿用发送时的轮次与库里的完成状态。
  * @param db - 数据库连接，调用方负责事务。
  * @param block - 这一批里该段落的增量。
  * @param day - 上报归属的日期。
@@ -112,9 +115,11 @@ function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: numb
   const row = readBlock(db, block.key)
 
   if (row === undefined) {
+    // 只有时间的条目可能来自只看了一眼的段落，不建记录也不计消息数。
+    if (block.delta === 0) return { delta: { ...emptyDelta(), activeReadMs: block.activeMs } }
     const readChars = Math.min(block.delta, block.chars)
     const completed = readChars >= COMPLETE_RATIO * block.chars
-    // 一条消息可能有多个段落，消息数只在它第一次被读到时计一次。
+    // 一条消息可能有多个段落，消息数只在它第一次产生读入时计一次。
     const messages = claimMessage(db, block.message, now) ? 1 : 0
     db.prepare(
       'INSERT INTO blocks (key, message_key, chars, read_chars, completed, completed_chars, revisits, round_id, session_id, project, first_seen_day, last_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)',
@@ -130,44 +135,39 @@ function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: numb
     }
   }
 
+  const rereadRound = row.completed === 1 && (row.round_id !== block.roundId || row.revisits > 0)
+  const timeDelta = (): MergeResult => rereadRound
+    ? { ...emptyDelta(), activeRereadMs: block.activeMs }
+    : { ...emptyDelta(), activeReadMs: block.activeMs }
+
   if (block.delta === 0) {
-    // 只有注意力时间的条目：不改变字符与完成状态，只按当前状态记时间。
-    if (row === undefined) return { delta: { ...emptyDelta(), activeReadMs: block.activeMs } }
-    return {
-      delta: row.completed === 1
-        ? { ...emptyDelta(), activeRereadMs: block.activeMs }
-        : { ...emptyDelta(), activeReadMs: block.activeMs },
-    }
+    db.prepare('UPDATE blocks SET last_at = ? WHERE key = ?').run(now, block.key)
+    return { delta: timeDelta() }
   }
 
   const chars = Math.max(row.chars, block.chars)
-  // 轮次标识变化说明浏览器丢弃过这个段落的状态，这是一次新的阅读。
-  // 用标识而不是到达时间判断，网络延迟就不会凭空制造或抹掉重读。
-  const newRound = row.round_id !== block.roundId
-
-  if (row.completed === 1) {
-    const revisits = newRound ? 1 : 0
+  if (rereadRound) {
+    const revisits = row.round_id === block.roundId ? 0 : 1
     db.prepare('UPDATE blocks SET revisits = revisits + ?, round_id = ?, project = CASE WHEN ? = \'\' THEN project ELSE ? END, last_at = ? WHERE key = ?')
       .run(revisits, block.roundId, block.project, block.project, now, block.key)
-    return { delta: { ...emptyDelta(), rereadChars: block.delta, revisits, activeRereadMs: block.activeMs } }
+    return { delta: { ...timeDelta(), rereadChars: block.delta, revisits } }
   }
 
+  // 未读完，或读完后的同轮尾部：都算读入并受字符数截断。
   const readChars = Math.min(row.read_chars + block.delta, chars)
-  const completed = readChars >= COMPLETE_RATIO * chars
-  const completedChars = completed ? chars : row.completed_chars
+  const completed = row.completed === 1 || readChars >= COMPLETE_RATIO * chars
+  const completedChars = row.completed === 1 ? row.completed_chars : completed ? chars : 0
   // 项目标识可能这次才有值（界面刚加载完会话列表），空值不要覆盖已有的。
   db.prepare('UPDATE blocks SET chars = ?, read_chars = ?, completed = ?, completed_chars = ?, round_id = ?, project = CASE WHEN ? = \'\' THEN project ELSE ? END, last_at = ? WHERE key = ?')
     .run(chars, readChars, completed ? 1 : 0, completedChars, block.roundId, block.project, block.project, now, block.key)
   return {
     delta: {
-      ...emptyDelta(),
+      ...timeDelta(),
       readChars: readChars - row.read_chars,
-      completedChars: completed ? chars - row.completed_chars : 0,
-      activeReadMs: block.activeMs,
+      completedChars: row.completed === 1 ? 0 : completed ? chars - row.completed_chars : 0,
     },
   }
 }
-
 /**
  * 记录一个已处理的批次，同时说明这个 id 是否已经出现过。
  * @param db - 数据库连接，调用方负责事务。
