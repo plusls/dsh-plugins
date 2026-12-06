@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { Charts } from './charts.tsx'
-import { basenameOf, compact, duration, percent, shortId, speedText, tailPathOf } from './format.ts'
+import { basenameOf, compact, duration, percent, shortId, speedText, tailPathOf, typingSpeedText } from './format.ts'
 import { ArrowDownIcon, ArrowUpIcon, ChartIcon } from './icons.tsx'
 import { getSnapshot, store, subscribe } from './instance.ts'
-import { completionRateOf, measuredSpeedOf, reviewRateOf } from './state.ts'
+import { completionRateOf, measuredSpeedOf, reviewRateOf, typingSpeedOf } from './state.ts'
 import type { DayStats, ProjectStats, SessionStats } from '../host/stats.ts'
 
 /** 一格指标。 */
@@ -32,6 +32,7 @@ function metrics(stats: DayStats, withMessages: boolean) {
       {cell('重读率', percent(reviewRateOf(stats)))}
       {cell('阅读时长', duration(stats.visibleMs))}
       {cell('实测读速', speedText(measuredSpeedOf(stats)), '读入字符数除以阅读时长，用来校准读速常数')}
+      {cell('输入速度', typingSpeedText(typingSpeedOf(stats)), `人类输入除以活跃输入时间 ${duration(stats.activeTypingMs)}`)}
       {cell('切换', `${stats.switches} 次`)}
       {withMessages ? cell('消息', String(stats.messages)) : null}
     </div>

@@ -5,8 +5,10 @@ export function compact(count: number): string {
   return `${(count / 1_000_000).toFixed(1)}m`
 }
 
-/** 把毫秒时长压成分钟或小时。 */
+/** 把毫秒时长压成秒、分钟或小时；不足一分钟用秒，避免活跃输入时间显示成 0m。 */
 export function duration(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`
+  if (ms < 60_000) return `${Math.floor(ms / 1000)}s`
   const minutes = Math.floor(ms / 60_000)
   if (minutes < 60) return `${minutes}m`
   return `${Math.floor(minutes / 60)}h${minutes % 60}m`
@@ -53,6 +55,15 @@ export function shortId(id: string): string {
  */
 export function percent(rate: number | undefined): string {
   return rate === undefined ? '—' : `${(rate * 100).toFixed(1)}%`
+}
+
+/**
+ * 输入速度显示。输入按字符计，与读入的 huk 分开标注。
+ * @param value - 每秒输入的字符数，或 undefined。
+ * @returns 带单位的文本。
+ */
+export function typingSpeedText(value: number | undefined): string {
+  return value === undefined ? '—' : `${value.toFixed(1)} 字/秒`
 }
 
 /**

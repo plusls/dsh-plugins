@@ -22,7 +22,7 @@ export const STYLES = `
 .ht-footer[data-wide='true'] { width: 100%; justify-content: flex-start; }
 .ht-footer[data-wide='false'] { padding: 2px; justify-content: center; max-width: 100%; }
 /* 折叠轨道只有 56px 宽，去掉图标与输入项后单个数值才放得下 */
-.ht-footer[data-wide='false'] .ht-footerItem[data-kind='typed'],
+.ht-footer[data-wide='false'] .ht-footerItem:not([data-kind='read']),
 .ht-footer[data-wide='false'] .ht-footerDot,
 .ht-footer[data-wide='false'] .ht-footerLabel,
 .ht-footer[data-wide='false'] .ht-footerItem svg { display: none; }
@@ -145,12 +145,20 @@ export const STYLES = `
 }
 .ht-chartAxis { display: flex; justify-content: space-between; margin-top: 3px; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; }
 .ht-bars { display: flex; align-items: flex-end; gap: 6px; height: 64px; padding-top: 2px; }
+.ht-bars[data-dense='true'] { gap: 2px; }
 .ht-barCell { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; cursor: default; }
-/* 历史天用更深的蓝色保证非文本对比度，今天用主题图表色作为强调 */
-.ht-barCell > span { display: block; width: 100%; max-width: 28px; border-radius: 3px 3px 0 0; background: var(--dsw-static-blue-600, #2563eb); }
-.ht-barCell[data-today='true'] > span { background: var(--dsw-alias-chart-messages); }
-.ht-barCell:hover > span { opacity: 0.85; }
+.ht-barStack { display: flex; flex-direction: column-reverse; width: 100%; max-width: 28px; border-radius: 3px 3px 0 0; overflow: hidden; }
+.ht-barSeg { display: block; width: 100%; }
+.ht-barCell:hover .ht-barStack { opacity: 0.85; }
 .ht-barLabels { display: flex; gap: 6px; margin-top: 3px; }
-.ht-barLabels span { flex: 1; text-align: center; min-width: 0; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; }
+.ht-barLabels[data-dense='true'] { gap: 2px; }
+.ht-barLabels span { flex: 1; text-align: center; min-width: 0; overflow: hidden; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ht-barLabels[data-dense='true'] span { font-size: 9px; overflow: visible; }
+.ht-barLabels[data-dense='true'] span[data-edge='start'] { text-align: left; }
+.ht-barLabels[data-dense='true'] span[data-edge='end'] { text-align: right; }
+.ht-barLabels span[data-today='true'] { color: var(--dsw-alias-label-primary); font-weight: 500; }
+.ht-legend { display: flex; flex-wrap: wrap; gap: 10px; margin: -2px 0 6px; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 14px; }
+.ht-legendItem { display: inline-flex; align-items: center; gap: 4px; }
+.ht-legendDot { width: 6px; height: 6px; border-radius: 2px; flex: none; }
 .ht-chartEmpty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--dsw-alias-label-secondary); font-size: 11px; pointer-events: none; }
 `

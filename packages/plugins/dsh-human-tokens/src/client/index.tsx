@@ -52,6 +52,7 @@ function dayFrom(value: unknown): DayStats {
     missChars: count(fieldOf(value, 'missChars')),
     typedChars: count(fieldOf(value, 'typedChars')),
     visibleMs: count(fieldOf(value, 'visibleMs')),
+    activeTypingMs: count(fieldOf(value, 'activeTypingMs')),
     messages: count(fieldOf(value, 'messages')),
     revisits: count(fieldOf(value, 'revisits')),
     switches: count(fieldOf(value, 'switches')),
@@ -79,6 +80,7 @@ function statsFrom(value: unknown): StatsResponse {
       readChars: count(fieldOf(row, 'readChars')),
       typedChars: count(fieldOf(row, 'typedChars')),
       visibleMs: count(fieldOf(row, 'visibleMs')),
+      activeTypingMs: count(fieldOf(row, 'activeTypingMs')),
       switches: count(fieldOf(row, 'switches')),
     })) : [],
     sessions: Array.isArray(rawSessions) ? rawSessions.map(row => ({

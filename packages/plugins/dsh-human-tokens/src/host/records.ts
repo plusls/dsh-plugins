@@ -26,6 +26,8 @@ export interface IngestBatch {
   readonly blocks: readonly IngestBlock[]
   readonly typedChars: number
   readonly visibleMs: number
+  /** 出现正向输入增量的采样累计出来的活跃输入时间。 */
+  readonly activeTypingMs: number
   readonly switches: number
 }
 
@@ -138,6 +140,7 @@ export function parseIngest(body: unknown): IngestBatch {
     blocks: blocks.map(parseBlock),
     typedChars: requireCount(field(body, 'typedChars'), 'typedChars', 0, 10_000_000),
     visibleMs: requireCount(field(body, 'visibleMs'), 'visibleMs', 0, 86_400_000),
+    activeTypingMs: requireCount(field(body, 'activeTypingMs'), 'activeTypingMs', 0, 86_400_000),
     switches: requireInteger(field(body, 'switches'), 'switches', 0, 10_000),
   }
 }

@@ -12,7 +12,7 @@ import { dayKeyOf } from './time.ts'
 /** 空的一天，Host 还没返回数据时使用。 */
 const EMPTY_DAY: DayStats = {
   readChars: 0, completedChars: 0, missChars: 0, typedChars: 0,
-  visibleMs: 0, messages: 0, revisits: 0, switches: 0,
+  visibleMs: 0, activeTypingMs: 0, messages: 0, revisits: 0, switches: 0,
 }
 
 /** 空汇总。 */
@@ -102,4 +102,13 @@ export function completionRateOf(stats: DayStats): number | undefined {
 export function measuredSpeedOf(stats: DayStats): number | undefined {
   if (stats.visibleMs <= 0) return undefined
   return stats.readChars / (stats.visibleMs / 1000)
+}
+/**
+ * 输入速度：人类输入字符数除以活跃输入时间，字符每秒。
+ * @param stats - 一天或累计的读数。
+ * @returns 每秒字符数，或没有活跃输入时的 undefined。
+ */
+export function typingSpeedOf(stats: DayStats): number | undefined {
+  if (stats.activeTypingMs <= 0) return undefined
+  return stats.typedChars / (stats.activeTypingMs / 1000)
 }

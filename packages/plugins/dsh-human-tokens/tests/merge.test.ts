@@ -23,6 +23,7 @@ function batch(over: Partial<IngestBatch> = {}): IngestBatch {
     slot: 42,
     blocks: [block()],
     typedChars: 0,
+    activeTypingMs: 0,
     visibleMs: 0,
     switches: 0,
     ...over,
@@ -190,19 +191,22 @@ describe('mergeBatch 去重', () => {
 describe('mergeBatch 其他字段', () => {
   it('accumulates typing, dwell time and switches', () => {
     const database = db()
-    mergeBatch(database, batch({ typedChars: 12, visibleMs: 30_000, switches: 2 }), 1000)
-    const today = readStats(database, DAY).today
+    mergeBatch(database, batch({ typedChars: 12, activeTypingMs: 1500, visibleMs: 30_000, switches: 2 }), 1000)
+    const stats = readStats(database, DAY)
+    const today = stats.today
     expect(today.typedChars).toBe(12)
+    expect(today.activeTypingMs).toBe(1500)
+    expect(stats.total.activeTypingMs).toBe(1500)
     expect(today.visibleMs).toBe(30_000)
     expect(today.switches).toBe(2)
   })
 
   it('writes the five minute slot', () => {
     const database = db()
-    mergeBatch(database, batch({ slot: 7, typedChars: 5 }), 1000)
+    mergeBatch(database, batch({ slot: 7, typedChars: 5, visibleMs: 1234, activeTypingMs: 900 }), 1000)
     const slots = readStats(database, DAY).slots
     expect(slots).toHaveLength(1)
-    expect(slots[0]).toEqual({ slot: 7, readChars: 100, typedChars: 5, visibleMs: 0, switches: 0 })
+    expect(slots[0]).toEqual({ slot: 7, readChars: 100, typedChars: 5, visibleMs: 1234, activeTypingMs: 900, switches: 0 })
   })
 
   it('keeps separate days apart', () => {
@@ -216,7 +220,7 @@ describe('mergeBatch 其他字段', () => {
     const stats = readStats(database, DAY)
     expect(stats.today.readChars).toBe(100)
     expect(stats.total.readChars).toBe(200)
-    expect(stats.days.map(row => row.day)).toEqual(['2026-12-07', DAY])
+    expect(stats.days.map(row => row.day)).toEqual([DAY])
   })
 })
 

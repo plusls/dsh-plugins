@@ -22,6 +22,7 @@ function valid(batchId = 'b1') {
     slot: 0,
     blocks: [{ key: 'k', message: 'm', chars: 100, delta: 100, roundId: 'r1', project: '' }],
     typedChars: 4,
+    activeTypingMs: 0,
     visibleMs: 1000,
     switches: 1,
   }

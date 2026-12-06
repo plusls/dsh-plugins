@@ -15,6 +15,7 @@ function batch(over: Partial<IngestBatch> = {}): IngestBatch {
       { key: 's1:n1:0', message: 's1:n1', sessionId: 's1', chars: 100, delta: 100, roundId: 'r1', project: '/home/plusls/work/a' },
     ],
     typedChars: 0,
+    activeTypingMs: 0,
     visibleMs: 0,
     switches: 0,
     ...over,

@@ -157,11 +157,12 @@ function addDay(db: DatabaseSync, day: string, result: MergeResult, batch: Inges
   ).run(day)
   db.prepare(
     `UPDATE days SET read_chars = read_chars + ?, completed_chars = completed_chars + ?, miss_chars = miss_chars + ?,
-     typed_chars = typed_chars + ?, visible_ms = visible_ms + ?, messages = messages + ?, revisits = revisits + ?, switches = switches + ?
+     typed_chars = typed_chars + ?, visible_ms = visible_ms + ?, active_typing_ms = active_typing_ms + ?,
+     messages = messages + ?, revisits = revisits + ?, switches = switches + ?
      WHERE day = ?`,
   ).run(
     result.readChars, result.completedChars, result.missChars, batch.typedChars,
-    batch.visibleMs, result.messages, result.revisits, batch.switches, day,
+    batch.visibleMs, batch.activeTypingMs, result.messages, result.revisits, batch.switches, day,
   )
 }
 
@@ -170,8 +171,8 @@ function addSlot(db: DatabaseSync, day: string, slot: number, result: MergeResul
     'INSERT INTO slots (day, slot) VALUES (?, ?) ON CONFLICT(day, slot) DO NOTHING',
   ).run(day, slot)
   db.prepare(
-    'UPDATE slots SET read_chars = read_chars + ?, typed_chars = typed_chars + ?, visible_ms = visible_ms + ?, switches = switches + ? WHERE day = ? AND slot = ?',
-  ).run(result.readChars, batch.typedChars, batch.visibleMs, batch.switches, day, slot)
+    'UPDATE slots SET read_chars = read_chars + ?, typed_chars = typed_chars + ?, visible_ms = visible_ms + ?, active_typing_ms = active_typing_ms + ?, switches = switches + ? WHERE day = ? AND slot = ?',
+  ).run(result.readChars, batch.typedChars, batch.visibleMs, batch.activeTypingMs, batch.switches, day, slot)
 }
 
 /**

@@ -1,33 +1,24 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { attachPasteTracking, creditTyping, isComposerTarget, takeTyped, type PasteDocument } from '../src/client/paste.ts'
+import { attachPasteTracking, creditTyping, isComposerTarget, PASTE_THRESHOLD, takeTyped, type PasteDocument } from '../src/client/paste.ts'
 
 describe('creditTyping', () => {
-  it('counts typed text when nothing was pasted', () => {
-    expect(creditTyping(12, 0)).toEqual({ credited: 12, left: 0 })
+  it.each([
+    [12, 0, 12],
+    [500, 500, 0],
+    [200, 500, 0],
+    [30, 20, 10],
+    [40, 10, 0],
+    [19, 0, 19],
+    [0, 10, 0],
+    [-50, 80, 0],
+    [-200, 50, 0],
+  ])('net %i with %i pending credits %i', (net, pending, credited) => {
+    expect(creditTyping(net, pending)).toEqual({ credited, left: 0 })
   })
 
-  it('drops the whole pasted length when it all arrives at once', () => {
-    expect(creditTyping(500, 500)).toEqual({ credited: 0, left: 0 })
-  })
-
-  it('keeps a remainder when the paste exceeds this revision growth', () => {
-    expect(creditTyping(200, 500)).toEqual({ credited: 0, left: 300 })
-  })
-
-  it('credits only the part above the pasted remainder', () => {
-    expect(creditTyping(300, 200)).toEqual({ credited: 100, left: 0 })
-  })
-
-  it('gives the credit back when text is deleted', () => {
-    expect(creditTyping(-50, 80)).toEqual({ credited: 0, left: 30 })
-  })
-
-  it('never leaves a negative remainder', () => {
-    expect(creditTyping(-200, 50)).toEqual({ credited: 0, left: 0 })
-  })
-
-  it('ignores an empty revision', () => {
-    expect(creditTyping(0, 10)).toEqual({ credited: 0, left: 10 })
+  it('applies the threshold after deducting known paste', () => {
+    expect(creditTyping(PASTE_THRESHOLD, 0)).toEqual({ credited: 0, left: 0 })
+    expect(creditTyping(PASTE_THRESHOLD - 1, 0)).toEqual({ credited: PASTE_THRESHOLD - 1, left: 0 })
   })
 })
 

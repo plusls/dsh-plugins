@@ -10,6 +10,9 @@
 /** 输入框的标记，DSH 在 composer 的可编辑元素上写着它。 */
 const COMPOSER_INPUT = '[data-composer-input]'
 
+/** 扣除粘贴额度后仍达到这个长度的增量视为粘贴、程序化插入或草稿恢复，不计输入。 */
+export const PASTE_THRESHOLD = 20
+
 /** 跟踪器需要的文档能力。 */
 export interface PasteDocument {
   addEventListener(type: string, listener: (event: unknown) => void, capture: boolean): void
@@ -97,15 +100,21 @@ export function attachPasteTracking(document: PasteDocument): () => void {
 /**
  * 从净增长里扣掉粘贴的部分。
  *
- * 删除或撤销会让净增长变负，此时同步收回粘贴额度，避免之后手动输入被误扣。
+ * 删除、等长替换或撤销会让净增长不大于零，此时清空粘贴额度，避免之后手动输入被误扣。
+ * 扣减后仍有大段增量说明不是逐字敲的（程序化插入、草稿恢复，或原生端没有 paste 事件），
+ * 按阈值整体忽略。
  * @param netGrowth - 草稿这次修订的净增长字符数，可以是负数。
  * @param pending - 尚未扣掉的粘贴字符数。
- * @returns 应计入输入的字符数，以及剩余的粘贴额度。
+ * @returns 应计入输入的字符数，以及剩余的粘贴额度（一次性消费后恒为 0）。
  */
 export function creditTyping(netGrowth: number, pending: number): { credited: number; left: number } {
-  if (netGrowth <= 0) return { credited: 0, left: Math.max(0, pending + netGrowth) }
+  if (netGrowth <= 0) return { credited: 0, left: 0 }
   const used = Math.min(netGrowth, pending)
-  return { credited: netGrowth - used, left: pending - used }
+  const credited = netGrowth - used
+  // 额度只服务紧随粘贴的那一次修订：DSH 的一次粘贴是单个编辑事务，
+  // 留着余额会在编辑器清洗占位符或拒收粘贴时吞掉之后的真实输入。
+  if (credited >= PASTE_THRESHOLD) return { credited: 0, left: 0 }
+  return { credited, left: 0 }
 }
 
 /**

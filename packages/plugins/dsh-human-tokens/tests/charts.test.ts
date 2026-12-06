@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
-  dayKeysEndingAt, indexAtRatio, pickWindow, polylinePoints, slotLabel, slotValues, smooth,
+  dailyBuckets, dayKeysEndingAt, indexAtRatio, pickWindow, polylinePoints, slotLabel, slotTypedValues, slotValues, smooth,
 } from '../src/client/charts.tsx'
 
 describe('slotValues', () => {
   it('fills a whole day with zeros and places sparse bins', () => {
     const values = slotValues([
-      { slot: 0, readChars: 10, typedChars: 0, visibleMs: 0, switches: 0 },
-      { slot: 287, readChars: 7, typedChars: 0, visibleMs: 0, switches: 0 },
+      { slot: 0, readChars: 10, typedChars: 0, visibleMs: 0, activeTypingMs: 0, switches: 0 },
+      { slot: 287, readChars: 7, typedChars: 0, visibleMs: 0, activeTypingMs: 0, switches: 0 },
     ])
     expect(values).toHaveLength(288)
     expect(values[0]).toBe(10)
@@ -16,9 +16,35 @@ describe('slotValues', () => {
   })
 
   it('ignores a bin outside the day', () => {
-    const values = slotValues([{ slot: 300, readChars: 99, typedChars: 0, visibleMs: 0, switches: 0 }])
+    const values = slotValues([{ slot: 300, readChars: 99, typedChars: 0, visibleMs: 0, activeTypingMs: 0, switches: 0 }])
     expect(values).toHaveLength(288)
     expect(Math.max(...values)).toBe(0)
+  })
+})
+
+describe('slotTypedValues', () => {
+  it('fills a zero-filled day with the sparse typed counts', () => {
+    const values = slotTypedValues([
+      { slot: 5, readChars: 0, typedChars: 12, visibleMs: 0, activeTypingMs: 500, switches: 0 },
+    ])
+    expect(values).toHaveLength(288)
+    expect(values[5]).toBe(12)
+    expect(values[6]).toBe(0)
+  })
+})
+
+describe('dailyBuckets', () => {
+  it('pads missing days and keeps ascending order', () => {
+    const buckets = dailyBuckets([
+      { day: '2026-12-05', readChars: 5, completedChars: 0, missChars: 2, typedChars: 3, visibleMs: 0, activeTypingMs: 0, messages: 0, revisits: 0, switches: 0 },
+    ], '2026-12-06', 3)
+    expect(buckets.map(bucket => bucket.day)).toEqual(['2026-12-04', '2026-12-05', '2026-12-06'])
+    expect(buckets[1]).toEqual({ day: '2026-12-05', readChars: 5, missChars: 2, typedChars: 3 })
+    expect(buckets[0]).toEqual({ day: '2026-12-04', readChars: 0, missChars: 0, typedChars: 0 })
+  })
+
+  it('supports a thirty day window', () => {
+    expect(dailyBuckets([], '2026-12-06', 30)).toHaveLength(30)
   })
 })
 

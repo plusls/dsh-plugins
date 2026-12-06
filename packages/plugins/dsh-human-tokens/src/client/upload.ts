@@ -13,6 +13,9 @@ import type { PendingReading } from './reader.ts'
 import { projectOf } from './projects.ts'
 import { dayKeyOf, slotOf } from './time.ts'
 
+/** 每次出现正向输入增量时计入的活跃输入时间，对齐采样间隔。 */
+export const TYPED_EVENT_MS = 500
+
 /** Host 注册路径，始终是绝对路径名。 */
 export const INGEST_PATH = '/api/human-tokens/ingest'
 
@@ -37,6 +40,7 @@ export interface IngestBody {
     key: string; message: string; sessionId: string; chars: number; delta: number; roundId: string; project: string
   }[]
   readonly typedChars: number
+  readonly activeTypingMs: number
   readonly visibleMs: number
   readonly switches: number
 }
@@ -98,10 +102,17 @@ export function isEmptyBatch(pending: PendingReading, typedChars: number): boole
  * @param batchId - 批次标识。
  * @param pending - 待上报增量。
  * @param typedChars - 输入增量。
+ * @param activeTypingMs - 活跃输入时间增量。
  * @param now - 当前时刻。
  * @returns 请求体。
  */
-export function buildBody(batchId: string, pending: PendingReading, typedChars: number, now: Date): IngestBody {
+export function buildBody(
+  batchId: string,
+  pending: PendingReading,
+  typedChars: number,
+  activeTypingMs: number,
+  now: Date,
+): IngestBody {
   return {
     batchId,
     day: dayKeyOf(now),
@@ -116,6 +127,7 @@ export function buildBody(batchId: string, pending: PendingReading, typedChars: 
       project: projectOf(block.sessionId),
     })),
     typedChars,
+    activeTypingMs,
     visibleMs: pending.visibleMs,
     switches: pending.switches,
   }
@@ -157,6 +169,7 @@ interface Inflight {
   readonly body: IngestBody
   readonly taken: PendingReading
   readonly typed: number
+  readonly typedMs: number
 }
 
 /**
@@ -168,6 +181,8 @@ export function createUploader(options: UploaderOptions): Uploader {
   const { beacon, intervalMs = 10_000 } = options
   const now = options.now ?? (() => new Date())
   let typedChars = 0
+  let typedMs = 0
+  let lastTypingTick: number | undefined
   let batchId = randomId()
   let inflight: Inflight | undefined
   let timer: ReturnType<typeof setInterval> | undefined
@@ -179,6 +194,7 @@ export function createUploader(options: UploaderOptions): Uploader {
     if (inflight !== sent) return
     options.commit(sent.taken)
     typedChars = Math.max(0, typedChars - sent.typed)
+    typedMs = Math.max(0, typedMs - sent.typedMs)
     batchId = randomId()
     inflight = undefined
   }
@@ -190,7 +206,7 @@ export function createUploader(options: UploaderOptions): Uploader {
       const typed = typedChars
       if (isEmptyBatch(taken, typed)) return
       // 请求体在这里冻结：重试原样重发，期间新增的数据留到下一批。
-      inflight = { body: buildBody(batchId, taken, typed, now()), taken, typed }
+      inflight = { body: buildBody(batchId, taken, typed, typedMs, now()), taken, typed, typedMs }
     }
     const sent = inflight
     busy = true
@@ -213,7 +229,7 @@ export function createUploader(options: UploaderOptions): Uploader {
       const taken = options.takePending()
       const typed = typedChars
       if (isEmptyBatch(taken, typed)) return
-      inflight = { body: buildBody(batchId, taken, typed, now()), taken, typed }
+      inflight = { body: buildBody(batchId, taken, typed, typedMs, now()), taken, typed, typedMs }
     }
     // beacon 返回 false 表示浏览器拒绝了这次发送，保留批次等下一次机会。
     if (beacon(inflight.body)) settle(inflight)
@@ -232,7 +248,14 @@ export function createUploader(options: UploaderOptions): Uploader {
       flushSync()
     },
     addTyped: chars => {
-      if (chars > 0) typedChars += chars
+      if (chars <= 0) return
+      typedChars += chars
+      // 一次按键就是一次修订，不能每条修订都记一个采样间隔；按时间片去重，
+      // 同一个 500ms 里无论改了几次只算一个活跃输入间隔。
+      const tick = Math.floor(now().getTime() / TYPED_EVENT_MS)
+      if (tick === lastTypingTick) return
+      lastTypingTick = tick
+      typedMs += TYPED_EVENT_MS
     },
     flush,
     flushSync,

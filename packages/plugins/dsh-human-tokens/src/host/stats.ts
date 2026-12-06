@@ -13,6 +13,7 @@ export interface DayStats {
   readonly missChars: number
   readonly typedChars: number
   readonly visibleMs: number
+  readonly activeTypingMs: number
   readonly messages: number
   readonly revisits: number
   readonly switches: number
@@ -24,6 +25,7 @@ export interface SlotStats {
   readonly readChars: number
   readonly typedChars: number
   readonly visibleMs: number
+  readonly activeTypingMs: number
   readonly switches: number
 }
 
@@ -66,7 +68,7 @@ export interface StatsResponse {
 /** 空的一天。 */
 export const EMPTY_DAY: DayStats = {
   readChars: 0, completedChars: 0, missChars: 0, typedChars: 0,
-  visibleMs: 0, messages: 0, revisits: 0, switches: 0,
+  visibleMs: 0, activeTypingMs: 0, messages: 0, revisits: 0, switches: 0,
 }
 
 function numberField(row: Record<string, unknown>, key: string): number {
@@ -92,6 +94,7 @@ export function dayStatsOf(value: unknown): DayStats {
     missChars: numberField(row, 'miss_chars'),
     typedChars: numberField(row, 'typed_chars'),
     visibleMs: numberField(row, 'visible_ms'),
+    activeTypingMs: numberField(row, 'active_typing_ms'),
     messages: numberField(row, 'messages'),
     revisits: numberField(row, 'revisits'),
     switches: numberField(row, 'switches'),
@@ -131,6 +134,7 @@ const TOTAL_SQL = [
   '  COALESCE(SUM(miss_chars), 0) AS miss_chars,',
   '  COALESCE(SUM(typed_chars), 0) AS typed_chars,',
   '  COALESCE(SUM(visible_ms), 0) AS visible_ms,',
+  '  COALESCE(SUM(active_typing_ms), 0) AS active_typing_ms,',
   '  COALESCE(SUM(messages), 0) AS messages,',
   '  COALESCE(SUM(revisits), 0) AS revisits,',
   '  COALESCE(SUM(switches), 0) AS switches',
@@ -144,11 +148,11 @@ const TOTAL_SQL = [
  * @param recentDays - 最近返回多少天的日汇总。
  * @returns 今日、累计、最近若干天与当天的桶。
  */
-export function readStats(db: DatabaseSync, day: string, recentDays = 7): StatsResponse {
+export function readStats(db: DatabaseSync, day: string, recentDays = 30): StatsResponse {
   const todayRow = db.prepare('SELECT * FROM days WHERE day = ?').get(day)
   const totalRow = db.prepare(TOTAL_SQL).get()
-  const dayRows = db.prepare('SELECT * FROM days ORDER BY day DESC LIMIT ?').all(recentDays)
-  const slotRows = db.prepare('SELECT slot, read_chars, typed_chars, visible_ms, switches FROM slots WHERE day = ? ORDER BY slot').all(day)
+  const dayRows = db.prepare('SELECT * FROM days WHERE day <= ? ORDER BY day DESC LIMIT ?').all(day, recentDays)
+  const slotRows = db.prepare('SELECT slot, read_chars, typed_chars, visible_ms, active_typing_ms, switches FROM slots WHERE day = ? ORDER BY slot').all(day)
   const sessionRows = db.prepare(SESSION_SQL).all(recentDays * 4)
   const projectRows = db.prepare(PROJECT_SQL).all(recentDays * 4)
   return {
@@ -163,6 +167,7 @@ export function readStats(db: DatabaseSync, day: string, recentDays = 7): StatsR
         readChars: numberField(record, 'read_chars'),
         typedChars: numberField(record, 'typed_chars'),
         visibleMs: numberField(record, 'visible_ms'),
+        activeTypingMs: numberField(record, 'active_typing_ms'),
         switches: numberField(record, 'switches'),
       }
     }),

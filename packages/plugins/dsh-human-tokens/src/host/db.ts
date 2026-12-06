@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS days (
   miss_chars INTEGER NOT NULL DEFAULT 0,
   typed_chars INTEGER NOT NULL DEFAULT 0,
   visible_ms INTEGER NOT NULL DEFAULT 0,
+  active_typing_ms INTEGER NOT NULL DEFAULT 0,
   messages INTEGER NOT NULL DEFAULT 0,
   revisits INTEGER NOT NULL DEFAULT 0,
   switches INTEGER NOT NULL DEFAULT 0
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS slots (
   read_chars INTEGER NOT NULL DEFAULT 0,
   typed_chars INTEGER NOT NULL DEFAULT 0,
   visible_ms INTEGER NOT NULL DEFAULT 0,
+  active_typing_ms INTEGER NOT NULL DEFAULT 0,
   switches INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (day, slot)
 );
@@ -81,11 +83,37 @@ export function defaultDatabasePath(): string {
   return join(home, 'data', 'human-tokens.db')
 }
 
+/** 后续版本新增的列，缺了说明这是旧结构留下的库。每次加列都要登记在这里。 */
+const REQUIRED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  days: ['active_typing_ms'],
+  slots: ['active_typing_ms'],
+}
+
+function schemaError(path: string, cause?: unknown): Error {
+  const message = `human-tokens: 无法在 ${path} 上建立表结构。如果这是旧版本留下的库，删除该文件后重新开始`
+  return cause === undefined ? new Error(message) : new Error(message, { cause })
+}
+
+/**
+ * 校验已有表的列是否齐全。CREATE TABLE IF NOT EXISTS 不会给旧表补列，
+ * 不迁移的约定下只能在这里识别，否则会在第一次查询时才报列名错误。
+ * @param db - 已建表的连接。
+ * @param path - 库文件路径，用于报错提示。
+ */
+function assertColumns(db: DatabaseSync, path: string): void {
+  for (const [table, columns] of Object.entries(REQUIRED_COLUMNS)) {
+    const names = new Set(db.prepare(`PRAGMA table_info(${table})`).all()
+      .map(row => row['name'])
+      .filter(name => typeof name === 'string'))
+    if (columns.some(column => !names.has(column))) throw schemaError(path)
+  }
+}
+
 /**
  * 打开数据库并建表。目录不存在时创建，库文件不存在时新建。
  *
- * 不做结构迁移：建表语句都是 IF NOT EXISTS，已有的库按原样使用。改动表结构时删掉库文件重来，
- * 统计数据的价值不值得维护升级路径。
+ * 不做结构迁移：建表语句都是 IF NOT EXISTS，已有的库按原样使用；缺列由
+ * assertColumns 识别并提示删库重建。改动表结构时删掉库文件重来，统计数据的价值不值得维护升级路径。
  * @param path - 数据库文件路径。
  * @returns 已打开并完成建表的连接。
  */
@@ -97,14 +125,11 @@ export function openDatabase(path: string): DatabaseSync {
   db.exec('PRAGMA busy_timeout = 5000')
   try {
     db.exec(SCHEMA)
+    assertColumns(db, path)
   } catch (error) {
-    // 旧版本留下的库缺少新列时，索引语句会在这里失败。原始错误只有列名，
-    // 看不出该删哪个文件，所以补上路径，并先把连接关掉。
+    // 建表或列校验失败时先关掉连接，错误里带上路径，用户才知道该删哪个文件。
     db.close()
-    throw new Error(
-      `human-tokens: 无法在 ${path} 上建立表结构。如果这是旧版本留下的库，删除该文件后重新开始`,
-      { cause: error },
-    )
+    throw schemaError(path, error)
   }
   return db
 }
