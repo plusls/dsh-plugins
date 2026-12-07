@@ -39,7 +39,7 @@ describe('resolveReviewerRoute', () => {
 })
 
 describe('rewriteReviewRequest', () => {
-  it('replaces only the route and keeps every other field', () => {
+  it('replaces the route and keeps every other field untouched', () => {
     const original = reviewOptions()
     const rewritten = rewriteReviewRequest(original, { provider: 'review', model: 'review-model', reasoningEffort: 'high' })
     expect(rewritten).not.toBe(original)
@@ -50,6 +50,11 @@ describe('rewriteReviewRequest', () => {
     expect(rewritten.messages).toBe(original.messages)
     expect(rewritten.temperature).toBe(0)
     expect(rewritten.purpose).toBe('auto-review')
+  })
+
+  it('sets the max output tokens to 32k', () => {
+    const rewritten = rewriteReviewRequest({ ...reviewOptions(), maxTokens: 1024 }, { provider: 'review', model: 'review-model' })
+    expect(rewritten.maxTokens).toBe(32 * 1024)
   })
 
   it('leaves the original frozen request untouched', () => {

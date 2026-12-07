@@ -76,6 +76,7 @@ describe('apply', () => {
       expect(h.seen[0]?.reasoningEffort).toBe('high')
       expect(h.seen[0]?.purpose).toBe('auto-review')
       expect(h.seen[0]?.temperature).toBe(0)
+      expect(h.seen[0]?.maxTokens).toBe(32768)
     } finally {
       await h.dispose()
     }

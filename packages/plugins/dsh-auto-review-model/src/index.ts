@@ -1,8 +1,8 @@
 /**
  * 让 Auto review 的审查请求改用单独配置的模型。Auto review 为每次受审查的
  * 工具调用发出一个带 `purpose: 'auto-review'` 的完整请求；本插件在公开的
- * `llm/stream` waterfall 上改写它的 provider、model 与可选推理强度，其余字段
- * 原样保留。不配置时监听器不改变任何请求。
+ * `llm/stream` waterfall 上改写它的 provider、model 与可选推理强度，并把最大
+ * 输出 token 设为 32k，其余字段原样保留。不配置时监听器不改变任何请求。
  *
  * @module @plusls/dsh-auto-review-model
  */

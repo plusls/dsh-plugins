@@ -1,6 +1,9 @@
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { GenerateOptions, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 
+/** 审查请求的最大输出 token 数：32k。 */
+const REVIEW_MAX_TOKENS = 32 * 1024
+
 /** 配置里三项的原始文本，任一项都可能为空。 */
 export interface ReviewerRouteConfig {
   readonly provider: string
@@ -38,8 +41,9 @@ export function resolveReviewerRoute(config: ReviewerRouteConfig): ReviewerRoute
 }
 
 /**
- * 复制一份审查请求并替换路由字段。原请求由 Auto review 深度冻结，不能就地改写；
- * 嵌套字段沿用原引用，因此只冻结新对象的顶层就与原请求的冻结程度一致。
+ * 复制一份审查请求，替换路由字段并把 maxTokens 固定为 32k。原请求由 Auto review
+ * 深度冻结，不能就地改写；嵌套字段沿用原引用，因此只冻结新对象的顶层就与原请求的
+ * 冻结程度一致。
  * @param options - Auto review 发出的原请求。
  * @param route - 要改写成的 provider、model 与可选推理强度。
  * @returns 可以重新交给 ctx.llm.stream 的新请求。
@@ -49,6 +53,7 @@ export function rewriteReviewRequest(options: GenerateOptions, route: ReviewerRo
     ...options,
     provider: route.provider,
     model: route.model,
+    maxTokens: REVIEW_MAX_TOKENS,
     // 配置里是普通字符串；具体模型是否支持该强度由 LLM 服务在 adapter 边界校验。
     ...(route.reasoningEffort === undefined
       ? {}
