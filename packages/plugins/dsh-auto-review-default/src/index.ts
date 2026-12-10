@@ -1,8 +1,7 @@
 /**
  * 为新会话提供 Auto review 权限预设的默认值。权限预设服务有意只让设置项
- * 保存配置表中的预设，因此本插件在串行 `agent/created` 事件中把符合条件的
- * 新会话切换到 Auto：此时服务已经写入初始权限，Agent 尚未交还创建方。插件
- * 运行在 Host，不需要浏览器。
+ * 保存配置表中的预设，因此本插件在串行 `agent/created` 事件中把没有显式权限
+ * 的新会话切换到 Auto。插件运行在 Host，不需要浏览器。
  *
  * @module @plusls/dsh-auto-review-default
  */
@@ -22,12 +21,23 @@ export const inject = ['permissionPresets']
  */
 const AUTO_PRESET = 'auto'
 
+/**
+ * 表征会话权限的三类事件，与权限预设服务折叠当前预设时读取的事件一致。
+ * 创建方可能只写其中一种，例如委派子会话只固定审批策略，任意一种都说明权限
+ * 已经由创建方给出。
+ */
+const PERMISSION_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'permission/preset',
+  'sandbox/mode',
+  'approval/policy',
+])
+
 /** 区分真正新建普通会话所需的 Session header 字段。 */
 export interface NewSessionHeader {
   /** 会话是否包含从分叉继承的事件前缀。 */
   readonly isSeeded: boolean
-  /** 非普通会话时为 `subagent` 或 `side`。 */
-  readonly origin?: 'subagent' | 'side'
+  /** 非普通会话时为 `subagent`、`side` 或 `rewind`。 */
+  readonly origin?: 'subagent' | 'side' | 'rewind'
 }
 
 /** 从一次 `agent/created` 载荷中取出的判断依据。 */
@@ -55,20 +65,45 @@ export interface AutoDefaultState {
 }
 
 /**
- * 符合条件的新会话选上 Auto，其余会话保持不动。非 startup 来源、带分叉种子
- * 的会话、侧边对话和子智能体会保留权限服务固定或创建方选择的预设；选择失败
- * 只记录警告，不打断 Agent 创建。
+ * 判断事件日志里是否已经存在任意一类权限事件。
+ * @param events - 按日志顺序排列的事件对象。
+ * @returns 出现 `permission/preset`、`sandbox/mode` 或 `approval/policy` 时为 true。
+ */
+export function hasPermissionEvent(events: Iterable<{ readonly type: string }>): boolean {
+  for (const event of events) {
+    if (PERMISSION_EVENT_TYPES.has(event.type)) return true
+  }
+  return false
+}
+
+/**
+ * 判断载荷是否属于需要检查的新建普通会话；恢复、fork 种子以及非普通 origin
+ * 保持原有权限。
  * @param candidate - Agent 创建载荷里的来源和 header。
+ * @returns 只有新建普通会话返回 true。
+ */
+function isNewOrdinarySession(candidate: NewSessionCandidate): boolean {
+  return candidate.source === 'startup'
+    && !candidate.header.isSeeded
+    && candidate.header.origin === undefined
+}
+
+/**
+ * 符合条件且没有显式权限的新会话选上 Auto，其余会话保持不动。Auto 不可用或
+ * 选择失败只记录警告，不打断 Agent 创建。
+ * @param candidate - Agent 创建载荷里的来源和 header。
+ * @param hasExplicitPermission - 会话日志里是否已有创建方写入的权限事件。
  * @param hooks - 可用性判断，以及选择与警告回调。
  * @param state - 去重警告用的可变状态。
  */
 export function applyAutoDefault(
   candidate: NewSessionCandidate,
+  hasExplicitPermission: boolean,
   hooks: AutoDefaultHooks,
   state: AutoDefaultState,
 ): void {
-  if (candidate.source !== 'startup') return
-  if (candidate.header.isSeeded || candidate.header.origin !== undefined) return
+  if (!isNewOrdinarySession(candidate)) return
+  if (hasExplicitPermission) return
   if (!hooks.available) {
     if (state.unavailableWarned) return
     state.unavailableWarned = true
@@ -82,13 +117,37 @@ export function applyAutoDefault(
   }
 }
 
-/** 安装把符合条件的新会话默认设为 Auto review 的 Host 监听器。 */
+/** 安装把没有显式权限的新会话默认设为 Auto review 的 Host 监听器。 */
 export function apply(ctx: Context): void {
   const permissionPresets: Pick<PermissionPresetService, 'names' | 'set'> = ctx.permissionPresets
   const state: AutoDefaultState = { unavailableWarned: false }
-  ctx.on('agent/created', ({ agent, source }) => {
+  // 本插件注入 permissionPresets，激活晚于权限服务在 [Service.init] 中注册的默认权限
+  // 填充；同为 prepend 时后注册的监听排在前面，因此这里先于填充运行，读到的权限
+  // 事件只来自创建方。serial 派发会等待本监听器读完事件并完成选择再交给填充。
+  // 去掉 prepend 或改变注册时机后，填充写入的事件会让所有新会话都被判定为已有
+  // 权限而跳过。
+  ctx.on('agent/created', async ({ agent, source }) => {
+    const candidate: NewSessionCandidate = { source, header: agent.session.header }
+    if (!isNewOrdinarySession(candidate)) return
+    // 读取期间其他调用方可以向已开放的会话写入权限，所以按 seq 追平后才做决定；
+    // 最后一次 seq 核对、权限判断和 set 之间不能有 await，否则仍会覆盖并发写入。
+    let hasPermission = false
+    try {
+      for (;;) {
+        const events = await agent.session.readEvents()
+        if (hasPermissionEvent(events)) {
+          hasPermission = true
+          break
+        }
+        if (events.length === agent.session.seq) break
+      }
+    } catch (error: unknown) {
+      ctx.logger.warn(`dsh-auto-review-default: could not inspect existing permission events: ${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
     applyAutoDefault(
-      { source, header: agent.session.header },
+      candidate,
+      hasPermission,
       {
         available: permissionPresets.names.includes(AUTO_PRESET),
         select: () => { permissionPresets.set(agent.session, AUTO_PRESET) },
@@ -96,5 +155,5 @@ export function apply(ctx: Context): void {
       },
       state,
     )
-  })
+  }, { prepend: true })
 }
