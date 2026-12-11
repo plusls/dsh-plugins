@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { HIDDEN_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
 import type { RemoteBundle } from '../src/client/context.ts'
 import { canToggle, hiddenBundles, type HiddenBundle } from '../src/client/view.ts'
 
@@ -30,17 +31,18 @@ describe('hiddenBundles', () => {
   })
 
   it('adds hidden optional bundles without adding hidden core bundles', () => {
+    const [readOnly, optional, core] = [...HIDDEN_BUNDLES]
+    if (readOnly === undefined || optional === undefined || core === undefined) {
+      throw new Error('HIDDEN_BUNDLES 需要至少三个条目')
+    }
     const items = hiddenBundles([
-      bundle('@deepseek-ai/dsh-client-ui-environment'),
-      bundle('@deepseek-ai/dsh-cua-mcp', { readOnlyReason: 'management-required' }),
-      bundle('@deepseek-ai/dsh-base', { optional: false }),
-      bundle('@deepseek-ai/dsh-timeline'),
+      bundle(optional),
+      bundle(readOnly, { readOnlyReason: 'management-required' }),
+      bundle(core, { optional: false }),
+      bundle('not-in-hidden-bundles'),
     ])
-    expect(items.map(item => item.name).toSorted()).toEqual([
-      '@deepseek-ai/dsh-client-ui-environment',
-      '@deepseek-ai/dsh-cua-mcp',
-    ].toSorted())
-    expect(items.find(item => item.name === '@deepseek-ai/dsh-cua-mcp')).toMatchObject({ readOnlyReason: 'management-required' })
+    expect(items.map(item => item.name).toSorted()).toEqual([optional, readOnly].toSorted())
+    expect(items.find(item => item.name === readOnly)).toMatchObject({ readOnlyReason: 'management-required' })
   })
 })
 

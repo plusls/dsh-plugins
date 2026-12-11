@@ -18,7 +18,7 @@
     "icon.svg"
   ],
   "engines": {
-    "dsh": "^0.2.3-alpha.4",
+    "dsh": "^0.3.0-alpha.1",
     "node": "^24.22.3 || >=26.13.1"
   },
   "dsh": {
@@ -41,8 +41,8 @@
     "prepare": "tsdown"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-brand": "0.2.3-alpha.4",
-    "@deepseek-ai/schemastery": "3.20.0-alpha.3"
+    "@deepseek-ai/dsh-brand": "0.3.0-alpha.1",
+    "@deepseek-ai/schemastery": "3.20.0-alpha.4"
   },
   "devDependencies": {
     "tsdown": "catalog:"
