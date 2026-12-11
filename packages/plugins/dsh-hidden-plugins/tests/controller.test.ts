@@ -40,6 +40,17 @@ async function runChange(answer: RemoteAnswer<RemoteChangeResult>): Promise<Hidd
 }
 
 describe('HiddenPluginsController', () => {
+  it('loads hidden bundles when listBundles receives the argument the Client Remote requires', async () => {
+    const controller = controllerWith(async (...args) => {
+      if (args.length !== 1) throw new Error('client api: pluginManager/listBundles expected 1 argument(s), got 0')
+      return { ok: true, value: [bundle('x')] }
+    })
+    controller.ensure()
+    await flush()
+    expect(controller.store.getSnapshot()).toMatchObject({ status: 'ready', loadError: undefined })
+    expect(controller.store.getSnapshot().bundles.map(item => item.name)).toEqual(['x'])
+  })
+
   it('keeps the newest list when an older read settles later', async () => {
     const first = Promise.withResolvers<RemoteAnswer<readonly RemoteBundle[]>>()
     let calls = 0

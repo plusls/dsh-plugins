@@ -67,7 +67,8 @@ export interface ClientServices {
   }
   readonly remote: {
     readonly pluginManager: {
-      listBundles(): Promise<RemoteAnswer<readonly RemoteBundle[]>>
+      // Host 把 options 声明为可选，但 Client Remote 网关按参数个数校验，必须传一个对象。
+      listBundles(options: Readonly<Record<string, never>>): Promise<RemoteAnswer<readonly RemoteBundle[]>>
       setBundleEnabled(name: string, enabled: boolean): Promise<RemoteAnswer<RemoteChangeResult>>
     }
     $on(event: string, listener: () => void): () => void

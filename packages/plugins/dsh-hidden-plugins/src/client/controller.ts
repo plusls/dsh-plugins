@@ -86,7 +86,7 @@ export class HiddenPluginsController {
     const generation = ++this.generation
     if (this.state.status !== 'ready') this.publish({ ...this.state, status: 'loading' })
     try {
-      const answer = await this.services.remote.pluginManager.listBundles()
+      const answer = await this.services.remote.pluginManager.listBundles({})
       if (this.disposed || generation !== this.generation) return
       if (!answer.ok) {
         this.publish({ ...this.state, status: 'error', loadError: answer.error.message })
