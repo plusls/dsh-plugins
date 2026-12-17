@@ -532,7 +532,12 @@ export class SessionOperations {
       config: info.config,
       catalog: info.catalog,
       capabilities: live.harnessCapabilities,
+      revertableMessageIds: this.revertableMessageIdsOf(sessionId),
     }
+  }
+
+  private revertableMessageIdsOf(sessionId: string): string[] {
+    return this.deps.relations.listRevertPoints(sessionId).map(point => point.messageId)
   }
 
   async getSessionState(sessionId: string): Promise<HubSessionState> {
@@ -540,6 +545,7 @@ export class SessionOperations {
     this.ensureHubSessionId(sessionId)
     const live = this.deps.publisher.hubAgent(id)
     if (live !== undefined) {
+      await live.flushRevertPoints()
       const info = await live.refreshSessionInfo()
       return this.liveSessionState(live, info, sessionId)
     }
@@ -563,6 +569,7 @@ export class SessionOperations {
       },
       config: configView(this.deps.relations.adapterConfigOf(sessionId), selection),
       capabilities: entry.info.capabilities,
+      revertableMessageIds: this.revertableMessageIdsOf(sessionId),
     }
   }
 

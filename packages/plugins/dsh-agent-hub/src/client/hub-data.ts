@@ -50,6 +50,13 @@ export function hubSessionAdapter(hub: HubState | undefined, sessionId: string):
   }
 }
 
+/** 从 Hub 显式状态判断一个会话是否为外部运行时会话；不检查会话 ID 前缀。 */
+export function isHubAdapterSession(hub: HubState | undefined, sessionId: string): boolean {
+  if (hub === undefined) return false
+  return hub.sessionAdapters.some(candidate => candidate.sessionId === sessionId)
+    || hub.agents.some(agent => agent.sessionId === sessionId)
+}
+
 /** 外部 Hub 会话没有 live Hub Agent 时是冷会话；Hub 状态尚未加载时不判定为冷。 */
 export function hubSessionCold(hub: HubState | undefined, sessionId: string): boolean {
   if (!isHubSessionId(sessionId) || hub === undefined) return false

@@ -33,7 +33,8 @@ import {
   validatePersistence,
   validateSessionSummaries,
 } from './models.ts'
-import { checkpointsOf } from './records.ts'
+import { resolveRevertBoundary, revertableMessageIdsThrough } from './revert.ts'
+import { titleOfEvents } from './tool-views.ts'
 import type { CheckoutRecord } from '../shared/schema/storage.ts'
 import type { HubAgentSummary } from '../shared/schema/hub.ts'
 import { readStoredSession } from './session-snapshot.ts'
@@ -245,6 +246,8 @@ export class SessionLifecycle {
         ...title === undefined ? {} : { title },
         signal: options.signal,
       })
+      await this.deps.relations.copyRevertPoints(String(sourceId), String(childId), revertableMessageIdsThrough(events, boundary))
+      await handle.agent.reloadRevertPoints()
       if (checkout.created) await this.deps.checkouts.activateCreatedCheckout(checkout.record, handle)
       return await this.deps.publisher.completeStarted(handle.agent, { message, createdBy: options.createdBy })
     } catch (error: unknown) {
@@ -305,14 +308,18 @@ export class SessionLifecycle {
         config: undefined,
         ...parentHandle === undefined ? {} : { initialPersistence: parentHandle },
       })
+      await this.deps.relations.copyRevertPoints(String(sourceId), String(childId), revertableMessageIdsThrough(events, boundary))
+      await handle.agent.reloadRevertPoints()
       return { sessionId: childId }
     } catch (error: unknown) {
       return await this.deps.checkouts.failCreation(childId, handle, error)
     }
   }
 
-  async revertAgent(sessionId: string, options: RevertHubAgentOptions = {}): Promise<HubAgentSummary> {
+  async revertAgent(sessionId: string, options: RevertHubAgentOptions): Promise<HubAgentSummary> {
     const id = brandString<SessionId>(sessionId)
+    const live = this.deps.publisher.hubAgent(id)
+    if (live !== undefined) await live.flushRevertPoints()
     const { data: source, events } = await readStoredSession(this.ctx, id, options.signal)
     const record = this.deps.relations.sessionRecord(sessionId)
     if (record === undefined || record.adapter_id === null) {
@@ -321,20 +328,18 @@ export class SessionLifecycle {
     const entry = this.deps.adapters.require(record.adapter_id)
     requireCapability(entry.info, 'revertConversation', 'conversation revert')
     await this.deps.adapters.assertAvailable(entry)
-    const checkpoints = checkpointsOf(events)
-    const checkpoint = options.atSeq === undefined
-      ? checkpoints.at(-1)
-      : checkpoints.find(candidate => candidate.eventSeq === options.atSeq)
-    if (checkpoint === undefined) throw new Error('session has no revert checkpoint at the requested event')
-    this.validateBoundary(checkpoint.eventSeq, events.length)
+    const point = this.deps.relations.revertPointOf(sessionId, options.messageId)
+    if (point === undefined) throw new Error('session message has no revert point: ' + options.messageId)
+    const boundary = resolveRevertBoundary(events, options.messageId)
     if (recordedSelection(events) === undefined) throw new Error('session has no recorded model selection')
     const checkout = await this.deps.checkouts.requireUsableCheckout(requireSessionCheckout(this.deps.relations, sessionId).id)
     const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout)
     const childId = newSessionId(record.adapter_id)
     const parentHandle = this.deps.relations.resumeHandleOf(sessionId)
+    const title = titleOfEvents(events)
     const header = source.header
     const data = await source.fork(childId, {
-      at: SessionSeq(checkpoint.eventSeq),
+      at: SessionSeq(boundary),
       meta: { cwd: headerCwd, ...header.agentPreset === undefined ? {} : { agentPreset: header.agentPreset } },
     })
     let handle: HubHandle | undefined
@@ -345,22 +350,20 @@ export class SessionLifecycle {
         sessionId: childId,
         cwd: headerCwd,
         workingDirectory: checkout.path,
-        origin: { kind: 'revert', parentSessionId: sessionId, token: checkpoint.token },
+        origin: { kind: 'revert', parentSessionId: sessionId, token: point.restoreToken },
         presetId: header.agentPreset,
-        config: undefined,
+        config: this.deps.relations.adapterConfigOf(sessionId),
         data,
         ...parentHandle === undefined ? {} : { initialPersistence: parentHandle },
+        ...title === undefined ? {} : { title },
         signal: options.signal,
       })
+      await this.deps.relations.copyRevertPoints(sessionId, String(childId), revertableMessageIdsThrough(events, boundary))
+      await handle.agent.reloadRevertPoints()
+      handle.agent.inbox.clear()
       return await this.deps.publisher.completeStarted(handle.agent, { createdBy: options.createdBy })
     } catch (error: unknown) {
       return await this.deps.checkouts.failCreation(childId, handle, error)
-    }
-  }
-
-  private validateBoundary(boundary: number, eventCount: number): void {
-    if (!Number.isSafeInteger(boundary) || boundary < 0 || boundary >= eventCount) {
-      throw new TypeError('checkpoint event sequence is not in the source Session')
     }
   }
 

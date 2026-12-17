@@ -45,6 +45,7 @@ import type {
   HarnessToolCall,
 } from '../shared/contract.ts'
 import { errorText } from '../shared/error-text.ts'
+import type { JsonValue } from '../shared/schema/common.ts'
 
 interface PhaseIdle {
   readonly kind: 'idle'
@@ -124,6 +125,8 @@ export interface HubTurnDriverHost {
   applySessionSelection: (selection: ModelSelection, operation: string) => Promise<void>
   acceptSessionInfo: (info: HarnessSessionInfo) => Promise<void>
   emitAgentsChanged: () => void
+  recordAssistantRevertPoint: (messageId: string, restoreToken: JsonValue) => void
+  recordUserRevertPoint: (messageId: string) => void
   applyHarnessWorkingDirectory: (cwd: string) => Promise<void>
   /** 在首轮写入 user/message 后完成建组入库，并在目录变化时准备重连；返回是否重置了外部连接。 */
   prepareFirstTurnHarness: (signal: AbortSignal) => Promise<boolean>
@@ -230,7 +233,7 @@ export class HubTurnDriver {
   }
 
   injectContextMessage(message: UserMessage): void {
-    this.host.session.append('user/message', message, { surfaceOp: 'append' })
+    this.appendUserMessage(message)
     const turn = this.currentTurn
     if (turn === undefined || turn.closed) return
     const input: HarnessInput = {
@@ -476,7 +479,7 @@ export class HubTurnDriver {
       this.host.session.append('system/message', { turn: turn.turn, step: turn.step, message: update.message }, update.intent)
     }
     for (const message of messages) {
-      this.host.session.append('user/message', message, { surfaceOp: 'append' })
+      this.appendUserMessage(message, turn.step === 1)
     }
     return this.logContext(assembly)
   }
@@ -591,7 +594,6 @@ export class HubTurnDriver {
           this.host.connection.requireCapability('timeline', 'timeline entries')
           const record = { timelineVersion: 1 as const, ...event.entry }
           const seq = this.host.records.writeTimeline(record)
-          if (event.revertToken !== undefined) this.host.records.writeCheckpoint(event.revertToken, seq)
           this.host.ctx.emit('agent-hub/timeline', {
             sessionId: String(this.host.agent.id),
             seq,
@@ -635,11 +637,15 @@ export class HubTurnDriver {
     this.host.toolClaims.assertNewCallIds(announced.map(block => block.id))
     if (turn.assistantCommitted) await this.advanceStep(turn)
     if (turn.closed) return
-    this.host.turnStream.commitAssistant(turn.turn, turn.step, turn.selection, event, seq => {
-      if (event.revertToken !== undefined) this.host.records.writeCheckpoint(event.revertToken, seq)
-    })
+    const messageId = this.host.turnStream.commitAssistant(turn.turn, turn.step, turn.selection, event)
+    if (event.revertToken !== undefined) this.host.recordAssistantRevertPoint(messageId, event.revertToken)
     for (const block of announced) this.host.toolClaims.register(turn, block)
     turn.assistantCommitted = true
+  }
+
+  private appendUserMessage(message: UserMessage, recordRevertPoint = false): void {
+    this.host.session.append('user/message', message, { surfaceOp: 'append' })
+    if (recordRevertPoint && message.source.kind === 'user') this.host.recordUserRevertPoint(String(message.id))
   }
 
   private async advanceStep(turn: ActiveTurn): Promise<void> {
@@ -761,7 +767,7 @@ export class HubTurnDriver {
       const mode = this.targetModes.get(String(this.host.inbox.nextStep[0]!.id)) ?? 'inject'
       const claimed = this.host.inbox.claimNextStepBatch(turn.turn)
       for (const message of claimed) {
-        this.host.session.append('user/message', message, { surfaceOp: 'append' })
+        this.appendUserMessage(message)
         const messageMode = this.targetModes.get(String(message.id)) ?? mode
         this.targetModes.delete(String(message.id))
         const input: HarnessInput = {

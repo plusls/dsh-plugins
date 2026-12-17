@@ -2,7 +2,7 @@
 
 import { z } from 'zod'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
-import { contentBlocksSchema, isRecord, jsonValueSchema, nonEmptyStringSchema } from './common.ts'
+import { contentBlocksSchema, isRecord, nonEmptyStringSchema, nonNullJsonValueSchema } from './common.ts'
 import { sessionInfoSchema } from './adapter.ts'
 import { adapterCustomTimelineEntrySchema } from './timeline.ts'
 import { externalToolCallSchema, externalToolResultSchema } from './external-tools.ts'
@@ -28,18 +28,14 @@ function isTokenUsage(value: unknown): value is TokenUsage {
 
 const tokenUsageSchema = z.custom<TokenUsage>(isTokenUsage, { message: 'invalid token usage' })
 
-const identityShape = {
-  turnId: nonEmptyStringSchema,
-  revertToken: jsonValueSchema.optional(),
-}
-
 const assistantEventSchema = z.strictObject({
   type: z.literal('assistant'),
   content: contentBlocksSchema(),
   interrupted: z.literal(true).optional(),
   usage: tokenUsageSchema.optional(),
   model: z.string().optional(),
-  ...identityShape,
+  turnId: nonEmptyStringSchema,
+  revertToken: nonNullJsonValueSchema.optional(),
 })
 
 const deltaEventSchema = z.strictObject({
@@ -53,7 +49,7 @@ const deltaEventSchema = z.strictObject({
 const timelineEventSchema = z.strictObject({
   type: z.literal('timeline'),
   entry: adapterCustomTimelineEntrySchema,
-  ...identityShape,
+  turnId: nonEmptyStringSchema,
 })
 
 const externalToolCallEventSchema = z.strictObject({

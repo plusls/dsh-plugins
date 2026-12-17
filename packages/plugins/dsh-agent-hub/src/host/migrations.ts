@@ -24,4 +24,10 @@ export const HUB_MIGRATIONS: readonly HubMigration[] = [
       // 新表由 storage domain 的当前 schema 在 open 时创建；历史 Session 日志元数据由离线迁移脚本导入。
     },
   },
+  {
+    id: 'v7-session-revert-points',
+    async apply() {
+      // 新表由 storage domain 的当前 schema 在 open 时创建；旧日志 checkpoint 由离线迁移脚本导入。
+    },
+  },
 ]

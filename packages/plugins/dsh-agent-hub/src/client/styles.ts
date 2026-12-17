@@ -261,3 +261,11 @@ export const EXTERNAL_TOOL_STYLES = `
 .ahb-extToolIoText { min-width: 0; white-space: pre-wrap; word-break: break-word; color: var(--dsw-alias-label-secondary); }
 .ahb-extToolIoText[data-error] { color: var(--dsw-alias-state-error-primary); }
 `
+
+export const MESSAGE_REVERT_STYLES = `
+.ahb-messageRevert { display: inline-flex; align-items: center; justify-content: center; width: calc(28px + var(--dsh-content-font-delta, 0px)); height: calc(28px + var(--dsh-content-font-delta, 0px)); padding: 6px; border: none; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-tertiary); cursor: pointer; }
+.ahb-messageRevert svg { flex: none; width: calc(15px + var(--dsh-content-font-delta, 0px)); height: calc(15px + var(--dsh-content-font-delta, 0px)); }
+[data-clock='end'] .ahb-messageRevert svg { width: calc(16px + var(--dsh-content-font-delta, 0px)); height: calc(16px + var(--dsh-content-font-delta, 0px)); }
+@media (hover: hover) { .ahb-messageRevert:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); } }
+.ahb-messageRevert:disabled { cursor: default; opacity: 0.4; }
+`

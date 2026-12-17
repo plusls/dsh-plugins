@@ -1,4 +1,4 @@
-/** Session plugin record 读写：仅 checkpoint、待创建 Checkout 与统一 timeline 仍写入日志。 */
+/** Session plugin record 读写：统一 timeline 与 Forge 工作树请求仍写入日志。 */
 
 import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
@@ -13,7 +13,6 @@ import {
   type TimelineViewEntry,
 } from '../shared/contract.ts'
 import { parseSchema } from '../shared/schema/common.ts'
-import { checkpointRecordSchema, type CheckpointRecord } from '../shared/schema/records.ts'
 import {
   externalToolCallOfTimelineRecord,
   externalToolResultOfTimelineRecord,
@@ -28,12 +27,11 @@ import {
   externalToolResultSchema,
 } from '../shared/schema/external-tools.ts'
 
-export type { CheckpointRecord, TimelineRecord }
+export type { TimelineRecord }
 export type { TimelineViewEntry }
 export type { ExternalToolCall, ExternalToolResult, ExternalToolView }
 export { TIMELINE_RECORD }
 
-export const CHECKPOINT_RECORD = 'plugin:agent-hub/checkpoint'
 const FORGE_WORKTREE_RECORD = 'plugin:client-ui-forge/worktree'
 const WORKTREE_CREATED_RECORD = 'plugin:worktree/created'
 
@@ -82,7 +80,6 @@ type ForgeWorktreeRecordPayload =
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface PluginRecordMap {
-    'plugin:agent-hub/checkpoint': CheckpointRecord
     'plugin:agent-hub/timeline': TimelineRecord
     'plugin:client-ui-forge/worktree': ForgeWorktreeRecordPayload
   }
@@ -188,15 +185,6 @@ export class HubRecords {
     for (const entry of foldTimelineRecords(events)) {
       this.timelineRecords.set(timelineRecordKey(entry.record), entry.record)
     }
-  }
-
-  writeCheckpoint(token: import('../shared/schema/common.ts').JsonValue, eventSeq: number): void {
-    const parsed = parseSchema(checkpointRecordSchema, { token, eventSeq }, recordSubject(CHECKPOINT_RECORD, this.session.seq))
-    appendPluginRecord(this.session, CHECKPOINT_RECORD, parsed)
-  }
-
-  checkpoints(): readonly CheckpointRecord[] {
-    return checkpointsOf(this.session.snapshotEvents())
   }
 
   writeTimeline(record: TimelineRecord): number {
@@ -310,15 +298,6 @@ export function pendingForgeWorktreeRequestOf(events: readonly SessionEvent[]): 
 
 export function appendForgeWorktreeRequest(session: Session, request: PendingForgeWorktreeRequest): void {
   appendPluginRecord(session, FORGE_WORKTREE_RECORD, request)
-}
-
-export function checkpointsOf(events: readonly SessionEvent[]): CheckpointRecord[] {
-  const results: CheckpointRecord[] = []
-  for (const record of recordsOf(events)) {
-    if (record.type !== CHECKPOINT_RECORD) continue
-    results.push(parseSchema(checkpointRecordSchema, record.data, recordSubject(record.type, record.seq)))
-  }
-  return results
 }
 
 /** 按稳定身份折叠 append-only timeline record；view.seq/time 指向该身份最新记录。 */

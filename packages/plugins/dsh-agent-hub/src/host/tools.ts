@@ -212,15 +212,15 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   }))
   ctx.tools.register(defineTool({
     name: 'hub_revert_agent',
-    description: 'Revert an Agent Hub Session conversation to a harness checkpoint by forking a new DSH Session; the original log stays immutable.',
+    description: 'Revert an Agent Hub Session conversation at a user or assistant message by forking a new DSH Session; the original log stays immutable.',
     parameters: {
       sessionId: { type: 'string', required: true, description: 'Source Agent Hub session id.' },
-      atSeq: { type: 'number', description: 'Checkpoint event sequence; defaults to the latest checkpoint.' },
+      messageId: { type: 'string', required: true, description: 'User or assistant message id to revert at.' },
     },
     output: stringOutput(),
     async execute(args, exec) {
       return JSON.stringify(await hub.revertAgent(args.sessionId, {
-        ...args.atSeq === undefined ? {} : { atSeq: args.atSeq },
+        messageId: args.messageId,
         ...exec.agent === undefined ? {} : { createdBy: String(exec.agent.id) },
         signal: exec.signal,
       }))

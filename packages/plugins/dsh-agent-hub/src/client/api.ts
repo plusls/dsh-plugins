@@ -218,6 +218,10 @@ export async function importHubSession(options: HubImportSessionOptions): Promis
   return await postAction({ type: 'importSession', ...options }, hubAgentSummarySchema, 'Agent Hub import')
 }
 
+export async function revertHubSession(sessionId: string, messageId: string): Promise<HubAgentView> {
+  return await postAction({ type: 'revert', sessionId, messageId }, hubAgentSummarySchema, 'Agent Hub revert')
+}
+
 /** 把 blank 普通 Session 的运行时替换为指定 harness；旧 Session 由服务端归档。 */
 export async function replaceBlankRuntime(
   options: HubReplaceBlankRuntimeOptions,

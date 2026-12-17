@@ -130,6 +130,7 @@ export const hubSessionStateSchema = z.strictObject({
   config: configStateSchema,
   catalog: sessionCatalogSchema.optional(),
   capabilities: capabilitiesSchema,
+  revertableMessageIds: z.array(nonEmptyStringSchema),
 })
 export type HubSessionState = z.infer<typeof hubSessionStateSchema>
 
@@ -150,7 +151,7 @@ const selectModelActionSchema = z.strictObject({
 const revertActionSchema = z.strictObject({
   type: z.literal('revert'),
   sessionId: sessionIdField,
-  atSeq: z.number().int().nonnegative().optional(),
+  messageId: nonEmptyStringSchema,
 })
 const listSessionsActionSchema = z.strictObject({
   type: z.literal('listSessions'),

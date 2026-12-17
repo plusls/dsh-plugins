@@ -63,6 +63,7 @@ import {
   type HarnessToolServer,
 } from '../shared/contract.ts'
 import { errorText } from '../shared/error-text.ts'
+import type { JsonValue } from '../shared/schema/common.ts'
 
 export { TOOL_CLAIM_TIMEOUT_MS } from './tool-claims.ts'
 
@@ -143,6 +144,11 @@ export class HubAgent implements Agent {
   private readonly providerId: string
   private readonly dispatch: AgentEventDispatch
   private readonly lifetime = new AbortController()
+  private lastRestoreToken: JsonValue | undefined
+  private revertPointTail: Promise<void> = Promise.resolve()
+  private revertPointFailure: unknown
+  private revertPointQueued = 0
+  private revertPointChanged = false
   readonly tools: HarnessToolServer
   private readonly connection: HarnessConnection
   private readonly turnStream: HubTurnStream
@@ -178,6 +184,7 @@ export class HubAgent implements Agent {
       selection => { this.validateModelSelection(selection) })
     this.inbox = new HubInbox(init.session, init.initialEvents, this.dispatch)
     this.records = new HubRecords(init.session, init.initialEvents)
+    this.lastRestoreToken = this.latestStoredRestoreToken(init.initialEvents)
     this.persistence = new HubPersistence({
       read: async () => await this.readResumeHandle(),
       write: async state => { await this.writeResumeHandle(state) },
@@ -232,6 +239,8 @@ export class HubAgent implements Agent {
       },
       acceptSessionInfo: async info => { await this.acceptSessionInfo(info) },
       emitAgentsChanged: () => { this.ctx.emit('agent-hub/agents-changed', String(this.id)) },
+      recordAssistantRevertPoint: (messageId, restoreToken) => { this.recordAssistantRevertPoint(messageId, restoreToken) },
+      recordUserRevertPoint: messageId => { this.recordUserRevertPoint(messageId) },
       applyHarnessWorkingDirectory: async cwd => { await this.applyHarnessWorkingDirectory(cwd) },
       prepareFirstTurnHarness: async signal => await this.prepareFirstTurnHarness(signal),
       takeCommandInput: messages => this.takeCommandInput(messages),
@@ -570,8 +579,66 @@ export class HubAgent implements Agent {
     return info
   }
 
-  checkpoints(): ReturnType<HubRecords['checkpoints']> {
-    return this.records.checkpoints()
+  private latestStoredRestoreToken(events: readonly SessionEvent[]): JsonValue | undefined {
+    const points = new Map(this.relations.listRevertPoints(String(this.id))
+      .map(point => [point.messageId, point.restoreToken] as const))
+    for (let index = events.length - 1; index >= 0; index--) {
+      const event = events[index]
+      if (event?.type !== 'assistant/message') continue
+      const token = points.get(String(event.data.message.id))
+      if (token !== undefined) return token
+    }
+    return undefined
+  }
+
+  private enqueueRevertPoint(task: () => Promise<void>): void {
+    this.revertPointQueued += 1
+    this.revertPointTail = this.revertPointTail.then(async () => {
+      try {
+        if (this.revertPointFailure === undefined) {
+          await task()
+          this.revertPointChanged = true
+        }
+      } catch (error: unknown) {
+        this.revertPointFailure = error
+        this.ctx.logger.error(`agent ${String(this.id)}: failed to persist session revert point`, error)
+      } finally {
+        this.revertPointQueued -= 1
+        if (this.revertPointQueued === 0 && this.revertPointChanged) {
+          this.revertPointChanged = false
+          this.ctx.emit('agent-hub/agents-changed', String(this.id))
+        }
+      }
+    })
+  }
+
+  private recordAssistantRevertPoint(messageId: string, restoreToken: JsonValue): void {
+    this.lastRestoreToken = restoreToken
+    this.enqueueRevertPoint(async () => {
+      await this.relations.writeRevertPoint({ sessionId: String(this.id), messageId, restoreToken })
+    })
+  }
+
+  private recordUserRevertPoint(messageId: string): void {
+    const restoreToken = this.lastRestoreToken
+    if (restoreToken === undefined) return
+    this.enqueueRevertPoint(async () => {
+      await this.relations.writeRevertPoint({ sessionId: String(this.id), messageId, restoreToken })
+    })
+  }
+
+  /** 等待已排队的恢复点写入完成；写入失败时抛出首个错误。 */
+  async flushRevertPoints(): Promise<void> {
+    await this.revertPointTail
+    if (this.revertPointFailure !== undefined) {
+      throw new Error('session revert point persistence failed: ' + errorText(this.revertPointFailure), { cause: this.revertPointFailure })
+    }
+  }
+
+  /** 子会话复制恢复点后从当前日志重新定位最近可恢复 token。 */
+  async reloadRevertPoints(): Promise<void> {
+    await this.flushRevertPoints()
+    this.lastRestoreToken = this.latestStoredRestoreToken(this.session.snapshotEvents())
   }
 
   /** 单次前置 describe 完成模型与配置校验，再依次应用并复用各自返回的最新 Session 信息。 */
@@ -705,6 +772,7 @@ export class HubAgent implements Agent {
 
   async whenIdle(): Promise<void> {
     await this.turnDriver.whenIdle()
+    await this.revertPointTail
   }
 
   runMaintenance<T>(job: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -718,6 +786,7 @@ export class HubAgent implements Agent {
     this.disposed = true
     this.commands.dispose()
     this.lifetime.abort(new Error('agent hub agent disposed'))
+    await this.revertPointTail
     await this.connection.dispose()
     await this.scope.dispose()
   }

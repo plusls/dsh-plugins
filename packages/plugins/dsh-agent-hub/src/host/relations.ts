@@ -14,6 +14,7 @@ import {
   storedSessionAdapterConfigSchema,
   storedSessionAdapterResumeHandleSchema,
   storedSessionRecordSchema,
+  sessionRevertPointSchema,
   type BirthRecord,
   type CheckoutArchiveBatch,
   type CheckoutRecord,
@@ -24,6 +25,7 @@ import {
   type StoredSessionAdapterConfig,
   type StoredSessionAdapterResumeHandle,
   type StoredSessionRecord,
+  type SessionRevertPoint,
 } from '../shared/schema/storage.ts'
 import { HUB_MIGRATIONS } from './migrations.ts'
 
@@ -32,6 +34,7 @@ export type {
   CheckoutArchiveBatch,
   CheckoutRecord,
   DependencyRecord,
+  SessionRevertPoint,
   SessionAdapterConfig,
   SessionOrigin,
   StoredSessionRecord,
@@ -39,9 +42,9 @@ export type {
 
 export const hubDomainSpec = defineDomain({
   name: 'agent_hub',
-  version: 6,
-  // 启动迁移需要打开上一版本（以及仍保留迁移路径的 v4）结构。
-  compatibleVersions: [4, 5],
+  version: 7,
+  // 启动迁移需要打开历史版本（以及仍保留迁移路径的 v4/v5）结构。
+  compatibleVersions: [4, 5, 6],
   tables: {
     births: domainTable<string, BirthRecord>(birthRecordSchema),
     dependencies: domainTable<string, DependencyRecord>(dependencyRecordSchema),
@@ -51,6 +54,7 @@ export const hubDomainSpec = defineDomain({
     sessions: domainTable<string, StoredSessionRecord>(storedSessionRecordSchema),
     session_adapter_configs: domainTable<string, StoredSessionAdapterConfig>(storedSessionAdapterConfigSchema),
     session_adapter_resume_handles: domainTable<string, StoredSessionAdapterResumeHandle>(storedSessionAdapterResumeHandleSchema),
+    session_revert_points: domainTable<string, SessionRevertPoint>(sessionRevertPointSchema),
   },
 })
 
@@ -66,6 +70,11 @@ function dependencyKey(parentSessionId: string, childSessionId: string): string 
   return parentSessionId + '|' + childSessionId
 }
 
+/** 长度前缀避免 sessionId 与 messageId 拼接时产生歧义。 */
+function revertPointKey(sessionId: string, messageId: string): string {
+  return sessionId.length + ':' + sessionId + messageId
+}
+
 export class HubRelations {
   private readonly domain: HubDomain
   private readonly births: KvTable<string, BirthRecord>
@@ -76,6 +85,7 @@ export class HubRelations {
   private readonly sessions: KvTable<string, StoredSessionRecord>
   private readonly sessionAdapterConfigs: KvTable<string, StoredSessionAdapterConfig>
   private readonly sessionAdapterResumeHandles: KvTable<string, StoredSessionAdapterResumeHandle>
+  private readonly sessionRevertPoints: KvTable<string, SessionRevertPoint>
 
   constructor(domain: HubDomain) {
     this.domain = domain
@@ -87,6 +97,7 @@ export class HubRelations {
     this.sessions = domain.table('sessions')
     this.sessionAdapterConfigs = domain.table('session_adapter_configs')
     this.sessionAdapterResumeHandles = domain.table('session_adapter_resume_handles')
+    this.sessionRevertPoints = domain.table('session_revert_points')
   }
 
   /** 运行尚未应用的域迁移；每个迁移成功后写迁移表，失败时下次启动会重试。 */
@@ -201,6 +212,34 @@ export class HubRelations {
     return await this.sessionAdapterResumeHandles.delete(sessionId)
   }
 
+  revertPointOf(sessionId: string, messageId: string): SessionRevertPoint | undefined {
+    return this.sessionRevertPoints.get(revertPointKey(sessionId, messageId))
+  }
+
+  listRevertPoints(sessionId: string): SessionRevertPoint[] {
+    return [...this.sessionRevertPoints.entries()]
+      .map(([, record]) => record)
+      .filter(record => record.sessionId === sessionId)
+  }
+
+  async writeRevertPoint(point: SessionRevertPoint): Promise<void> {
+    const parsed = parseSchema(sessionRevertPointSchema, point, 'session revert point')
+    await this.sessionRevertPoints.put(revertPointKey(parsed.sessionId, parsed.messageId), parsed)
+  }
+
+  async copyRevertPoints(fromSessionId: string, toSessionId: string, messageIds: ReadonlySet<string>): Promise<void> {
+    for (const point of this.listRevertPoints(fromSessionId)) {
+      if (!messageIds.has(point.messageId)) continue
+      await this.writeRevertPoint({ ...point, sessionId: toSessionId })
+    }
+  }
+
+  private async deleteRevertPoints(sessionId: string): Promise<void> {
+    for (const [key, point] of this.sessionRevertPoints.entries()) {
+      if (point.sessionId === sessionId) await this.sessionRevertPoints.delete(key)
+    }
+  }
+
   sessionStateSnapshot(sessionId: string): SessionStateSnapshot | undefined {
     const session = this.sessions.get(sessionId)
     if (session === undefined) return undefined
@@ -223,6 +262,7 @@ export class HubRelations {
     await this.sessions.delete(sessionId)
     await this.sessionAdapterConfigs.delete(sessionId)
     await this.sessionAdapterResumeHandles.delete(sessionId)
+    await this.deleteRevertPoints(sessionId)
   }
 
   async bindSessionCheckout(sessionId: string, checkoutId: string, createdAt: number): Promise<void> {

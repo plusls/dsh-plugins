@@ -756,7 +756,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       const unit = verify.prepare('SELECT version FROM units WHERE name = ?').get('agent_hub') as
         | { version?: unknown }
         | undefined
-      expect(unit?.version).toBe(6)
+      expect(unit?.version).toBe(7)
       const rows = verify.prepare('SELECT key, value FROM u_agent_hub_checkouts ORDER BY key').all()
       const parsed = rows.map((row) => {
         const value = row['value']
@@ -773,6 +773,12 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       const v6Migration = verify.prepare('SELECT value FROM u_agent_hub_migrations WHERE key = ?')
         .get('v6-adapter-session-state') as { value?: unknown } | undefined
       expect(typeof v6Migration?.value).toBe('string')
+      const v7Migration = verify.prepare('SELECT value FROM u_agent_hub_migrations WHERE key = ?')
+        .get('v7-session-revert-points') as { value?: unknown } | undefined
+      expect(typeof v7Migration?.value).toBe('string')
+      const revertPoints = verify.prepare('SELECT name FROM sqlite_master WHERE type = ? AND name = ?')
+        .get('table', 'u_agent_hub_session_revert_points') as { name?: unknown } | undefined
+      expect(revertPoints?.name).toBe('u_agent_hub_session_revert_points')
     } finally {
       verify.close()
     }
@@ -825,13 +831,53 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       const unit = verify.prepare('SELECT version FROM units WHERE name = ?').get('agent_hub') as
         | { version?: unknown }
         | undefined
-      expect(unit?.version).toBe(6)
+      expect(unit?.version).toBe(7)
       const legacySession = verify.prepare('SELECT value FROM u_agent_hub_checkout_sessions WHERE key = ?')
         .get('native-old') as { value?: unknown } | undefined
       expect(typeof legacySession?.value).toBe('string')
       const sessions = verify.prepare('SELECT name FROM sqlite_master WHERE type = ? AND name = ?')
         .get('table', 'u_agent_hub_sessions') as { name?: unknown } | undefined
       expect(sessions?.name).toBe('u_agent_hub_sessions')
+    } finally {
+      verify.close()
+    }
+  })
+
+  it('opens a v6 database and preserves session revert points', async () => {
+    const root = await workspaceDir()
+    const dbPath = join(root, 'agent-hub.sqlite')
+    const sessionId = 'hub-fake-old'
+    const messageId = 'message-1'
+    const key = String(sessionId.length) + ':' + sessionId + messageId
+    const point = { sessionId, messageId, restoreToken: 'native-token' }
+    const seed = new DatabaseSync(dbPath)
+    try {
+      seed.exec(`
+        PRAGMA user_version = 1;
+        CREATE TABLE units (name TEXT PRIMARY KEY, version INTEGER NOT NULL) STRICT;
+        CREATE TABLE unit_globals (unit TEXT PRIMARY KEY REFERENCES units(name), value TEXT NOT NULL) STRICT;
+        CREATE TABLE u_agent_hub_session_revert_points (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+      `)
+      seed.prepare('INSERT INTO units (name, version) VALUES (?, ?)').run('agent_hub', 6)
+      seed.prepare('INSERT INTO u_agent_hub_session_revert_points (key, value) VALUES (?, ?)').run(key, JSON.stringify(point))
+    } finally {
+      seed.close()
+    }
+    const mounted = await mount(root)
+    await mounted.ctx.fiber.dispose()
+    const verify = new DatabaseSync(dbPath)
+    try {
+      const unit = verify.prepare('SELECT version FROM units WHERE name = ?').get('agent_hub') as
+        | { version?: unknown }
+        | undefined
+      expect(unit?.version).toBe(7)
+      const row = verify.prepare('SELECT value FROM u_agent_hub_session_revert_points WHERE key = ?')
+        .get(key) as { value?: unknown } | undefined
+      expect(typeof row?.value).toBe('string')
+      expect(JSON.parse(String(row?.value))).toEqual(point)
+      const migration = verify.prepare('SELECT value FROM u_agent_hub_migrations WHERE key = ?')
+        .get('v7-session-revert-points') as { value?: unknown } | undefined
+      expect(typeof migration?.value).toBe('string')
     } finally {
       verify.close()
     }

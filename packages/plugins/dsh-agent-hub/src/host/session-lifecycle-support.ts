@@ -65,7 +65,7 @@ export type DescribeHubCatalogOptions = import('../shared/schema/hub.ts').HubDes
 export type ImportHubSessionOptions = import('../shared/schema/hub.ts').HubImportSessionPayload & ServiceCallOptions
 
 export interface RevertHubAgentOptions {
-  readonly atSeq?: number
+  readonly messageId: string
   readonly createdBy?: string
   readonly signal?: AbortSignal
 }

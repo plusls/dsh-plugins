@@ -106,8 +106,7 @@ export function registerHubHttp(ctx: Context, hub: AgentHubService): void {
                 ...action.reasoningEffort === undefined ? {} : { reasoningEffort: action.reasoningEffort },
               }))
             case 'revert':
-              return Response.json(await hub.revertAgent(action.sessionId,
-                action.atSeq === undefined ? {} : { atSeq: action.atSeq }))
+              return Response.json(await hub.revertAgent(action.sessionId, { messageId: action.messageId }))
             case 'listSessions':
               return Response.json(await hub.listRemoteSessions(action.adapterId, {
                 ...action.query === undefined ? {} : { query: action.query },

@@ -43,6 +43,8 @@ import {
 } from './hub-data.ts'
 import { en, zh } from './locales.ts'
 import { TIMELINE_NODE_KIND } from './timeline.ts'
+import { MessageRevertAction, type MessageRevertActionInjected } from './MessageRevertAction.tsx'
+import { createMessageRevertController } from './message-revert.ts'
 
 export {
   registerHarnessExternalToolRenderer,
@@ -75,6 +77,17 @@ export function apply(ctx: Context): void {
   const openSession = (sessionId: string): void => {
     uiWorkspace.openSession(brandString<SessionId>(sessionId))
   }
+  const revertController = createMessageRevertController({
+    sessions,
+    openSession,
+    failureLabel: () => t('actionFailed'),
+    notifyFailure: (text) => { contextMenus.notify(text, false) },
+  })
+  const revertInject = (): MessageRevertActionInjected => ({
+    hooks: { reverting: revertController.reverting },
+    revert: (sessionId, messageId) => revertController.revert(sessionId, messageId),
+  })
+  ctx.effect(() => () => { revertController.dispose() }, 'agentHub:messageRevertController')
   const exposeSlot = (
     key: Parameters<SlotRegistry['inject']>[0],
     callback: () => () => void,
@@ -331,11 +344,17 @@ export function apply(ctx: Context): void {
   ctx.effect(() => {
     let modelSeat: (() => void) | undefined
     let permissionSeat: (() => void) | undefined
+    let userRevertSeat: (() => void) | undefined
+    let assistantRevertSeat: (() => void) | undefined
     const closeSeats = (): void => {
       modelSeat?.()
       modelSeat = undefined
       permissionSeat?.()
       permissionSeat = undefined
+      userRevertSeat?.()
+      userRevertSeat = undefined
+      assistantRevertSeat?.()
+      assistantRevertSeat = undefined
     }
     const syncHubSeats = (): void => {
       const active = [...mainViewSessionIds(sessions.list.getSnapshot())][0]
@@ -355,7 +374,26 @@ export function apply(ctx: Context): void {
             locale: NS,
           }, HubPermissionSelect))
         }
-      } else if (modelSeat !== undefined || permissionSeat !== undefined) {
+        if (userRevertSeat === undefined) {
+          userRevertSeat = slots.inject('conversation.chat.user-actions', () => slots.register({
+            name: 'conversation.chat.user-actions',
+            id: 'rewind-retract',
+            priority: -1,
+            locale: NS,
+            inject: revertInject,
+          }, MessageRevertAction))
+        }
+        if (assistantRevertSeat === undefined) {
+          assistantRevertSeat = slots.inject('conversation.chat.assistant-actions', () => slots.register({
+            name: 'conversation.chat.assistant-actions',
+            id: 'agent-hub-revert',
+            order: 20,
+            locale: NS,
+            inject: revertInject,
+          }, MessageRevertAction))
+        }
+      } else if (modelSeat !== undefined || permissionSeat !== undefined
+        || userRevertSeat !== undefined || assistantRevertSeat !== undefined) {
         closeSeats()
       }
     }

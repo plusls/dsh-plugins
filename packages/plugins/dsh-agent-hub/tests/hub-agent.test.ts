@@ -1,7 +1,7 @@
 /** Hub 测试：agent hub 运行时与交互。 */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { checkpointsOf, timelineOf } from '../src/host/records.ts'
+import { timelineOf } from '../src/host/records.ts'
 import { withCtx, DSH_SHARED_SKILL_NAME, FakeAdapter, FakeSession, HARNESS_MCP_SERVER_NAME, HARNESS_MCP_TOOL_PREFIX, TIMELINE_RECORD, TOOL_CLAIM_TIMEOUT_MS, askActivity, brandString, cleanupRoots, completeTurn, createUserMessage, eventText, expandAssistantStream, harnessMcpToolName, inputText, join, lastTurnEnd, liveAgent, messageContent, mount, negotiateCapabilities, nextTick, hubTableRecords, pluginRecords, readFile, recordEvents, registerEchoTool, rejectionOf, startHangingNativeAgent, storedEvents, timelineRecordEvents, userMessage, validateInput, waitFor, workspaceDir, type AskUserQuestionRequest, type FakeSentInput, type HarnessInteractionResponse, type HarnessPersistence, type HarnessToolResult, type SessionId, type AdapterCustomTimelineEntry, type ExternalToolCall, type ExternalToolResult, type ToolCallId, type WorkspaceRegistryLike } from './support/hub-harness.ts'
 
 afterEach(cleanupRoots)
@@ -653,7 +653,6 @@ describe('agent hub: agent hub 运行时与交互', () => {
       turn.timeline({ type: 'adapter_custom', id: 'plan-1', kind: 'plan-card', kindVersion: 1, data: { title: 'first' } })
       turn.timeline(
         { type: 'adapter_custom', id: 'plan-1', kind: 'plan-card', kindVersion: 1, data: { title: 'second' } },
-        { revertToken: 'timeline-token' },
       )
       turn.assistant([{ type: 'text', text: 'ok' }], { revertToken: 'assistant-token' })
       turn.end('completed')
@@ -679,11 +678,45 @@ describe('agent hub: agent hub 运行时与交互', () => {
       if (assistant?.type !== 'assistant/message') throw new Error('missing assistant message')
       const stored = await storedEvents(ctx, summary.sessionId)
       expect(timelineOf(stored)).toEqual([{ seq: raw[1]?.seq, time: raw[1]?.time, record: raw[1]?.record }])
-      expect(checkpointsOf(stored).map(checkpoint => checkpoint.eventSeq)).toEqual([raw[1]?.seq, assistant.seq])
+      expect(pluginRecords(stored, 'plugin:agent-hub/checkpoint')).toEqual([])
+      expect([...hubTableRecords(root, 'session_revert_points').values()]).toEqual([{
+        sessionId: summary.sessionId,
+        messageId: assistant.data.message.id,
+        restoreToken: 'assistant-token',
+      }])
       expect(pluginRecords(stored, TIMELINE_RECORD).map(record => record.data)).toEqual([
         raw[0]?.record,
         raw[1]?.record,
       ])
+    })
+  })
+
+  it('rejects revertToken on timeline events', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.behavior = (session, _input, _mode, context) => {
+      const entry: AdapterCustomTimelineEntry = {
+        type: 'adapter_custom', id: 'legacy', kind: 'legacy', kindVersion: 1, data: null,
+      }
+      const event = {
+        type: 'timeline' as const,
+        turnId: context.turnId,
+        entry,
+        revertToken: 'legacy-token',
+      }
+      session.push(event)
+      session.turn(context.turnId).end('completed')
+    }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const events = recordEvents(ctx)
+      const summary = await ctx.agentHub.startAgent({ message: 'timeline', adapterId: 'fake', cwd: root })
+      await liveAgent(ctx, summary.sessionId).whenIdle()
+      expect(lastTurnEnd(events).data.reason).toMatchObject({
+        kind: 'error',
+        error: { code: 'HUB_EVENT_ERROR' },
+      })
+      expect(pluginRecords(await storedEvents(ctx, summary.sessionId), TIMELINE_RECORD)).toHaveLength(0)
+      expect([...hubTableRecords(root, 'session_revert_points').values()]).toEqual([])
     })
   })
 

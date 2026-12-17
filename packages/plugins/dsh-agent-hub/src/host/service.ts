@@ -327,7 +327,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     return this.requireOperations().sendAgentMessage(options)
   }
 
-  revertAgent(sessionId: string, options: RevertHubAgentOptions = {}): Promise<HubAgentSummary> {
+  revertAgent(sessionId: string, options: RevertHubAgentOptions): Promise<HubAgentSummary> {
     return this.requireLifecycle().revertAgent(sessionId, options)
   }
 

@@ -8,6 +8,12 @@ export type { JsonValue }
 
 export const jsonValueSchema: z.ZodType<JsonValue> = z.json()
 
+/** 非 null 的 JSON 值，用于不能用 null 表示缺失的恢复 token。 */
+export const nonNullJsonValueSchema: z.ZodType<JsonValue> = z.custom<JsonValue>(
+  value => value !== null && isJsonValue(value),
+  { message: 'expected a non-null JSON value' },
+)
+
 export const nonEmptyStringSchema = z.string().min(1)
 export const positiveIntegerSchema = z.number().int().positive()
 export const timestampSchema = z.number().int().nonnegative()

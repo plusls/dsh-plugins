@@ -75,17 +75,13 @@ export class HubTurnStream {
     })
   }
 
-  /**
-   * 提交 assistant 消息；onCommitted 在 Session append 之后、end frame 之前调用，
-   * 让 checkpoint 记录保持原有事件顺序。
-   */
+  /** 提交 assistant 消息并返回新消息 id。 */
   commitAssistant(
     turn: number,
     step: number,
     selection: ModelSelection,
     event: Extract<HarnessEvent, { type: 'assistant' }>,
-    onCommitted?: (seq: number) => void,
-  ): number {
+  ): string {
     const stream = this.stream
     this.stream = undefined
     const message = createAssistantMessage({
@@ -101,9 +97,8 @@ export class HubTurnStream {
       ...event.usage === undefined ? {} : { usage: event.usage },
       ...event.interrupted === true ? { interrupted: true } : {},
     }, { surfaceOp: 'append' })
-    if (onCommitted !== undefined) onCommitted(committed.seq)
     this.endStream(stream, { kind: 'committed', eventType: 'assistant/message', seq: committed.seq })
-    return committed.seq
+    return String(message.id)
   }
 
   settleStream(

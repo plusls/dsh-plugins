@@ -1,7 +1,7 @@
 /** Hub 自有 SQLite domain 的记录 schema。 */
 
 import { z } from 'zod'
-import { jsonValueSchema, nonEmptyStringSchema, positiveIntegerSchema, timestampSchema } from './common.ts'
+import { jsonValueSchema, nonEmptyStringSchema, nonNullJsonValueSchema, positiveIntegerSchema, timestampSchema } from './common.ts'
 import { providerOptionsSchema } from './adapter.ts'
 
 export const birthRecordSchema = z.strictObject({
@@ -128,3 +128,11 @@ export const storedSessionAdapterResumeHandleSchema = z.strictObject({
   data_json: jsonValueSchema,
 })
 export type StoredSessionAdapterResumeHandle = z.infer<typeof storedSessionAdapterResumeHandleSchema>
+
+/** 会话恢复点：restoreToken 由 adapter 解释，只保存可恢复消息的身份对应关系。 */
+export const sessionRevertPointSchema = z.strictObject({
+  sessionId: nonEmptyStringSchema,
+  messageId: nonEmptyStringSchema,
+  restoreToken: nonNullJsonValueSchema,
+})
+export type SessionRevertPoint = z.infer<typeof sessionRevertPointSchema>

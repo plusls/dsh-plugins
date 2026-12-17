@@ -82,6 +82,7 @@ export type HubTestTable =
   | 'sessions'
   | 'session_adapter_configs'
   | 'session_adapter_resume_handles'
+  | 'session_revert_points'
   | 'checkouts'
   | 'migrations'
 
@@ -134,7 +135,6 @@ export class EventQueue implements AsyncIterable<HarnessEvent>, AsyncIterator<Ha
 }
 
 export type TurnAssistant = Extract<HarnessEvent, { type: 'assistant' }>
-export type TurnTimeline = Extract<HarnessEvent, { type: 'timeline' }>
 
 /** 绑定单个 Hub turn 的事件发射器，确保 turn 级事件都携带同一个 turnId。 */
 export class FakeTurn {
@@ -148,8 +148,8 @@ export class FakeTurn {
     this.owner.push({ type: 'assistant-delta', turnId: this.turnId, block, index, text })
   }
 
-  timeline(entry: AdapterCustomTimelineEntry, extra: Omit<TurnTimeline, 'type' | 'turnId' | 'entry'> = {}): void {
-    this.owner.push({ type: 'timeline', turnId: this.turnId, entry, ...extra })
+  timeline(entry: AdapterCustomTimelineEntry): void {
+    this.owner.push({ type: 'timeline', turnId: this.turnId, entry })
   }
 
   externalToolCall(call: ExternalToolCall): void {
