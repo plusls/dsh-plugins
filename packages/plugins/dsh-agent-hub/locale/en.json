@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent hub",
+    "description": "Hosts pluggable agent harness adapters as ordinary DSH sessions with shared tools, lifecycle and dependencies."
+  }
+}

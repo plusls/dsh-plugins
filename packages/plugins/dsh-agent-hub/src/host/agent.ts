@@ -1,0 +1,612 @@
+/** 外部 harness 驱动、但完全作为普通 DSH Session 存在的 Agent。 */
+
+import type { Context } from '@deepseek-ai/cordis'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
+import {
+  agentEvents,
+  assembleContextFor,
+  type Agent,
+  type AgentCancelCause,
+  type AgentEventDispatch,
+  type AgentOptions,
+  type AgentStatus,
+  type CancelOptions,
+  type InboxTarget,
+  type ModelSelection,
+} from '@deepseek-ai/dsh-agent'
+import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { type Session, type SessionEvent, type UserMessage } from '@deepseek-ai/dsh-session'
+import {
+  renderContextSections,
+  renderContextSnapshot,
+  renderPrompt,
+} from '@deepseek-ai/dsh-system-prompt'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import { HubCommandHost } from './command-host.ts'
+import { HubInbox } from './inbox.ts'
+import { HubInteractions } from './interactions.ts'
+import { HubModel } from './model.ts'
+import {
+  validateCatalogInfo,
+  validateConfigChanges,
+  validateConfigAgainstCatalog,
+  validateLaunchConfig,
+  selectModel,
+  type RegisteredAdapterInfo,
+} from './models.ts'
+import { HubPersistence } from './persistence.ts'
+import { HubRecords, type ConfigRecord, type SessionRecord } from './records.ts'
+import { liveSessionDirectory } from './session-directory.ts'
+import { HubToolClaims } from './tool-claims.ts'
+import { HubToolHost } from './tool-host.ts'
+import { HubTurnStream } from './turn-stream.ts'
+import { HubTurnDriver } from './turn-driver.ts'
+import { HarnessConnection } from './harness-connection.ts'
+import {
+  HARNESS_PROTOCOL_VERSION,
+  type HarnessAdapter,
+  type HarnessAttachments,
+  type HarnessCatalog,
+  type HarnessConfigChanges,
+  type HarnessConfigState,
+  type HarnessInput,
+  type HarnessLaunchConfig,
+  type HarnessLaunchOrigin,
+  type HarnessPersistence,
+  type HarnessSessionInfo,
+  type HarnessToolCall,
+  type HarnessToolDefinition,
+  type HarnessToolResult,
+  type HarnessToolServer,
+} from '../shared/contract.ts'
+
+export { TOOL_CLAIM_TIMEOUT_MS } from './tool-claims.ts'
+
+interface LaunchPrompt {
+  readonly prompt: string
+  readonly context?: string
+  readonly toolStep: ToolStep
+}
+
+export interface HubAgentInit {
+  readonly loopCtx: Context
+  readonly session: Session
+  readonly options: AgentOptions
+  readonly adapter: HarnessAdapter
+  readonly adapterInfo: RegisteredAdapterInfo
+  readonly origin: HarnessLaunchOrigin
+  readonly initialConfig?: ConfigRecord
+  readonly initialPersistence?: HarnessPersistence
+  readonly providerId: string
+  readonly tools: HarnessToolServer
+  readonly attachments: HarnessAttachments
+  readonly initialEvents: readonly SessionEvent[]
+  readonly requestedSelection?: { readonly model?: string; readonly reasoningEffort?: string }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export class HubAgent implements Agent {
+  readonly id
+  readonly options: AgentOptions
+  readonly session: Session
+  readonly model: HubModel
+  readonly inbox: HubInbox
+  readonly scope: Scope
+  readonly ctx: Context
+
+  private readonly adapter: HarnessAdapter
+  private readonly adapterInfo: RegisteredAdapterInfo
+  private readonly records: HubRecords
+  private readonly persistence: HubPersistence
+  private readonly origin: HarnessLaunchOrigin
+  private readonly initialConfig: ConfigRecord | undefined
+  private readonly initialPersistence: HarnessPersistence | undefined
+  private sessionConfig: HarnessConfigState | undefined
+  private sessionCatalog: HarnessCatalog | undefined
+  private appliedSelection: ModelSelection | undefined
+  private readonly requestedSelection: HubAgentInit['requestedSelection']
+  private readonly providerId: string
+  private readonly dispatch: AgentEventDispatch
+  private readonly lifetime = new AbortController()
+  readonly tools: HarnessToolServer
+  private readonly connection: HarnessConnection
+  private readonly turnStream: HubTurnStream
+  private readonly toolHost: HubToolHost
+  private readonly commands: HubCommandHost
+  private readonly toolClaims: HubToolClaims
+  private readonly turnDriver: HubTurnDriver
+  private disposed = false
+  private disposedInternal = false
+  /** workingDirectory.set 会向 Agent inject 目录变更通知；外部 harness 已自己切换目录，不需要再通知它。 */
+  private suppressWorkingDirectoryNotice = false
+
+  constructor(init: HubAgentInit) {
+    this.id = init.session.id
+    this.options = init.options
+    this.session = init.session
+    this.adapter = init.adapter
+    this.adapterInfo = init.adapterInfo
+    this.origin = init.origin
+    this.initialConfig = init.initialConfig
+    this.initialPersistence = init.initialPersistence
+    this.requestedSelection = init.requestedSelection
+    this.providerId = init.providerId
+    this.dispatch = agentEvents(init.loopCtx, this)
+    this.scope = createScope(init.loopCtx, this)
+    this.ctx = this.scope.ctx
+    this.toolClaims = new HubToolClaims(this.lifetime.signal, init.initialEvents)
+    this.model = new HubModel(init.session, init.initialEvents, init.options,
+      selection => { this.validateModelSelection(selection) })
+    this.inbox = new HubInbox(init.session, init.initialEvents, this.dispatch)
+    this.records = new HubRecords(init.session, init.initialEvents)
+    this.persistence = new HubPersistence(this.records)
+    this.tools = init.tools
+    const interactions = new HubInteractions(this, this.ctx, () => this.turnDriver.activeSignal(), this.lifetime.signal)
+    this.connection = new HarnessConnection({
+      adapter: this.adapter,
+      adapterInfo: this.adapterInfo,
+      agentId: String(this.id),
+      sessionId: String(this.id),
+      origin: this.origin,
+      tools: this.tools,
+      attachments: init.attachments,
+      persistence: this.persistence,
+      interactions,
+      signal: this.lifetime.signal,
+      warn: message => { this.ctx.logger.warn(message) },
+      isDisposed: () => this.disposed,
+      readConfig: () => this.records.config(),
+      readCwd: () => this.currentCwd(),
+      acceptSessionInfo: info => { this.acceptSessionInfo(info) },
+      launchConsumed: () => { this.markLaunchConsumed() },
+      handleEvent: async event => { await this.turnDriver.handleHarnessEvent(event) },
+      handleEventValidationFailure: failure => this.turnDriver.handleEventValidationFailure(failure),
+      handleDeliveryFailure: message => { this.turnDriver.handleDeliveryFailure(message) },
+      handleSessionEnded: () => { this.turnDriver.handleSessionEnded() },
+    })
+    this.turnStream = new HubTurnStream({
+      session: this.session,
+      dispatch: this.dispatch,
+      providerId: this.providerId,
+      streaming: this.connection.capabilities.streaming,
+    })
+    this.turnDriver = new HubTurnDriver({
+      ctx: this.ctx,
+      agent: this,
+      session: this.session,
+      dispatch: this.dispatch,
+      inbox: this.inbox,
+      connection: this.connection,
+      turnStream: this.turnStream,
+      records: this.records,
+      model: this.model,
+      toolClaims: this.toolClaims,
+      initialEvents: init.initialEvents,
+      providerId: this.providerId,
+      adapterId: this.adapter.id,
+      isDisposed: () => this.disposed,
+      validateSelectedRoute: selection => { this.validateSelectedRoute(selection) },
+      applySessionSelection: async (selection, operation) => {
+        await this.applySessionSelection(selection, operation)
+      },
+      acceptSessionInfo: info => { this.acceptSessionInfo(info) },
+      applyHarnessWorkingDirectory: async cwd => { await this.applyHarnessWorkingDirectory(cwd) },
+      takeCommandInput: messages => this.takeCommandInput(messages),
+      refreshCommands: async () => { await this.refreshCommands() },
+    })
+    this.toolHost = new HubToolHost({
+      ctx: this.ctx,
+      agent: this,
+      lifetimeSignal: this.lifetime.signal,
+      currentTurn: () => this.turnDriver.toolTurn(),
+      claimToolCall: request => this.turnDriver.claimToolCall(request),
+      injectContext: message => { this.turnDriver.injectContextMessage(message) },
+    })
+    this.commands = new HubCommandHost({
+      ctx: this.ctx,
+      agentId: String(this.id),
+      capabilities: this.connection.capabilities,
+      currentSession: () => this.connection.current(),
+      followup: message => { this.followup(message) },
+      cancel: cause => { this.cancel(cause) },
+      whenIdle: async () => { await this.whenIdle() },
+      lastTurnReason: () => this.turnDriver.lastTurnReason,
+    })
+  }
+
+  private takeCommandInput(messages: readonly UserMessage[]): HarnessInput {
+    return this.commands.takeInput(messages)
+  }
+
+  private async refreshCommands(): Promise<void> {
+    await this.commands.refresh()
+  }
+
+  get adapterId(): string {
+    return this.adapter.id
+  }
+
+  private baseSessionRecord(): SessionRecord {
+    return {
+      protocolVersion: HARNESS_PROTOCOL_VERSION,
+      adapterId: this.adapter.id,
+      sessionId: String(this.id),
+    }
+  }
+
+  private sessionRecord(): SessionRecord {
+    const base = this.baseSessionRecord()
+    switch (this.origin.kind) {
+      case 'fork':
+        return { ...base, launch: { kind: 'fork', parentSessionId: this.origin.parentSessionId } }
+      case 'revert':
+        return {
+          ...base,
+          launch: { kind: 'revert', parentSessionId: this.origin.parentSessionId, token: this.origin.token },
+        }
+      case 'import':
+        return { ...base, launch: { kind: 'import' } }
+      case 'create':
+      case 'resume':
+        return base
+      default:
+        throw new Error('unsupported launch origin')
+    }
+  }
+
+  async initializeSessionRecord(): Promise<void> {
+    this.records.writeSession(this.sessionRecord())
+    if (this.initialConfig !== undefined) this.records.writeConfig(this.initialConfig)
+    validateLaunchConfig(this.records.config())
+    if (this.initialPersistence !== undefined) {
+      await this.records.persistenceWrite(this.initialPersistence)
+    }
+  }
+
+  /** 打开原生会话，读取当前配置与目录，并让 Session 的选择记录与目录自洽。 */
+  async initializeHarness(signal: AbortSignal = this.lifetime.signal): Promise<void> {
+    if (this.connection.current() !== undefined) return
+    const selection = await this.resolveLaunchSelection(signal)
+    const prepared = await this.assembleLaunchPrompt(selection, signal)
+    this.toolHost.setFallbackStep(prepared.toolStep)
+    await this.connection.ensure(prepared.prompt, this.requestedSelection)
+    await this.reconcileModelSelection()
+    const capabilities = this.connection.capabilities
+    if (capabilities.commands || capabilities.skills) await this.commands.refresh()
+  }
+
+  /** 在打开原生 runtime 前确定 prompt 所需的模型变量；目录只在 adapter 支持创建前查询时使用。 */
+  private async resolveLaunchSelection(signal: AbortSignal): Promise<Readonly<ModelSelection> | undefined> {
+    const recorded = this.model.current()
+    if (recorded !== undefined) return recorded
+    const requested = this.requestedSelection
+    if (requested?.model !== undefined) {
+      return {
+        provider: this.providerId,
+        model: requested.model,
+        ...requested.reasoningEffort === undefined
+          ? {} : { reasoningEffort: brandString<ReasoningEffortId>(requested.reasoningEffort) },
+      }
+    }
+    if (!this.adapterInfo.capabilities.describeCatalog) return undefined
+    if (this.adapter.describeCatalog === undefined) {
+      throw new Error('harness adapter does not implement describeCatalog')
+    }
+    const record = this.records.config()
+    const config: HarnessLaunchConfig = {
+      ...record.mode === undefined ? {} : { mode: record.mode },
+      ...Object.keys(record.providerOptions).length === 0 ? {} : { providerOptions: record.providerOptions },
+    }
+    const info = validateCatalogInfo(await this.adapter.describeCatalog({
+      cwd: this.currentCwd(),
+      config,
+      ...requested?.reasoningEffort === undefined ? {} : { reasoningEffort: requested.reasoningEffort },
+    }, signal), this.adapterInfo.capabilities)
+    return {
+      provider: this.providerId,
+      model: info.config.model,
+      ...info.config.reasoningEffort === undefined
+        ? {} : { reasoningEffort: brandString<ReasoningEffortId>(info.config.reasoningEffort) },
+    }
+  }
+
+  private async assembleLaunchPrompt(
+    selection: Readonly<ModelSelection> | undefined,
+    signal: AbortSignal,
+  ): Promise<LaunchPrompt> {
+    signal.throwIfAborted()
+    const toolStep = ToolStep.capture(this.ctx.tools, this)
+    const assembly = await this.ctx.systemPrompt.assemble({
+      ...assembleContextFor(this, signal),
+      ...selection === undefined ? {} : { modelSelection: selection },
+      toolStep,
+    })
+    signal.throwIfAborted()
+    const sections = renderContextSections(assembly)
+    return {
+      prompt: renderPrompt(assembly),
+      toolStep,
+      ...sections.length === 0 ? {} : { context: renderContextSnapshot(assembly) },
+    }
+  }
+
+  private async reconcileModelSelection(): Promise<void> {
+    const config = this.sessionConfig
+    const catalog = this.sessionCatalog
+    if (config === undefined || catalog === undefined) throw new Error('harness session info is unavailable')
+    const recorded = this.model.current()
+    if (recorded === undefined) {
+      const requested = this.requestedSelection
+      if (requested?.model !== undefined && config.model !== requested.model) {
+        throw new Error('session config model does not match the requested model')
+      }
+      if (requested?.reasoningEffort !== undefined && config.reasoningEffort !== undefined
+        && config.reasoningEffort !== requested.reasoningEffort) {
+        throw new Error('session config reasoning effort does not match the requested effort')
+      }
+      const model = config.model
+      const reasoningEffort = config.reasoningEffort ?? requested?.reasoningEffort
+      const selection: ModelSelection = {
+        provider: this.providerId,
+        model,
+        ...reasoningEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(reasoningEffort) },
+      }
+      this.validateSelectedRoute(selection, catalog)
+      this.model.recordInitial(selection)
+      this.appliedSelection = selection
+      return
+    }
+    if (recorded.provider !== this.providerId) {
+      throw new Error('session model provider does not match the harness adapter')
+    }
+    if (this.requestedSelection !== undefined) {
+      const desired: ModelSelection = {
+        provider: this.providerId,
+        model: this.requestedSelection.model ?? recorded.model,
+        ...this.requestedSelection.reasoningEffort !== undefined
+          ? { reasoningEffort: brandString<ReasoningEffortId>(this.requestedSelection.reasoningEffort) }
+          : this.requestedSelection.model === undefined && recorded.reasoningEffort !== undefined
+            ? { reasoningEffort: recorded.reasoningEffort }
+            : {},
+      }
+      selectModel(catalog, desired.model, desired.reasoningEffort)
+      await this.applySessionSelection(desired, 'applying the requested startup model')
+      this.model.select(desired)
+      return
+    }
+    try {
+      selectModel(catalog, recorded.model, recorded.reasoningEffort)
+    } catch (error: unknown) {
+      // 保存的选择可能已从目录消失；保留历史选择，下一次选择或 turn 时会明确失败。
+      this.ctx.logger.warn('agent ' + String(this.id) + ': saved model selection is unavailable: ' + errorText(error))
+      return
+    }
+    await this.applySessionSelection(recorded, 'restoring the model selection')
+    if (this.isSelectionApplied(recorded)) this.appliedSelection = recorded
+  }
+
+  /** 将目录中仍有效的选择应用到刚打开的原生会话。 */
+  private async applySessionSelection(selection: ModelSelection, operation: string): Promise<void> {
+    if (this.isSelectionApplied(selection)) return
+    this.connection.requireCapability('modelSwitch', operation)
+    const info = await this.connection.setModel(selection.model, selection.reasoningEffort)
+    this.assertSelectionMatchesConfig(selection, info.config)
+    this.acceptSessionInfo(info)
+    this.appliedSelection = { ...selection }
+  }
+
+  private assertSelectionMatchesConfig(selection: { model: string; reasoningEffort?: string | undefined }, config: HarnessConfigState): void {
+    if (config.model !== selection.model) {
+      throw new Error('session config model does not match the active model selection')
+    }
+    if (selection.reasoningEffort !== undefined && config.reasoningEffort !== undefined
+      && config.reasoningEffort !== selection.reasoningEffort) {
+      throw new Error('session config reasoning effort does not match the active selection')
+    }
+  }
+
+  async refreshSessionInfo(): Promise<HarnessSessionInfo> {
+    const info = await this.connection.describe()
+    this.acceptSessionInfo(info)
+    return info
+  }
+
+  async selectSessionModel(selection: { model: string; reasoningEffort?: string }): Promise<HarnessSessionInfo> {
+    this.connection.requireCapability('modelSwitch', 'model switching')
+    const before = await this.refreshSessionInfo()
+    this.validateSelectedRoute({
+      provider: this.providerId,
+      model: selection.model,
+      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(selection.reasoningEffort) },
+    }, before.catalog)
+    const info = await this.connection.setModel(selection.model, selection.reasoningEffort)
+    const next: ModelSelection = {
+      provider: this.providerId,
+      model: selection.model,
+      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(selection.reasoningEffort) },
+    }
+    this.assertSelectionMatchesConfig(next, info.config)
+    this.acceptSessionInfo(info)
+    this.appliedSelection = { ...next }
+    this.model.select(next)
+    return info
+  }
+
+  checkpoints(): ReturnType<HubRecords['checkpoints']> {
+    return this.records.checkpoints()
+  }
+
+  async configureSession(changes: HarnessConfigChanges): Promise<HarnessConfigState> {
+    this.connection.requireCapability('configure', 'configuration changes')
+    const current = await this.refreshSessionInfo()
+    const normalized = validateConfigChanges(current.catalog, changes)
+    const info = await this.connection.configure(normalized)
+    this.acceptSessionInfo(info)
+    return info.config
+  }
+
+  private markLaunchConsumed(): void {
+    if (this.origin.kind !== 'fork' && this.origin.kind !== 'revert' && this.origin.kind !== 'import') return
+    this.records.writeSession(this.baseSessionRecord())
+  }
+
+  private acceptSessionInfo(info: HarnessSessionInfo): void {
+    validateConfigAgainstCatalog(info.config, info.catalog)
+    this.sessionConfig = info.config
+    this.sessionCatalog = info.catalog
+    this.appliedSelection = this.selectionFromConfig(info.config)
+    const next: ConfigRecord = {
+      providerOptions: info.config.providerOptions,
+      ...info.config.mode === undefined ? {} : { mode: info.config.mode },
+    }
+    const current = this.records.config()
+    if (current.mode === next.mode
+      && JSON.stringify(current.providerOptions) === JSON.stringify(next.providerOptions)) return
+    this.records.writeConfig(next)
+  }
+
+  private selectionFromConfig(config: HarnessConfigState): ModelSelection {
+    return {
+      provider: this.providerId,
+      model: config.model,
+      ...config.reasoningEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(config.reasoningEffort) },
+    }
+  }
+
+  private isSelectionApplied(selection: ModelSelection): boolean {
+    const applied = this.appliedSelection
+    if (applied === undefined || applied.model !== selection.model || applied.provider !== selection.provider) return false
+    return selection.reasoningEffort === undefined || applied.reasoningEffort === selection.reasoningEffort
+  }
+
+  get status(): AgentStatus {
+    return this.turnDriver.status
+  }
+
+  send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
+    this.turnDriver.send(message, target, wakeup)
+  }
+
+  followup(message: UserMessage): void {
+    this.send(message, 'next-turn', true)
+  }
+
+  canSteer(): boolean {
+    return this.adapterInfo.capabilities.steer
+  }
+
+  steer(message: UserMessage): void {
+    this.connection.requireCapability('steer', 'steer input')
+    this.send(message, 'next-step', true)
+  }
+
+  inject(message: UserMessage): void {
+    if (this.suppressWorkingDirectoryNotice && message.source.kind === 'working-directory') return
+    this.send(message, 'next-step', false)
+  }
+
+  /** 当前工作目录以 DSH workingDirectory 投影为准，投影缺失时重放 workspace-root/change，最后回退 header。 */
+  currentWorkingDirectory(): string {
+    return liveSessionDirectory(this.ctx.get('workingDirectory'), this.session, process.cwd())
+  }
+
+  private currentCwd(): string {
+    return this.currentWorkingDirectory()
+  }
+
+  /** 由 Hub 设置会话当前目录；不向外部 harness 注入 working-directory 通知。 */
+  async syncWorkingDirectory(cwd: string): Promise<void> {
+    if (this.currentCwd() === cwd) return
+    const service = this.ctx.get('workingDirectory')
+    if (service === undefined) {
+      this.session.append('workspace-root/change', { cwd })
+      return
+    }
+    this.suppressWorkingDirectoryNotice = true
+    try {
+      await service.set(this, cwd)
+    } finally {
+      this.suppressWorkingDirectoryNotice = false
+    }
+  }
+
+  /** 外部 harness 已经切换自己的目录，这里只把它同步进 DSH 的 workingDirectory 状态。 */
+  private async applyHarnessWorkingDirectory(cwd: string): Promise<void> {
+    try {
+      await this.syncWorkingDirectory(cwd)
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`agent ${String(this.id)}: rejected reported working directory ${JSON.stringify(cwd)}: ${errorText(error)}`)
+    }
+  }
+
+  cancel(cause: AgentCancelCause, options: CancelOptions = {}): void {
+    this.turnDriver.cancel(cause, options)
+  }
+
+  async whenIdle(): Promise<void> {
+    await this.turnDriver.whenIdle()
+  }
+
+  runMaintenance<T>(job: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    return this.turnDriver.runMaintenance(job)
+  }
+
+  /** 卸载驱动：停止活动工作并释放 harness 与 agent scope。 */
+  async disposeInternal(): Promise<void> {
+    if (this.disposedInternal) return
+    this.disposedInternal = true
+    this.disposed = true
+    this.commands.dispose()
+    this.lifetime.abort(new Error('agent hub agent disposed'))
+    await this.connection.dispose()
+    await this.scope.dispose()
+  }
+
+  async harnessActivity(): Promise<readonly import('../shared/contract.ts').HarnessActivity[]> {
+    return await this.connection.activity()
+  }
+
+  /** 归档停止：取消 turn，停止原生后台工作，再释放 harness 进程。 */
+  async stopForArchive(): Promise<void> {
+    if (this.status === 'running') this.cancel({ kind: 'user' })
+    await this.connection.stopActivityAndDispose(async () => { await this.whenIdle() })
+  }
+
+  async listTools(): Promise<readonly HarnessToolDefinition[]> {
+    return await this.toolHost.listTools()
+  }
+
+  async executeTool(request: HarnessToolCall): Promise<HarnessToolResult> {
+    return await this.toolHost.executeTool(request)
+  }
+
+  private validateModelSelection(selection: ModelSelection): void {
+    this.connection.requireCapability('modelSwitch', 'model switching')
+    if (this.sessionCatalog === undefined) {
+      if (selection.provider !== this.providerId) {
+        throw new TypeError('session model provider does not match the harness adapter')
+      }
+      return
+    }
+    this.validateSelectedRoute(selection)
+  }
+
+  private validateSelectedRoute(
+    selection: { provider?: string; model: string; reasoningEffort?: string | undefined },
+    catalog = this.sessionCatalog,
+  ): void {
+    if (selection.provider !== undefined && selection.provider !== this.providerId) {
+      throw new TypeError('session model provider does not match the harness adapter')
+    }
+    if (catalog === undefined) throw new Error('harness session catalog is unavailable')
+    try {
+      selectModel(catalog, selection.model, selection.reasoningEffort)
+    } catch (error: unknown) {
+      throw new TypeError(errorText(error), { cause: error })
+    }
+  }
+}

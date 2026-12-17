@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent Hub",
+    "description": "把可插拔的外部 agent harness 接入为普通 DSH session，统一工具、生命周期与依赖关系。"
+  }
+}

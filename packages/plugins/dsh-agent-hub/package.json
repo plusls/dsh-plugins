@@ -1,0 +1,115 @@
+{
+  "name": "@plusls/dsh-agent-hub",
+  "description": "为 DSH 提供通用 harness adapter 框架，把原生 agent 接入为普通 DSH Session，并桥接模型、工具、命令、交互、持久化与生命周期。",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "import": "./lib/index.js",
+      "default": "./lib/index.js"
+    },
+    "./client": "./lib/client.js",
+    "./skills/dsh/SKILL.md": "./skills/dsh/SKILL.md",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/index.d.ts",
+    "lib/client.js",
+    "skills",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-0",
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-session-panel",
+        "@deepseek-ai/dsh-client-ui-session-status",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc -p tsconfig.host.json && tsc -p tsconfig.client.json",
+    "prepare": "tsdown"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-agent": "^0.3.0-0",
+    "@deepseek-ai/dsh-attachment": "^0.3.0-0",
+    "@deepseek-ai/dsh-commands": "^0.3.0-0",
+    "@deepseek-ai/dsh-llm": "^0.3.0-0",
+    "@deepseek-ai/dsh-permission-presets": "^0.3.0-0",
+    "@deepseek-ai/dsh-sandbox-policy": "^0.3.0-0",
+    "@deepseek-ai/dsh-scope": "^0.3.0-0",
+    "@deepseek-ai/dsh-session": "^0.3.0-0",
+    "@deepseek-ai/dsh-session-data": "^0.3.0-0",
+    "@deepseek-ai/dsh-session-store": "^0.3.0-0",
+    "@deepseek-ai/dsh-session-title": "^0.3.0-0",
+    "@deepseek-ai/dsh-storage": "^0.3.0-0",
+    "@deepseek-ai/dsh-storage-domain": "^0.3.0-0",
+    "@deepseek-ai/dsh-storage-sqlite": "^0.3.0-0",
+    "@deepseek-ai/dsh-system-prompt": "^0.3.0-0",
+    "@deepseek-ai/dsh-tools": "^0.3.0-0",
+    "@deepseek-ai/dsh-user-approval": "^0.3.0-0",
+    "@deepseek-ai/dsh-user-questions": "^0.3.0-0",
+    "@deepseek-ai/dsh-util-values": "^0.3.0-0",
+    "@deepseek-ai/dsh-workspace": "^0.3.0-0",
+    "@deepseek-ai/dsh-session-persistence": "^0.3.0-0",
+    "@deepseek-ai/dsh-working-directory": "^0.3.0-0"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-brand": "^0.3.0-0",
+    "@deepseek-ai/schemastery": "^3.20.0",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-agent-loop": "catalog:",
+    "@deepseek-ai/dsh-api-session-controller": "catalog:",
+    "@deepseek-ai/dsh-api-workspace-controller": "catalog:",
+    "@deepseek-ai/dsh-attachment-local": "catalog:",
+    "@deepseek-ai/dsh-client-locale": "catalog:",
+    "@deepseek-ai/dsh-client-ui-chat": "catalog:",
+    "@deepseek-ai/dsh-client-ui-context-menu": "catalog:",
+    "@deepseek-ai/dsh-client-ui-conversation": "catalog:",
+    "@deepseek-ai/dsh-client-ui-primitives": "catalog:",
+    "@deepseek-ai/dsh-client-ui-renderer": "catalog:",
+    "@deepseek-ai/dsh-client-ui-session": "catalog:",
+    "@deepseek-ai/dsh-client-ui-session-panel": "catalog:",
+    "@deepseek-ai/dsh-client-ui-session-status": "catalog:",
+    "@deepseek-ai/dsh-client-ui-sidebar": "catalog:",
+    "@deepseek-ai/dsh-client-ui-slots": "catalog:",
+    "@deepseek-ai/dsh-client-ui-workspace": "catalog:",
+    "@deepseek-ai/dsh-session-data-persisted": "catalog:",
+    "@deepseek-ai/dsh-session-persistence-jsonl": "catalog:",
+    "@deepseek-ai/dsh-session-projection": "catalog:",
+    "@deepseek-ai/dsh-tool-registry-native": "catalog:",
+    "@deepseek-ai/dsh-tool-registry-ptc": "catalog:",
+    "tsdown": "catalog:"
+  },
+  "types": "./lib/index.d.ts"
+}

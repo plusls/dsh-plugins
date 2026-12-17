@@ -1,0 +1,6 @@
+# 基础框架只注册 Host 服务；harness adapter 通过该服务注册。
+- insert:
+    - id: dsh-agent-hub
+      name: '@plusls/dsh-agent-hub'
+      config:
+        path: !!js dshHomePath('agent-hub.sqlite')
