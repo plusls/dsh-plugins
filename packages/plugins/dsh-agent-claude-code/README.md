@@ -1,0 +1,81 @@
+# @plusls/dsh-agent-claude-code
+
+基于 `@plusls/dsh-agent-hub` 的 Claude Code adapter。插件把本机 Claude Code CLI 接入为普通 DSH Session：DSH 负责 Session 日志、preset、system prompt、工具、审批、模型选择、分支与生命周期，插件负责发现本机 CLI、驱动官方 Claude Agent SDK，并翻译事件。
+
+## 安装
+
+先安装并启用 Agent Hub 插件，再安装本插件。Agent Hub 构建并导出公开类型，本插件通过 `@plusls/dsh-agent-hub` 包名导入契约类型：
+
+```sh
+dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/plugins/dsh-agent-hub'
+dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/plugins/dsh-agent-claude-code'
+```
+
+从 Agent Hub 侧栏 Checkout 行的新建按钮创建会话，再在 composer 前的运行时控件选择 DSH 原生或 Claude Code；选择 Claude Code 时创建 blank Hub Session，首条消息由 composer 发送，发送后运行时固定，也可以由对话里的 Agent 调用带初始消息的 `hub_start_agent`。Hub 侧栏包含注意力队列与 Workspace → Checkout → Session 树，Session 行在等待审批或回答时显示 warning 状态点；管理页提供原生会话导入与 Checkout 登记、改名和详情管理；Hub Session 的模型选择在 composer 的 Hub 选择器与 Session Panel 的 Agent Hub 区域，后者还提供配置和检查点回退。开发验证运行 `pnpm check`。
+
+## 本机 Claude Code 发现
+
+- 默认在 `PATH`、`~/.local/bin`、`~/.claude/local`、`/usr/local/bin`、`/opt/homebrew/bin` 查找 `claude`，执行 `claude --version` 并检查版本不低于 `2.1.326`。
+- 可用插件配置覆盖路径：
+
+```yaml
+- id: dsh-agent-claude-code
+  config:
+    executable: /path/to/claude
+```
+
+- `status()` 只检查可执行文件与版本；登录状态和 API 可用性在真正启动会话或首个 turn 时才暴露。
+ - `status()` 只检查可执行文件与版本，并按 Hub status 契约始终返回 `warnings` 与 `info` 数组：可用时 `info` 给出实际发现的可执行文件写入路径和版本，不可用时给出 `diagnostic` 与空 `info`；登录状态和 API 可用性在真正启动会话或首个 turn 时才暴露。
+- 插件使用官方 `@anthropic-ai/claude-agent-sdk` 驱动本机 CLI，设置 `pathToClaudeCodeExecutable`，不会改用 SDK 自带的平台二进制。
+- 环境继承父进程环境并设置 `CLAUDE_CODE_ENTRYPOINT=cli` 与 `CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS=cli`：本机 claude 包装器和网关通常只接受 Claude Code CLI 客户端，而 SDK 默认标记为 `sdk-ts`。已经显式设置这些变量时保留原值。
+- 设置源只加载用户级 Claude 设置，不加载项目 `.claude` 配置与 CLAUDE.md；通过 flag settings 设置 `disableAllHooks: true`，并设置 `strictMcpConfig: true`，避免本地 hooks、插件 MCP 和其他原生配置绕过 DSH 审批与 sandbox。
+
+## 能力映射
+
+- 契约类型从 `@plusls/dsh-agent-hub` 包根导入；Hub 构建 `lib/index.d.ts`，adapter 不引用 Hub 源码路径。
+- system prompt 使用 DSH 组装结果作为 Claude Code 自定义 system prompt；不叠加 Claude Code 自带的完整 coding prompt。
+- 模型目录来自 live 会话的 `initializationResult().models`；模型切换走 `Query.setModel()`，reasoning effort 走 `applyFlagSettings({ effortLevel })`。默认选中 `default` 别名，其余模型通过 composer 的 Hub 模型选择器或 Session Panel 选择。
+- 实现 `describeCatalog`：按请求的 cwd、mode、model、reasoningEffort 启动一个短命 SDK query 读取初始化模型目录，使用 `persistSession: false`，不创建原生会话，遵守 AbortSignal 并在 finally 关闭；返回空命令和 skill 目录，只用于创建前选择与校验。Hub 组装首个 system prompt 前会用请求模型或该查询的默认模型解析 `{{model}}`，因此 standard 等 preset 可以正常启动；侧栏创建 blank Hub Session 时也会先查询目录再打开 harness。正式 Session 打开后的 `describe()` 仍是权威目录。
+- 权限模式映射为 `default`、`acceptEdits`、`plan`、`dontAsk`、`auto`；不使用 `bypassPermissions`，adapter 声明 `modes` 能力并在配置中始终上报解析后的具体模式 id，Hub 启动配置的 `mode: null` 与 `configure({ mode: null })` 都解析为 `default` 模式。DSH 内部工具审批仍由 DSH tools pipeline 负责。
+- 工具通过 Hub 新增的进程内 `launch.tools` 接入：adapter 用官方 MCP SDK 构造进程内 MCP Server，把 `listTools()` 返回的 JSON Schema 原样暴露给 Claude Code，工具名映射为 `mcp__dsh__<name>`；每次 followup 前刷新目录，变化时发送 `tools/list_changed`。
+- assistant 消息中的原生 tool_use id 保留为 DSH tool-call id；MCP 调用通过 `_meta` 里的 `claudecode/toolUseId` 取回同一 id 调用 `launch.tools.callTool()`，因此 assistant tool-call、DSH tool/call 与 tool/result 使用同一 callId。工具执行、审批和日志都回到 DSH tools pipeline；Hub 会等待当前 turn 对应 callId 的 assistant tool-call 声明，名称不符、重复调用、turn 结束或取消都会明确失败。原生工具用 `tools: []` 全部禁用，`canUseTool` 只放行 `mcp__dsh__*`。
+- 工具结果内容支持 text、image、file：image 通过 `launch.attachments.readImage()` 转 base64，file 通过 `readFile()` 转嵌入式 resource blob。
+- 输入支持 text 和 image：image 通过 `launch.attachments.readImage()` 取得字节并转换为 Anthropic image block。file 输入暂未接入，capability 里不声明。
+- Hub 为每个 turn 生成 `turnId`；assistant、assistant-delta、turn-end 事件都复制同一 turnId，活动 turn 之外或旧 turn 的迟到事件直接丢弃。
+- 流式文本和 reasoning 增量映射为 assistant-delta；完整 assistant 消息、usage、模型和 tool-call 块映射为 DSH assistant 消息。不带 tool-call 的 assistant 消息 uuid 记为 revert checkpoint。
+- 取消协议：interrupt 只中断当前原生 turn 并等待 SDK 收尾；收尾前的部分 assistant 内容标记 `interrupted: true` 上报，随后发送 `turn-end aborted`，interrupt Promise 在原生 settle 后完成。新输入在旧 turn 结束前进入 Hub inbox。
+- followup 启动新 turn；steer 以 `priority: next` 送入当前 live 会话；inject 用 `shouldQuery: false` 附带到下一次用户消息。
+- 持久化句柄是 `{ version: 1, data: { sessionId } }`，保存原生 UUID。create 写入新句柄；resume/import 从句柄恢复；fork 使用父句柄 `resume + forkSession + 新 sessionId` 写入子句柄；revert 使用带 token 的独立 origin，额外传 `resumeSessionAt` 到 assistant uuid。
+- 支持原生会话 `listSessions` 和按文本消息构造历史的 `readHistory`，因此 Hub 管理页可以导入本机 Claude Code 会话。
+- 不支持的能力在 `describe()` 里明确关闭：commands、skills、timeline、archive、outputSchema；inputs 为 text 与 image。
+
+## 限制
+
+- 文件输入不支持；Hub 已提供附件字节读取器，当前 adapter 只把 image 转成 Claude Code 输入块，file 会明确报错。
+- Claude Code 的原生 tools 全部关闭，所以 AskUserQuestion、ExitPlanMode 等原生交互也不可用；DSH 侧的交互仍可正常使用。
+- MCP elicitation、用户对话框、后台任务时间线不映射；SDK 默认拒绝 elicitation 与 dialog。
+- 时间线能力关闭，compact 等 Claude Code 内部事件不展示；完整细节仍在 Claude Code 原生 transcript。
+- fork 从父原生会话创建完整上下文的新原生会话，DSH 侧前缀由 Hub 复制到最后一个 completed turn；revert 使用 assistant checkpoint token 通过 `resumeSessionAt` 恢复原生状态。两者都依赖 Claude Agent SDK 的 resume/forkSession/resumeSessionAt 行为。
+- describeCatalog 每次查询都会启动一个 Claude Code 进程做 SDK 初始化，开销接近一次会话启动；命令与 skill 目录始终为空。
+- Hub Agent 的 Checkout 目录在会话期间固定：Hub 会从工具目录里隐藏并拒绝 `enter_worktree`、`exit_worktree`，因此 Claude Code 会话也不能切换工作目录；需要在另一个 worktree 工作时先让普通 DSH Session 进入 worktree，再从该 Checkout 启动 Agent。
+- 插件仍只加载用户级 Claude 设置并关闭 hooks，需要项目级 Claude 配置能力时应改为显式 opt-in，而不是把它们重新默认打开。
+- blank Hub Session 在创建时就会打开 Claude Code 会话进程并完成目录查询与 system prompt 组装，即使首条消息还没发送；Session 被归档或释放时进程随之释放。
+- Hub 只在插件加载时扫描并补建 Checkout 归属；加载后新建的普通 DSH Session 没有 Checkout，从这样的 Session 调用 `hub_start_agent` 时需要显式提供 checkoutId 或 cwd，或者先重新加载 Hub。扫描时已归档的 Session 也会得到 Checkout，但该 Checkout 直接标记为 archived，侧栏不会显示。
+
+## 开发与测试
+
+```sh
+pnpm --filter @plusls/dsh-agent-hub run build
+pnpm --filter @plusls/dsh-agent-claude-code run typecheck
+pnpm exec vitest run packages/plugins/dsh-agent-claude-code/tests
+```
+
+测试默认不调用真实 Claude API。真实 CLI 冒烟测试会启动 Hub，先调用 `describeCatalog` 读取真实模型目录，再通过新契约创建 Agent，并让 Claude Code 经过进程内 MCP 工具桥执行 DSH 的 `smoke_echo` 工具。本地网关偶发拒绝 Claude Code 客户端，遇到时重试：
+
+```sh
+CLAUDE_CODE_LIVE_TEST=1 pnpm exec vitest run packages/plugins/dsh-agent-claude-code/tests/live.test.ts
+```
+
+## 框架问题
+
+接入过程中发现的 Agent Hub 框架缺口与改进点在 [docs/FRAMEWORK-ISSUES.md](docs/FRAMEWORK-ISSUES.md)。本插件没有修改 Agent Hub 或其他现有插件。

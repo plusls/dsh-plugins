@@ -1,0 +1,714 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import type { Options, PermissionMode, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type {
+  ContentBlock,
+  HarnessAttachments,
+  HarnessCatalogInfo,
+  HarnessEvent,
+  HarnessInput,
+  HarnessInteractionResponse,
+  HarnessLaunch,
+  HarnessLaunchConfig,
+  HarnessLaunchOrigin,
+  HarnessPersistence,
+  HarnessPersistenceStore,
+  HarnessSession,
+  HarnessToolCall,
+  HarnessToolDefinition,
+  HarnessToolResult,
+  HarnessToolServer,
+} from '@plusls/dsh-agent-hub'
+import { validateAdapter, validateSession } from '../../dsh-agent-hub/src/host/models.ts'
+import { ClaudeCodeAdapter } from '../src/adapter.ts'
+import { PROVIDER_OPTIONS_SCHEMA } from '../src/catalog.ts'
+import type { ClaudeFlagSettings, ClaudeHistoryEntry, ClaudeQuery, ClaudeRuntime, ClaudeSessionSummary } from '../src/runtime.ts'
+import { nativePersistence } from '../src/session.ts'
+
+class AsyncQueue<T> implements AsyncIterableIterator<T> {
+  private readonly items: T[] = []
+  private readonly waiters: ((result: IteratorResult<T>) => void)[] = []
+  private closed = false
+
+  push(item: T): void {
+    if (this.closed) return
+    const waiter = this.waiters.shift()
+    if (waiter !== undefined) waiter({ value: item, done: false })
+    else this.items.push(item)
+  }
+
+  close(): void {
+    this.closed = true
+    for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true })
+  }
+
+  next(): Promise<IteratorResult<T>> {
+    const item = this.items.shift()
+    if (item !== undefined) return Promise.resolve({ value: item, done: false })
+    if (this.closed) return Promise.resolve({ value: undefined, done: true })
+    return new Promise(resolve => { this.waiters.push(resolve) })
+  }
+
+  return(): Promise<IteratorResult<T>> {
+    this.close()
+    return Promise.resolve({ value: undefined, done: true })
+  }
+
+  [Symbol.asyncIterator](): AsyncIterableIterator<T> { return this }
+}
+
+const INIT = {
+  models: [
+    { value: 'default', displayName: 'Default', description: 'default', supportedEffortLevels: ['low', 'high'] },
+    { value: 'sonnet', displayName: 'Sonnet', description: 'sonnet', supportedEffortLevels: ['low', 'high'] },
+  ],
+}
+
+class FakeQuery implements ClaudeQuery {
+  readonly events = new AsyncQueue<unknown>()
+  readonly setModelCalls: (string | undefined)[] = []
+  readonly flagCalls: ClaudeFlagSettings[] = []
+  readonly permissionModes: PermissionMode[] = []
+  interruptCalls = 0
+  closed = false
+
+  constructor(private readonly init: unknown) {}
+
+  initializationResult(): Promise<unknown> { return Promise.resolve(this.init) }
+
+  setModel(model?: string): Promise<void> {
+    this.setModelCalls.push(model)
+    return Promise.resolve()
+  }
+
+  setPermissionMode(mode: PermissionMode): Promise<void> {
+    this.permissionModes.push(mode)
+    return Promise.resolve()
+  }
+
+  applyFlagSettings(settings: ClaudeFlagSettings): Promise<void> {
+    this.flagCalls.push(settings)
+    return Promise.resolve()
+  }
+
+  interrupt(): Promise<unknown> {
+    this.interruptCalls++
+    return Promise.resolve(undefined)
+  }
+
+  close(): void {
+    this.closed = true
+    this.events.close()
+  }
+
+  push(message: unknown): void { this.events.push(message) }
+
+  [Symbol.asyncIterator](): AsyncIterator<unknown> { return this.events }
+}
+
+class FakeRuntime implements ClaudeRuntime {
+  readonly queries: FakeQuery[] = []
+  readonly options: Options[] = []
+  readonly inputs: SDKUserMessage[] = []
+  init: unknown = INIT
+  listResult: ClaudeSessionSummary[] = []
+  historyResult: ClaudeHistoryEntry[] = []
+
+  query(params: Parameters<ClaudeRuntime['query']>[0]): ClaudeQuery {
+    if (params.options === undefined) throw new Error('missing options')
+    this.options.push(params.options)
+    if (typeof params.prompt === 'string') throw new Error('expected streaming input')
+    const fake = new FakeQuery(this.init)
+    this.queries.push(fake)
+    void this.consume(params.prompt)
+    return fake
+  }
+
+  listSessions(): ReturnType<ClaudeRuntime['listSessions']> { return Promise.resolve(this.listResult) }
+  getSessionMessages(): ReturnType<ClaudeRuntime['getSessionMessages']> { return Promise.resolve(this.historyResult) }
+
+  private async consume(prompt: AsyncIterable<SDKUserMessage>): Promise<void> {
+    try {
+      for await (const message of prompt) this.inputs.push(message)
+    } catch {
+      // dispose closes the stream
+    }
+  }
+}
+
+class MemoryPersistence implements HarnessPersistenceStore {
+  readonly writes: HarnessPersistence[] = []
+  private state: HarnessPersistence | null
+  constructor(state?: HarnessPersistence) { this.state = state ?? null }
+  read(): Promise<HarnessPersistence | null> { return Promise.resolve(this.state) }
+  write(value: HarnessPersistence): Promise<void> {
+    this.writes.push(value)
+    this.state = value
+    return Promise.resolve()
+  }
+}
+
+const DEFINITIONS: readonly HarnessToolDefinition[] = [
+  { name: 'read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } },
+  { name: 'smoke echo', description: 'Echo', parameters: { type: 'object', properties: { text: { type: 'string' } } } },
+]
+
+class FakeTools implements HarnessToolServer {
+  listCalls = 0
+  readonly calls: HarnessToolCall[] = []
+  definitions: readonly HarnessToolDefinition[] = DEFINITIONS
+  result: HarnessToolResult = { content: [{ type: 'text', text: 'tool result' }], isError: false }
+
+  listTools(): Promise<readonly HarnessToolDefinition[]> {
+    this.listCalls++
+    return Promise.resolve(this.definitions)
+  }
+
+  callTool(request: HarnessToolCall): Promise<HarnessToolResult> {
+    this.calls.push(request)
+    return Promise.resolve(this.result)
+  }
+}
+
+const readImages: unknown[] = []
+const ATTACHMENTS: HarnessAttachments = {
+  readImage: async (attachment) => {
+    readImages.push(attachment)
+    return { attachment, data: new Uint8Array([1, 2, 3]) }
+  },
+  readFile: async () => new Uint8Array([4, 5]),
+}
+
+function imageBlock(): ContentBlock {
+  const id = brandString<Extract<ContentBlock, { type: 'image' }>['attachment']['attachmentId']>('image-1')
+  return {
+    type: 'image',
+    attachment: { attachmentId: id, mediaType: 'image/png', bytes: 3, width: 1, height: 1 },
+  }
+}
+
+interface LaunchOptions {
+  readonly origin?: HarnessLaunchOrigin
+  readonly model?: string
+  readonly reasoningEffort?: string
+  readonly config?: HarnessLaunchConfig
+  readonly tools?: HarnessToolServer
+}
+
+function makeLaunch(persistence: HarnessPersistenceStore, options: LaunchOptions = {}): HarnessLaunch {
+  return {
+    sessionId: 'hub-claude-code-test',
+    cwd: '/tmp',
+    config: options.config ?? { mode: null },
+    origin: options.origin ?? { kind: 'create' },
+    systemPrompt: 'DSH system prompt',
+    tools: options.tools ?? new FakeTools(),
+    persistence,
+    interactions: { request: async (): Promise<HarnessInteractionResponse> => { throw new Error('unexpected interaction') } },
+    attachments: ATTACHMENTS,
+    signal: new AbortController().signal,
+    ...(options.model === undefined ? {} : { model: options.model }),
+    ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
+  }
+}
+
+const sessions: HarnessSession[] = []
+afterEach(async () => {
+  for (const session of sessions.splice(0)) await session.dispose()
+})
+function track<T extends HarnessSession>(session: T): T {
+  sessions.push(session)
+  return session
+}
+
+function adapterFor(runtime: FakeRuntime, discover = async () => ({ executable: '/fake/claude', version: '2.1.336' })): ClaudeCodeAdapter {
+  return new ClaudeCodeAdapter({ runtime, discover, warn: () => undefined })
+}
+
+async function waitFor(check: () => boolean, label: string): Promise<void> {
+  for (let index = 0; index < 200; index++) {
+    if (check()) return
+    await new Promise(resolve => setTimeout(resolve, 2))
+  }
+  throw new Error('timed out waiting for ' + label)
+}
+
+async function nextEvent(iterator: AsyncIterator<HarnessEvent>, label: string): Promise<HarnessEvent> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      iterator.next().then((result) => {
+        if (result.done) throw new Error('event stream closed while waiting for ' + label)
+        return result.value
+      }),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('timed out waiting for ' + label)), 1000)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+function textInput(text: string): HarnessInput {
+  return {
+    type: 'message',
+    messages: [{ content: [{ type: 'text', text }], source: { kind: 'user' } }],
+  }
+}
+
+describe('Claude Code adapter', () => {
+  it('satisfies the Hub adapter and session contract', async () => {
+    const runtime = new FakeRuntime()
+    const adapter = adapterFor(runtime)
+    const registered = await validateAdapter(adapter)
+    expect(registered.info.protocolVersion).toBe(4)
+    expect(registered.info.displayName).toBe('Claude Code')
+    expect(registered.info.capabilities).toMatchObject({
+      steer: true, modelSwitch: true, modes: true, resume: true, fork: true, revertConversation: true,
+      streaming: true, timeline: false, commands: false, skills: false,
+      listSessions: true, history: true, configure: true, archive: false,
+      describeCatalog: true, inputs: ['text', 'image'],
+    })
+    const session = track(await adapter.openSession(makeLaunch(new MemoryPersistence())))
+    validateSession(session, registered.info.capabilities)
+    expect(await session.activity()).toEqual([])
+  })
+
+  it('reports discovery failure through status', async () => {
+    const adapter = new ClaudeCodeAdapter({
+      runtime: new FakeRuntime(),
+      discover: async () => { throw new Error('no claude') },
+    })
+    await expect(adapter.status()).resolves.toEqual({
+      available: false, diagnostic: 'no claude', warnings: [], info: [],
+    })
+  })
+
+  it('reports discovered executable and version through status info', async () => {
+    await expect(adapterFor(new FakeRuntime()).status()).resolves.toEqual({
+      available: true,
+      warnings: [],
+      info: [
+        { label: '可执行文件', value: '/fake/claude', description: null },
+        { label: '版本', value: '2.1.336', description: null },
+      ],
+    })
+  })
+
+  it('applies launch selection, tool server and persistence', async () => {
+    const runtime = new FakeRuntime()
+    const persistence = new MemoryPersistence()
+    const tools = new FakeTools()
+    const adapter = adapterFor(runtime)
+    const session = track(await adapter.openSession(makeLaunch(persistence, {
+      model: 'sonnet', reasoningEffort: 'high', config: { mode: 'plan' }, tools,
+    })))
+    const info = await session.describe()
+    expect(info.config).toEqual({ model: 'sonnet', reasoningEffort: 'high', mode: 'plan', providerOptions: {} })
+    expect(info.catalog.models.map(model => model.id)).toEqual(['default', 'sonnet'])
+    expect(info.catalog.modes.map(mode => mode.id)).toContain('plan')
+    expect(info.catalog.providerOptionsSchema).toEqual(PROVIDER_OPTIONS_SCHEMA)
+    expect(tools.listCalls).toBeGreaterThan(0)
+    const query = runtime.queries[0]!
+    expect(query.setModelCalls).toEqual(['sonnet'])
+    expect(query.flagCalls).toEqual([{ effortLevel: 'high' }])
+    const options = runtime.options[0]!
+    expect(options.pathToClaudeCodeExecutable).toBe('/fake/claude')
+    expect(options.cwd).toBe('/tmp')
+    expect(options.systemPrompt).toBe('DSH system prompt')
+    expect(options.tools).toEqual([])
+    expect(options.settingSources).toEqual(['user'])
+    expect(options.settings).toEqual({ disableAllHooks: true })
+    expect(options.permissionMode).toBe('plan')
+    expect(options.strictMcpConfig).toBe(true)
+    expect(options.env?.['CLAUDE_CODE_ENTRYPOINT']).toBe(process.env['CLAUDE_CODE_ENTRYPOINT'] ?? 'cli')
+    const server = options.mcpServers?.['dsh']
+    expect(server).toMatchObject({ type: 'sdk', name: 'dsh' })
+    expect(server?.type === 'sdk' && server.instance).toBeDefined()
+    expect(options.sessionId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(options.resume).toBeUndefined()
+    expect(persistence.writes).toEqual([nativePersistence(options.sessionId!)])
+  })
+
+  it('selects the default alias without forcing setModel', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    expect((await session.describe()).config.model).toBe('default')
+    expect(runtime.queries[0]!.setModelCalls).toEqual([])
+  })
+
+  it('exposes pre-create catalog through describeCatalog', async () => {
+    const runtime = new FakeRuntime()
+    const adapter = adapterFor(runtime)
+    const controller = new AbortController()
+    const info: HarnessCatalogInfo = await adapter.describeCatalog({
+      cwd: '/tmp', model: 'sonnet', reasoningEffort: 'low', config: { mode: 'plan' },
+    }, controller.signal)
+    expect(info.config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'plan', providerOptions: {} })
+    expect(info.catalog.models.map(model => model.id)).toEqual(['default', 'sonnet'])
+    expect(info.catalog.modes.map(mode => mode.id)).toContain('plan')
+    expect(info.commands).toEqual([])
+    expect(info.skills).toEqual([])
+    expect(runtime.options[0]?.persistSession).toBe(false)
+    expect(runtime.queries[0]!.closed).toBe(true)
+    await expect(adapter.describeCatalog({ cwd: '/tmp', model: 'missing', config: { mode: null } }, controller.signal))
+      .rejects.toThrow(/unknown Claude Code model/)
+    await expect(adapter.describeCatalog({ cwd: '/tmp', config: { mode: null, providerOptions: { x: true } } }, controller.signal))
+      .rejects.toThrow(/provider options/)
+  })
+
+  it('translates a full streamed turn and tool call', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    await session.send(textInput('hi'), 'followup', { turnId: 'turn-1' })
+    await waitFor(() => runtime.inputs.length === 1, 'followup input')
+    const input = runtime.inputs[0]!
+    expect(input.type).toBe('user')
+    expect(input.message).toEqual({ role: 'user', content: [{ type: 'text', text: 'hi' }] })
+    expect(input.origin).toEqual({ kind: 'human' })
+    expect(input.shouldQuery).toBeUndefined()
+    expect(input.priority).toBeUndefined()
+    expect(input.session_id).toBe(runtime.options[0]!.sessionId)
+    const query = runtime.queries[0]!
+    query.push({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'he' } } })
+    query.push({
+      type: 'assistant', uuid: 'assistant-1',
+      message: {
+        role: 'assistant', model: 'claude-sonnet',
+        usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 3 },
+        content: [
+          { type: 'text', text: 'hello' },
+          { type: 'tool_use', id: 't1', name: 'mcp__dsh__read', input: { path: 'x' } },
+        ],
+      },
+    })
+    expect(await nextEvent(iterator, 'delta')).toEqual({ type: 'assistant-delta', turnId: 'turn-1', block: 'text', index: 0, text: 'he' })
+    const assistant = await nextEvent(iterator, 'assistant')
+    expect(assistant).toMatchObject({
+      type: 'assistant',
+      turnId: 'turn-1',
+      model: 'claude-sonnet',
+      content: [
+        { type: 'text', text: 'hello' },
+        { type: 'tool-call', id: 't1', name: 'read', arguments: JSON.stringify({ path: 'x' }) },
+      ],
+      usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 3 },
+    })
+    expect('revertToken' in assistant).toBe(false)
+    query.push({
+      type: 'assistant', uuid: 'assistant-2',
+      message: { role: 'assistant', model: 'claude-sonnet', content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 1, output_tokens: 1 } },
+    })
+    expect(await nextEvent(iterator, 'final assistant')).toMatchObject({ type: 'assistant', turnId: 'turn-1', revertToken: 'assistant-2' })
+    query.push({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', queued_turn_count: 0 })
+    expect(await nextEvent(iterator, 'turn end')).toEqual({ type: 'turn-end', turnId: 'turn-1', reason: 'completed' })
+  })
+
+  it('merges split assistant blocks of one Claude message before committing', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    await session.send(textInput('hi'), 'followup', { turnId: 'turn-merge' })
+    await waitFor(() => runtime.inputs.length === 1, 'input')
+    const query = runtime.queries[0]!
+    const base = { role: 'assistant', id: 'msg-1', model: 'claude-opus', usage: { input_tokens: 5, output_tokens: 1 } }
+    query.push({ type: 'assistant', uuid: 'u-think', message: { ...base, content: [{ type: 'thinking', thinking: '' }] } })
+    query.push({ type: 'assistant', uuid: 'u-text', message: { ...base, content: [{ type: 'text', text: 'checking' }] } })
+    query.push({ type: 'assistant', uuid: 'u-tool', message: { ...base, content: [{ type: 'tool_use', id: 't1', name: 'mcp__dsh__read', input: { path: 'x' } }] } })
+    const assistant = await nextEvent(iterator, 'merged assistant')
+    expect(assistant).toEqual({
+      type: 'assistant',
+      turnId: 'turn-merge',
+      model: 'claude-opus',
+      usage: { inputTokens: 5, outputTokens: 1, totalTokens: 6 },
+      content: [
+        { type: 'text', text: 'checking' },
+        { type: 'tool-call', id: 't1', name: 'read', arguments: JSON.stringify({ path: 'x' }) },
+      ],
+    })
+    query.push({ type: 'assistant', uuid: 'u-done', message: { role: 'assistant', id: 'msg-2', model: 'claude-opus', content: [{ type: 'text', text: 'done' }] } })
+    query.push({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', queued_turn_count: 0 })
+    expect(await nextEvent(iterator, 'final assistant')).toEqual({
+      type: 'assistant',
+      turnId: 'turn-merge',
+      model: 'claude-opus',
+      content: [{ type: 'text', text: 'done' }],
+      revertToken: 'u-done',
+    })
+    expect(await nextEvent(iterator, 'turn end')).toEqual({ type: 'turn-end', turnId: 'turn-merge', reason: 'completed' })
+  })
+
+  it('flushes merged text-only assistant blocks before turn end', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    await session.send(textInput('hi'), 'followup', { turnId: 'turn-text' })
+    await waitFor(() => runtime.inputs.length === 1, 'input')
+    const query = runtime.queries[0]!
+    query.push({ type: 'assistant', uuid: 'u-1', message: { id: 'msg-1', role: 'assistant', content: [{ type: 'text', text: 'hel' }] } })
+    query.push({ type: 'assistant', uuid: 'u-2', message: { id: 'msg-1', role: 'assistant', content: [{ type: 'text', text: 'lo' }] } })
+    query.push({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', queued_turn_count: 0 })
+    expect(await nextEvent(iterator, 'assistant')).toEqual({
+      type: 'assistant',
+      turnId: 'turn-text',
+      content: [{ type: 'text', text: 'hel' }, { type: 'text', text: 'lo' }],
+      revertToken: 'u-2',
+    })
+    expect(await nextEvent(iterator, 'turn end')).toEqual({ type: 'turn-end', turnId: 'turn-text', reason: 'completed' })
+  })
+
+  it('keeps stream block indexes stable across claude messages in one step', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    await session.send(textInput('hi'), 'followup', { turnId: 'turn-stream' })
+    await waitFor(() => runtime.inputs.length === 1, 'input')
+    const query = runtime.queries[0]!
+    const stream = (event: unknown): void => { query.push({ type: 'stream_event', event }) }
+    stream({ type: 'message_start', message: { id: 'msg-1' } })
+    stream({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '' } })
+    stream({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'plan' } })
+    query.push({
+      type: 'assistant',
+      uuid: 'u1',
+      message: {
+        id: 'msg-1',
+        role: 'assistant',
+        model: 'claude-opus',
+        content: [{ type: 'thinking', thinking: 'plan' }],
+      },
+    })
+    stream({ type: 'message_start', message: { id: 'msg-2' } })
+    stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } })
+    query.push({
+      type: 'assistant',
+      uuid: 'u2',
+      message: { id: 'msg-2', role: 'assistant', model: 'claude-opus', content: [{ type: 'text', text: 'ok' }] },
+    })
+    query.push({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', queued_turn_count: 0 })
+    const events: HarnessEvent[] = []
+    for (let i = 0; i < 5; i++) events.push(await nextEvent(iterator, 'stream event ' + i))
+    expect(events).toEqual([
+      { type: 'assistant-delta', turnId: 'turn-stream', block: 'reasoning', index: 0, text: 'plan' },
+      {
+        type: 'assistant',
+        turnId: 'turn-stream',
+        content: [{ type: 'reasoning', text: 'plan' }],
+        model: 'claude-opus',
+        revertToken: 'u1',
+      },
+      { type: 'assistant-delta', turnId: 'turn-stream', block: 'text', index: 0, text: 'ok' },
+      {
+        type: 'assistant',
+        turnId: 'turn-stream',
+        content: [{ type: 'text', text: 'ok' }],
+        model: 'claude-opus',
+        revertToken: 'u2',
+      },
+      { type: 'turn-end', turnId: 'turn-stream', reason: 'completed' },
+    ])
+  })
+
+  it('assigns distinct hub block indexes across claude messages without a committed assistant', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    await session.send(textInput('hi'), 'followup', { turnId: 'turn-reindex' })
+    await waitFor(() => runtime.inputs.length === 1, 'input')
+    const query = runtime.queries[0]!
+    query.push({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg-1' } } })
+    query.push({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'hmm' } } })
+    query.push({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg-2' } } })
+    query.push({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'done' } } })
+    const first = await nextEvent(iterator, 'first delta')
+    expect(first).toEqual({ type: 'assistant-delta', turnId: 'turn-reindex', block: 'reasoning', index: 0, text: 'hmm' })
+    const second = await nextEvent(iterator, 'second delta')
+    expect(second).toEqual({ type: 'assistant-delta', turnId: 'turn-reindex', block: 'text', index: 1, text: 'done' })
+  })
+
+  it('maps image input through launch attachments', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    await session.send({
+      type: 'message',
+      messages: [{ content: [imageBlock()], source: { kind: 'user' } }],
+    }, 'followup', { turnId: 'turn-image' })
+    await waitFor(() => runtime.inputs.length === 1, 'image input')
+    expect(readImages.length).toBeGreaterThan(0)
+    expect(runtime.inputs[0]!.message).toEqual({
+      role: 'user',
+      content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AQID' } }],
+    })
+  })
+
+  it('keeps one DSH turn while Claude Code drains queued steer turns', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    await session.send(textInput('start'), 'followup', { turnId: 'turn-steer' })
+    await waitFor(() => runtime.inputs.length === 1, 'first input')
+    await session.send(textInput('steer'), 'steer', { turnId: 'turn-steer' })
+    await waitFor(() => runtime.inputs.length === 2, 'steer input')
+    expect(runtime.inputs[1]!.priority).toBe('next')
+    const query = runtime.queries[0]!
+    query.push({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', queued_turn_count: 1 })
+    query.push({ type: 'assistant', uuid: 'a', message: { role: 'assistant', content: [{ type: 'text', text: 'steered' }] } })
+    expect(await nextEvent(iterator, 'steered assistant')).toMatchObject({ type: 'assistant', turnId: 'turn-steer' })
+    query.push({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', queued_turn_count: 0 })
+    expect(await nextEvent(iterator, 'turn end')).toEqual({ type: 'turn-end', turnId: 'turn-steer', reason: 'completed' })
+  })
+
+  it('waits for native settle on interrupt and drops late events', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    await session.send(textInput('first'), 'followup', { turnId: 'turn-a' })
+    await waitFor(() => runtime.inputs.length === 1, 'first input')
+    const query = runtime.queries[0]!
+    let settled = false
+    const interrupt = session.interrupt().then(() => { settled = true })
+    await waitFor(() => query.interruptCalls === 1, 'interrupt call')
+    expect(settled).toBe(false)
+    query.push({ type: 'assistant', uuid: 'partial', message: { role: 'assistant', content: [{ type: 'text', text: 'partial' }] } })
+    expect(await nextEvent(iterator, 'interrupted assistant')).toMatchObject({
+      type: 'assistant', turnId: 'turn-a', interrupted: true, content: [{ type: 'text', text: 'partial' }],
+    })
+    query.push({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['aborted'] })
+    expect(await nextEvent(iterator, 'aborted turn')).toEqual({ type: 'turn-end', turnId: 'turn-a', reason: 'aborted' })
+    await interrupt
+    expect(settled).toBe(true)
+    query.push({ type: 'assistant', uuid: 'late', message: { role: 'assistant', content: [{ type: 'text', text: 'late' }] } })
+    await session.send(textInput('second'), 'followup', { turnId: 'turn-b' })
+    await waitFor(() => runtime.inputs.length === 2, 'second input')
+    query.push({ type: 'assistant', uuid: 'fresh', message: { role: 'assistant', content: [{ type: 'text', text: 'fresh' }] } })
+    const assistant = await nextEvent(iterator, 'fresh assistant')
+    expect(assistant).toMatchObject({ type: 'assistant', turnId: 'turn-b', content: [{ type: 'text', text: 'fresh' }] })
+    query.push({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn' })
+    expect(await nextEvent(iterator, 'fresh result')).toEqual({ type: 'turn-end', turnId: 'turn-b', reason: 'completed' })
+  })
+
+  it('rejects inject or steer input for another turn', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    await session.send(textInput('first'), 'followup', { turnId: 'turn-a' })
+    await expect(session.send(textInput('bad'), 'steer', { turnId: 'turn-b' })).rejects.toThrow(/another turn/)
+    await session.send(textInput('context'), 'inject', { turnId: 'turn-a' })
+    await session.send(textInput('next'), 'inject', { turnId: 'turn-a' })
+    await waitFor(() => runtime.inputs.length === 3, 'inject inputs')
+    expect(runtime.inputs[1]!.shouldQuery).toBe(false)
+    expect(runtime.inputs[2]!.shouldQuery).toBe(false)
+  })
+
+  it('maps API error results to a turn-end error', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    await session.send(textInput('hi'), 'followup', { turnId: 'turn-error' })
+    await waitFor(() => runtime.inputs.length === 1, 'input')
+    runtime.queries[0]!.push({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['boom'] })
+    const end = await nextEvent(iterator, 'error turn')
+    expect(end).toMatchObject({ type: 'turn-end', turnId: 'turn-error', reason: 'error', error: { message: expect.stringContaining('boom'), code: 'CLAUDE_CODE_ERROR_DURING_EXECUTION' } })
+  })
+
+  it('switches model, effort and permission mode', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const setModel = session.setModel?.bind(session)
+    const configure = session.configure?.bind(session)
+    if (setModel === undefined || configure === undefined) throw new Error('missing control methods')
+    await expect(setModel('missing')).rejects.toThrow(/unknown Claude Code model/)
+    await setModel('sonnet', 'low')
+    let info = await session.describe()
+    expect(info.config).toMatchObject({ model: 'sonnet', reasoningEffort: 'low' })
+    expect(runtime.queries[0]!.setModelCalls).toEqual(['sonnet'])
+    expect(runtime.queries[0]!.flagCalls).toEqual([{ effortLevel: 'low' }, { effortLevel: 'low' }])
+    await setModel('sonnet', undefined)
+    info = await session.describe()
+    expect(info.config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
+    expect(runtime.queries[0]!.flagCalls).toEqual([{ effortLevel: 'low' }, { effortLevel: 'low' }])
+    await configure({ mode: 'plan' })
+    expect(runtime.queries[0]!.permissionModes).toEqual(['plan'])
+    expect((await session.describe()).config.mode).toBe('plan')
+    await configure({ mode: null })
+    expect(runtime.queries[0]!.permissionModes).toEqual(['plan', 'default'])
+    expect((await session.describe()).config.mode).toBe('default')
+    await expect(configure({ mode: 'bypassPermissions' })).rejects.toThrow(/unknown Claude Code mode/)
+    await expect(configure({ providerOptions: { x: true } })).rejects.toThrow(/provider options/)
+  })
+
+  it('resumes, forks, reverts and rejects missing native handles', async () => {
+    const adapter = adapterFor(new FakeRuntime())
+    await expect(adapter.openSession(makeLaunch(new MemoryPersistence(), { origin: { kind: 'resume' } })))
+      .rejects.toThrow(/handle is missing/)
+    const parent = nativePersistence('parent-native')
+    const resumeRuntime = new FakeRuntime()
+    const resumeStore = new MemoryPersistence(parent)
+    const resumed = track(await adapterFor(resumeRuntime).openSession(makeLaunch(resumeStore, { origin: { kind: 'resume' } })))
+    expect(runtimeOptions(resumeRuntime).resume).toBe('parent-native')
+    expect(runtimeOptions(resumeRuntime).sessionId).toBeUndefined()
+    expect(resumeStore.writes).toEqual([])
+    const forkRuntime = new FakeRuntime()
+    const forkStore = new MemoryPersistence(parent)
+    const fork = track(await adapterFor(forkRuntime).openSession(makeLaunch(forkStore, {
+      origin: { kind: 'fork', parentSessionId: 'hub-parent' },
+    })))
+    const forkOptions = runtimeOptions(forkRuntime)
+    expect(forkOptions.resume).toBe('parent-native')
+    expect(forkOptions.forkSession).toBe(true)
+    expect(forkOptions.resumeSessionAt).toBeUndefined()
+    expect(forkOptions.sessionId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(forkStore.writes).toEqual([nativePersistence(forkOptions.sessionId!)])
+    await fork.describe()
+    const revertRuntime = new FakeRuntime()
+    const revertStore = new MemoryPersistence(parent)
+    const revert = track(await adapterFor(revertRuntime).openSession(makeLaunch(revertStore, {
+      origin: { kind: 'revert', parentSessionId: 'hub-parent', token: 'assistant-chain-uuid' },
+    })))
+    const revertOptions = runtimeOptions(revertRuntime)
+    expect(revertOptions.resume).toBe('parent-native')
+    expect(revertOptions.forkSession).toBe(true)
+    expect(revertOptions.resumeSessionAt).toBe('assistant-chain-uuid')
+    expect(revertStore.writes).toEqual([nativePersistence(revertOptions.sessionId!)])
+    await revert.describe()
+    await resumed.describe()
+  })
+
+  it('lists and imports native Claude Code sessions', async () => {
+    const runtime = new FakeRuntime()
+    runtime.listResult = [
+      { sessionId: 's1', summary: 'first session', customTitle: 'My title', cwd: '/work', firstPrompt: 'hello', lastModified: 1000 },
+      { sessionId: 's2', summary: 'other', cwd: '/work', lastModified: 2000 },
+      { sessionId: 's3', summary: 'no cwd', lastModified: 3000 },
+    ]
+    runtime.historyResult = [
+      { type: 'user', message: { role: 'user', content: 'hi' } },
+      { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'hello' }] } },
+      { type: 'system', message: { content: 'ignored' } },
+      { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'x' }] } },
+    ]
+    const adapter = adapterFor(runtime)
+    const summaries = await adapter.listSessions({ cwd: '/work', query: 'my title', limit: 10 })
+    expect(summaries).toEqual([{
+      persistence: nativePersistence('s1'),
+      cwd: '/work',
+      title: 'My title',
+      description: 'hello',
+      updatedAt: new Date(1000).toISOString(),
+    }])
+    await expect(adapter.readHistory(nativePersistence('s1'))).resolves.toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'hello' }] },
+    ])
+    runtime.historyResult = []
+    await expect(adapter.readHistory(nativePersistence('s1'))).rejects.toThrow(/no importable text history/)
+    await expect(adapter.readHistory({ version: 2, data: { sessionId: 's1' } })).rejects.toThrow(/unsupported/)
+  })
+})
+
+function runtimeOptions(runtime: FakeRuntime): Options {
+  const options = runtime.options[0]
+  if (options === undefined) throw new Error('runtime did not receive options')
+  return options
+}

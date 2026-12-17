@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Claude Code",
+    "description": "Discovers the local Claude Code CLI and hosts it as an ordinary DSH Session through Agent Hub with DSH tools, approvals, models and lifecycle."
+  }
+}

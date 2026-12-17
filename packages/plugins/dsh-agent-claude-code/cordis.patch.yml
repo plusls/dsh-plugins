@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-agent-claude-code
+      name: '@plusls/dsh-agent-claude-code'

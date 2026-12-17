@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Claude Code",
+    "description": "自动发现本机 Claude Code CLI，并通过 Agent Hub 接入为普通 DSH Session，复用 DSH 的工具、审批、模型与生命周期管理。"
+  }
+}

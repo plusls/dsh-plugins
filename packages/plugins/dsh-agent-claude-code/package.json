@@ -1,0 +1,65 @@
+{
+  "name": "@plusls/dsh-agent-claude-code",
+  "description": "基于 dsh-agent-hub 把本机 Claude Code 接入为普通 DSH Session 的 harness adapter 插件。",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib/index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "docs/FRAMEWORK-ISSUES.md"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-0",
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "prepare": "tsdown"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@plusls/dsh-agent-hub": "0.1.0"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.337",
+    "@anthropic-ai/sdk": "0.93.0",
+    "@deepseek-ai/dsh-brand": "^0.3.0-0",
+    "@deepseek-ai/schemastery": "^3.20.0",
+    "@modelcontextprotocol/sdk": "^1.31.0",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-agent": "catalog:",
+    "@deepseek-ai/dsh-agent-loop": "catalog:",
+    "@deepseek-ai/dsh-attachment-local": "catalog:",
+    "@deepseek-ai/dsh-commands": "catalog:",
+    "@deepseek-ai/dsh-llm": "catalog:",
+    "@deepseek-ai/dsh-session": "catalog:",
+    "@deepseek-ai/dsh-session-data-persisted": "catalog:",
+    "@deepseek-ai/dsh-session-persistence-jsonl": "catalog:",
+    "@deepseek-ai/dsh-session-projection": "catalog:",
+    "@deepseek-ai/dsh-session-store": "catalog:",
+    "@deepseek-ai/dsh-system-prompt": "catalog:",
+    "@deepseek-ai/dsh-tool-registry-native": "catalog:",
+    "@deepseek-ai/dsh-tools": "catalog:",
+    "@deepseek-ai/dsh-user-approval": "catalog:",
+    "@deepseek-ai/dsh-user-questions": "catalog:",
+    "@plusls/dsh-agent-hub": "workspace:*",
+    "tsdown": "catalog:"
+  }
+}
