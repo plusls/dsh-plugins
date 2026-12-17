@@ -1,28 +1,35 @@
 /** Claude Code HarnessSession：官方 Agent SDK 进程、事件翻译与 DSH 会话契约。 */
 
 import { randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type {
   EffortLevel,
+  HookInput,
+  HookJSONOutput,
   Options,
   PermissionMode,
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
-import type {
-  ContentBlock,
-  ExternalToolCall,
-  ExternalToolOutcome,
-  HarnessActivity,
-  HarnessConfigChanges,
-  HarnessConfigState,
-  HarnessEvent,
-  HarnessInput,
-  HarnessInputMode,
-  HarnessLaunch,
-  HarnessModel,
-  HarnessPersistence,
-  HarnessSendContext,
-  HarnessSession,
-  HarnessSessionInfo,
+import {
+  readSharedSkill,
+  type ContentBlock,
+  type ExternalToolCall,
+  type ExternalToolOutcome,
+  type HarnessActivity,
+  type HarnessConfigChanges,
+  type HarnessConfigState,
+  type HarnessEvent,
+  type HarnessInput,
+  type HarnessInputMode,
+  type HarnessLaunch,
+  type HarnessModel,
+  type HarnessPersistence,
+  type HarnessSendContext,
+  type HarnessSession,
+  type HarnessSessionInfo,
+  type HarnessSharedSkill,
 } from '@plusls/dsh-agent-hub'
 import type { ClaudeQuery, ClaudeRuntime } from './runtime.ts'
 import { isEffortLevel, isModeId, sessionCatalog } from './catalog.ts'
@@ -45,6 +52,36 @@ import {
 const PERSISTENCE_VERSION = 1
 // 外部 harness 自己执行与审批；只禁用原生子代理创建/控制入口，旧名由 SDK 别名映射。
 const DISALLOWED_CLAUDE_NATIVE_TOOLS = ['Agent', 'Workflow', 'ListAgents', 'SendMessage', 'SubagentHandback']
+// Claude Code 自带时间和工作区上下文机制，DSH 的 time-context 会重复；其余来源按顺序
+// 转发，保留工作区指令、runtime context、Agent Hub 快照与插件提醒（如任务板）。
+const SKIPPED_INPUT_SOURCE_KINDS = new Set(['time-context'])
+
+interface MountedSharedSkill {
+  readonly path: string
+  dispose: () => Promise<void>
+}
+
+async function mountSharedSkill(skill: HarnessSharedSkill): Promise<MountedSharedSkill> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(skill.name)) {
+    throw new TypeError('invalid shared DSH skill name: ' + JSON.stringify(skill.name))
+  }
+  const root = await mkdtemp(join(tmpdir(), 'dsh-agent-claude-code-skill-'))
+  const dispose = async (): Promise<void> => { await rm(root, { recursive: true, force: true }) }
+  try {
+    await mkdir(join(root, '.claude-plugin'))
+    await mkdir(join(root, 'skills', skill.name), { recursive: true })
+    await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({
+      name: 'dsh-agent-hub',
+      version: '0.1.0',
+      description: 'DeepSeek Harness shared skill provided by Agent Hub',
+    }) + '\n')
+    await writeFile(join(root, 'skills', skill.name, 'SKILL.md'), skill.content)
+    return { path: root, dispose }
+  } catch (error) {
+    await dispose()
+    throw error
+  }
+}
 
 export interface ClaudeSessionStart {
   readonly launch: HarnessLaunch
@@ -234,6 +271,8 @@ export class ClaudeCodeSession implements HarnessSession {
   private readonly lifetimeAbort = (): void => { void this.dispose() }
   private configValue: HarnessConfigState
   private activeTurn: ActiveTurn | undefined
+  private readonly disposeSharedSkill: () => Promise<void>
+  private reportedCwd: string
   private disposed = false
   private disposePromise: Promise<void> | undefined
   private readonly pumpDone: Promise<void>
@@ -249,6 +288,7 @@ export class ClaudeCodeSession implements HarnessSession {
     readonly nativeSessionId: string
     readonly catalog: HarnessSessionInfo['catalog']
     readonly config: HarnessConfigState
+    readonly disposeSharedSkill: () => Promise<void>
   }) {
     this.launch = init.launch
     this.query = init.query
@@ -261,6 +301,8 @@ export class ClaudeCodeSession implements HarnessSession {
     this.nativeSessionId = init.nativeSessionId
     this.catalog = init.catalog
     this.configValue = init.config
+    this.disposeSharedSkill = init.disposeSharedSkill
+    this.reportedCwd = init.launch.cwd
     this.pumpDone = this.runPump()
     if (this.signal.aborted) void this.dispose()
     else this.signal.addEventListener('abort', this.lifetimeAbort, { once: true })
@@ -329,6 +371,8 @@ export class ClaudeCodeSession implements HarnessSession {
     }
     let query: ClaudeQuery | undefined
     let session: ClaudeCodeSession | undefined
+    let mountedSkill: MountedSharedSkill | undefined
+    let pendingCwd: string | undefined
     const canUseTool = createCanUseTool(launch, {
       onPlanApproved: async () => {
         if (session === undefined) throw new Error('Claude Code session is not initialized yet')
@@ -338,6 +382,8 @@ export class ClaudeCodeSession implements HarnessSession {
     launch.signal.addEventListener('abort', abortInitializing, { once: true })
     try {
       await toolBridge.refresh()
+      const sharedSkill = await mountSharedSkill(readSharedSkill())
+      mountedSkill = sharedSkill
       const options: Options = {
         abortController: controller,
         pathToClaudeCodeExecutable: executable,
@@ -354,11 +400,23 @@ export class ClaudeCodeSession implements HarnessSession {
         mcpServers: {
           [TOOL_SERVER_NAME]: { type: 'sdk', name: TOOL_SERVER_NAME, instance: toolBridge.server },
         },
+        plugins: [{ type: 'local', path: sharedSkill.path }],
         tools: { type: 'preset', preset: 'claude_code' },
         disallowedTools: [...DISALLOWED_CLAUDE_NATIVE_TOOLS],
         permissionMode: initialMode,
         includePartialMessages: true,
         canUseTool,
+        hooks: {
+          CwdChanged: [{
+            hooks: [async (input: HookInput): Promise<HookJSONOutput> => {
+              if (input.hook_event_name === 'CwdChanged' && input.new_cwd.length > 0) {
+                if (session === undefined) pendingCwd = input.new_cwd
+                else session.reportCwd(input.new_cwd)
+              }
+              return { continue: true }
+            }],
+          }],
+        },
         stderr: appendStderr,
         persistSession: true,
         ...(writeHandle ? { sessionId: nativeSessionId } : {}),
@@ -398,8 +456,11 @@ export class ClaudeCodeSession implements HarnessSession {
         nativeSessionId,
         catalog,
         config,
+        disposeSharedSkill: () => sharedSkill.dispose(),
       })
+      mountedSkill = undefined
       launch.signal.removeEventListener('abort', abortInitializing)
+      if (pendingCwd !== undefined) session.reportCwd(pendingCwd)
       return session
     } catch (error: unknown) {
       launch.signal.removeEventListener('abort', abortInitializing)
@@ -407,6 +468,11 @@ export class ClaudeCodeSession implements HarnessSession {
       controller.abort(error)
       try { query?.close() } catch { /* 关闭失败不覆盖启动错误 */ }
       await toolBridge.close()
+      if (mountedSkill !== undefined) {
+        await mountedSkill.dispose().catch((cleanupError: unknown) => {
+          warn('claude-code: shared skill cleanup failed: ' + messageOfError(cleanupError))
+        })
+      }
       const tail = stderrTail.value.trim()
       const diagnostic = messageOfError(error) + (tail.length === 0 ? '' : '\nClaude Code stderr:\n' + tail.slice(-2000))
       throw new Error(`Claude Code session startup failed (${executable}, ${version}): ${diagnostic}`, { cause: error })
@@ -432,7 +498,13 @@ export class ClaudeCodeSession implements HarnessSession {
     if (mode === 'inject' && active !== undefined && active.turnId !== context.turnId) {
       throw new Error('Claude Code inject input belongs to another turn')
     }
-    const blocks = input.messages.flatMap(message => [...message.content])
+    const blocks = input.messages
+      .filter(message => !SKIPPED_INPUT_SOURCE_KINDS.has(message.source.kind))
+      .flatMap(message => [...message.content])
+    if (blocks.length === 0) {
+      if (mode === 'inject') return
+      throw new TypeError('Claude Code input contains no deliverable content after source filtering')
+    }
     if (mode === 'followup') await this.toolBridge.refresh()
     const content = await userContent(this.launch, blocks, this.signal)
     const id = randomUUID()
@@ -537,6 +609,13 @@ export class ClaudeCodeSession implements HarnessSession {
     return this.eventQueue
   }
 
+  /** 向 Hub 上报 Claude Code 主动切换后的会话工作目录；与上次目录相同时不重复发送。 */
+  reportCwd(cwd: string): void {
+    if (this.disposed || cwd === this.reportedCwd) return
+    this.reportedCwd = cwd
+    this.eventQueue.push({ type: 'cwd', cwd })
+  }
+
   dispose(): Promise<void> {
     return this.disposePromise ??= this.disposeNow()
   }
@@ -558,6 +637,11 @@ export class ClaudeCodeSession implements HarnessSession {
     await this.pumpDone.catch(() => undefined)
     await this.toolBridge.close()
     this.eventQueue.close()
+    try {
+      await this.disposeSharedSkill()
+    } catch (error: unknown) {
+      this.warn('claude-code: shared skill cleanup failed: ' + messageOfError(error))
+    }
   }
 
   private handleMessage(message: unknown): void {

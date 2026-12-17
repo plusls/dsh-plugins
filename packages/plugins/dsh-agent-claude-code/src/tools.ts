@@ -2,26 +2,20 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js'
-import type {
-  ContentBlock,
-  HarnessLaunch,
-  HarnessToolCall,
-  HarnessToolDefinition,
-  HarnessToolResult,
+import {
+  HARNESS_MCP_SERVER_NAME,
+  HARNESS_MCP_TOOL_PREFIX,
+  type ContentBlock,
+  type HarnessLaunch,
+  type HarnessToolDefinition,
 } from '@plusls/dsh-agent-hub'
 import { asRecord } from './record.ts'
 
-export const TOOL_SERVER_NAME = 'dsh'
-export const TOOL_PREFIX = 'mcp__' + TOOL_SERVER_NAME + '__'
+export const TOOL_SERVER_NAME = HARNESS_MCP_SERVER_NAME
+export const TOOL_PREFIX = HARNESS_MCP_TOOL_PREFIX
 
 const CALL_ID_META_KEY = 'claudecode/toolUseId'
 const SAFE_TOOL_NAME = /^[A-Za-z0-9_-]+$/
-const STEP_RETRY_ATTEMPTS = 50
-const STEP_RETRY_DELAY_MS = 20
-const TRANSIENT_STEP_ERROR_MESSAGES = new Set([
-  'harness tool call arrived outside an active step',
-  'harness tool call arrived outside an open step',
-])
 
 interface ToolListing {
   readonly definitions: readonly HarnessToolDefinition[]
@@ -84,54 +78,6 @@ function base64(data: Uint8Array): string {
   return Buffer.from(data).toString('base64')
 }
 
-function isTransientStepError(error: unknown): boolean {
-  return error instanceof Error && TRANSIENT_STEP_ERROR_MESSAGES.has(error.message)
-}
-
-async function delayForRetry(ms: number, signal: AbortSignal): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const onAbort = (): void => {
-      if (timer !== undefined) clearTimeout(timer)
-      reject(signal.reason instanceof Error ? signal.reason : new Error('tool call retry aborted'))
-    }
-    timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    signal.addEventListener('abort', onAbort, { once: true })
-    if (signal.aborted) onAbort()
-  })
-}
-
-export interface CallToolRetryOptions {
-  readonly attempts?: number
-  readonly delayMs?: number
-}
-
-/**
- * Hub 在处理前一条 assistant 事件时会关闭旧 step、等待 prepareStep 再开新 step（实测约 70-120ms），
- * 这期间到达的 MCP 工具请求会被 Hub 以 step 未就绪拒绝。这两个错误都发生在工具执行之前，
- * 短暂重试可以等 Hub 完成 step 切换；其余错误立即返回。
- */
-export async function callToolWithStepRetry(
-  launch: Pick<HarnessLaunch, 'tools'>,
-  request: HarnessToolCall,
-  options: CallToolRetryOptions = {},
-): Promise<HarnessToolResult> {
-  const attempts = options.attempts ?? STEP_RETRY_ATTEMPTS
-  const delayMs = options.delayMs ?? STEP_RETRY_DELAY_MS
-  for (let attempt = 1; ; attempt++) {
-    request.signal.throwIfAborted()
-    try {
-      return await launch.tools.callTool(request)
-    } catch (error: unknown) {
-      if (attempt >= attempts || !isTransientStepError(error)) throw error
-      await delayForRetry(delayMs, request.signal)
-    }
-  }
-}
-
 export class LaunchToolBridge {
   private readonly mcp: McpServer
   private listing: ToolListing = buildListing([])
@@ -190,7 +136,8 @@ export class LaunchToolBridge {
       const original = this.listing.originalByWire.get(wireName)
       if (original === undefined) throw new Error('unknown DSH tool ' + JSON.stringify(wireName))
       const callId = metaCallId(extra, request)
-      const result = await callToolWithStepRetry(this.launch, {
+      signal.throwIfAborted()
+      const result = await this.launch.tools.callTool({
         callId,
         name: original,
         arguments: JSON.stringify(request.params.arguments ?? {}),

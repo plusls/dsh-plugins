@@ -1,25 +1,28 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Options, PermissionMode, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { readFile, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { CwdChangedHookInput, Options, PermissionMode, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type {
-  ContentBlock,
-  HarnessAttachments,
-  HarnessCatalogInfo,
-  HarnessEvent,
-  HarnessInput,
-  HarnessInteractionRequest,
-  HarnessInteractionResponse,
-  HarnessInteractions,
-  HarnessLaunch,
-  HarnessLaunchConfig,
-  HarnessLaunchOrigin,
-  HarnessPersistence,
-  HarnessPersistenceStore,
-  HarnessSession,
-  HarnessToolCall,
-  HarnessToolDefinition,
-  HarnessToolResult,
-  HarnessToolServer,
+import {
+  readSharedSkill,
+  type ContentBlock,
+  type HarnessAttachments,
+  type HarnessCatalogInfo,
+  type HarnessEvent,
+  type HarnessInput,
+  type HarnessInteractionRequest,
+  type HarnessInteractionResponse,
+  type HarnessInteractions,
+  type HarnessLaunch,
+  type HarnessLaunchConfig,
+  type HarnessLaunchOrigin,
+  type HarnessPersistence,
+  type HarnessPersistenceStore,
+  type HarnessSession,
+  type HarnessToolCall,
+  type HarnessToolDefinition,
+  type HarnessToolResult,
+  type HarnessToolServer,
 } from '@plusls/dsh-agent-hub'
 import { validateAdapter, validateSession } from '../../dsh-agent-hub/src/host/models.ts'
 import { ClaudeCodeAdapter } from '../src/adapter.ts'
@@ -74,9 +77,11 @@ class FakeQuery implements ClaudeQuery {
   interruptCalls = 0
   closed = false
 
-  constructor(private readonly init: unknown) {}
+  constructor(private readonly init: unknown, private readonly initError?: Error) {}
 
-  initializationResult(): Promise<unknown> { return Promise.resolve(this.init) }
+  initializationResult(): Promise<unknown> {
+    return this.initError === undefined ? Promise.resolve(this.init) : Promise.reject(this.initError)
+  }
 
   setModel(model?: string): Promise<void> {
     this.setModelCalls.push(model)
@@ -113,14 +118,17 @@ class FakeRuntime implements ClaudeRuntime {
   readonly options: Options[] = []
   readonly inputs: SDKUserMessage[] = []
   init: unknown = INIT
+  initError: Error | undefined = undefined
+  onQuery: ((options: Options) => void) | undefined = undefined
   listResult: ClaudeSessionSummary[] = []
   historyResult: ClaudeHistoryEntry[] = []
 
   query(params: Parameters<ClaudeRuntime['query']>[0]): ClaudeQuery {
     if (params.options === undefined) throw new Error('missing options')
     this.options.push(params.options)
+    this.onQuery?.(params.options)
     if (typeof params.prompt === 'string') throw new Error('expected streaming input')
-    const fake = new FakeQuery(this.init)
+    const fake = new FakeQuery(this.init, this.initError)
     this.queries.push(fake)
     void this.consume(params.prompt)
     return fake
@@ -269,6 +277,17 @@ function textInput(text: string): HarnessInput {
   return {
     type: 'message',
     messages: [{ content: [{ type: 'text', text }], source: { kind: 'user' } }],
+  }
+}
+
+function cwdHookInput(sessionId: string, oldCwd: string, newCwd: string): CwdChangedHookInput {
+  return {
+    hook_event_name: 'CwdChanged',
+    session_id: sessionId,
+    transcript_path: '/tmp/transcript.jsonl',
+    cwd: newCwd,
+    old_cwd: oldCwd,
+    new_cwd: newCwd,
   }
 }
 
@@ -892,6 +911,35 @@ describe('Claude Code adapter', () => {
     await interrupt
   })
 
+  it('reports Claude Code working directory changes as Hub cwd events', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    const matchers = runtime.options[0]?.hooks?.CwdChanged
+    expect(matchers).toHaveLength(1)
+    const callback = matchers?.[0]?.hooks[0]
+    if (callback === undefined) throw new Error('missing CwdChanged hook')
+    const options = { signal: new AbortController().signal }
+    expect(await callback(cwdHookInput('session-id', '/tmp', '/tmp/next'), undefined, options)).toEqual({ continue: true })
+    expect(await nextEvent(iterator, 'cwd event')).toEqual({ type: 'cwd', cwd: '/tmp/next' })
+    await callback(cwdHookInput('session-id', '/tmp/next', '/tmp/next'), undefined, options)
+    await callback(cwdHookInput('session-id', '/tmp/next', '/tmp/third'), undefined, options)
+    expect(await nextEvent(iterator, 'second cwd event')).toEqual({ type: 'cwd', cwd: '/tmp/third' })
+  })
+
+  it('replays a working directory change reported during initialization', async () => {
+    const runtime = new FakeRuntime()
+    runtime.onQuery = (options) => {
+      const callback = options.hooks?.CwdChanged?.[0]?.hooks[0]
+      if (callback !== undefined) {
+        void callback(cwdHookInput('session-id', '/tmp', '/tmp/restored'), undefined, { signal: new AbortController().signal })
+      }
+    }
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    expect(await nextEvent(iterator, 'initial cwd event')).toEqual({ type: 'cwd', cwd: '/tmp/restored' })
+  })
+
   it('maps image input through launch attachments', async () => {
     const runtime = new FakeRuntime()
     const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
@@ -905,6 +953,69 @@ describe('Claude Code adapter', () => {
       role: 'user',
       content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AQID' } }],
     })
+  })
+
+  it('mounts the Hub shared DSH skill as a temporary Claude Code plugin', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const plugins = runtime.options[0]?.plugins
+    expect(plugins).toHaveLength(1)
+    const plugin = plugins?.[0]
+    if (plugin?.type !== 'local') throw new Error('expected one local Claude Code plugin')
+    const manifest: unknown = JSON.parse(await readFile(join(plugin.path, '.claude-plugin', 'plugin.json'), 'utf8'))
+    expect(manifest).toEqual(expect.objectContaining({ name: 'dsh-agent-hub' }))
+    const skill = await readFile(join(plugin.path, 'skills', 'dsh', 'SKILL.md'), 'utf8')
+    expect(skill).toBe(readSharedSkill().content)
+    await session.dispose()
+    await expect(stat(plugin.path)).rejects.toThrow()
+  })
+
+  it('cleans up the temporary shared skill plugin when startup fails', async () => {
+    const runtime = new FakeRuntime()
+    runtime.initError = new Error('init failed')
+    await expect(adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence()))).rejects.toThrow(/init failed/)
+    const plugin = runtime.options[0]?.plugins?.[0]
+    if (plugin?.type !== 'local') throw new Error('expected one local Claude Code plugin')
+    await expect(stat(plugin.path)).rejects.toThrow()
+  })
+
+  it('skips time-context input while forwarding other DSH source kinds in order', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    await session.send({
+      type: 'message',
+      messages: [
+        { content: [{ type: 'text', text: 'clock' }], source: { kind: 'time-context' } },
+        { content: [{ type: 'text', text: 'from user' }], source: { kind: 'user' } },
+        { content: [{ type: 'text', text: 'workspace rules' }], source: { kind: 'agent-instructions' } },
+        { content: [{ type: 'text', text: 'runtime fact' }], source: { kind: 'runtime-context' } },
+        { content: [{ type: 'text', text: 'hub snapshot' }], source: { kind: 'agent-hub-context', form: 'snapshot', sections: [] } },
+        { content: [{ type: 'text', text: 'task reminder' }], source: { kind: 'timeline-reminder' } },
+      ],
+    }, 'followup', { turnId: 'turn-sources' })
+    await waitFor(() => runtime.inputs.length === 1, 'source input')
+    expect(runtime.inputs[0]!.message).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'from user' },
+        { type: 'text', text: 'workspace rules' },
+        { type: 'text', text: 'runtime fact' },
+        { type: 'text', text: 'hub snapshot' },
+        { type: 'text', text: 'task reminder' },
+      ],
+    })
+  })
+
+  it('drops filtered time-context inject input and rejects empty followup input', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const clockOnly: HarnessInput = {
+      type: 'message',
+      messages: [{ content: [{ type: 'text', text: 'clock' }], source: { kind: 'time-context' } }],
+    }
+    await session.send(clockOnly, 'inject', { turnId: 'turn-inject' })
+    expect(runtime.inputs).toHaveLength(0)
+    await expect(session.send(clockOnly, 'followup', { turnId: 'turn-empty' })).rejects.toThrow(/deliverable content/)
   })
 
   it('keeps one DSH turn while Claude Code drains queued steer turns', async () => {
