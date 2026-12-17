@@ -23,7 +23,6 @@ import {
   beginHubPendingCheckout,
   createHubCheckoutSession,
   setHubCheckoutArchived,
-  type HubState,
   type HubWorkspaceView,
 } from './api.ts'
 import {
@@ -31,7 +30,6 @@ import {
   attentionSessions,
   buildSidebarTree,
   mainViewSessionIds,
-  sessionForkable,
   useHubData,
   type AttentionSessionView,
   type AttentionView,
@@ -40,6 +38,7 @@ import {
 import {
   checkoutMenuTarget,
   hubSessionMenuTarget,
+  workspaceMenuTarget,
   type ContextMenuOpenerHook,
   type ContextMenuOpenerHooks,
 } from './context-menu-targets.ts'
@@ -203,8 +202,6 @@ interface AttentionProps {
   readonly useContextMenu: UseContextMenu
   readonly useContextMenuOpener: ContextMenuOpenerHook
   readonly renderFactorySlot: PropsRenderFactories['renderFactorySlot']
-  readonly hub: HubState | undefined
-  readonly pinnedSessionIds: readonly string[]
 }
 
 interface AttentionRowProps {
@@ -217,14 +214,12 @@ interface AttentionRowProps {
   readonly useContextMenu: UseContextMenu
   readonly useContextMenuOpener: ContextMenuOpenerHook
   readonly renderFactorySlot: PropsRenderFactories['renderFactorySlot']
-  readonly hub: HubState | undefined
-  readonly pinnedSessionIds: readonly string[]
 }
 
 function AttentionRow(props: AttentionRowProps): ReactNode {
   const {
     entry, kind, checkoutLabel, now, t, openSession, useContextMenu, useContextMenuOpener,
-    renderFactorySlot, hub, pinnedSessionIds,
+    renderFactorySlot,
   } = props
   const { getTriggerProps } = useContextMenu()
   const menuOpener = useId()
@@ -232,9 +227,6 @@ function AttentionRow(props: AttentionRowProps): ReactNode {
   const target = hubSessionMenuTarget({
     sessionId: entry.id,
     displayTitle: entry.title,
-    forkable: sessionForkable(hub, entry.id),
-    unread: entry.unread,
-    pinned: pinnedSessionIds.includes(entry.id),
   })
   const triggerProps = getTriggerProps(target, undefined, menuOpener)
   const displayTitle = entry.title.length === 0 ? t('untitled') : entry.title
@@ -282,13 +274,13 @@ function AttentionRow(props: AttentionRowProps): ReactNode {
 
 function AttentionQueue(props: AttentionProps): ReactNode {
   const {
-    attention, t, now, openSession, useContextMenu, useContextMenuOpener, renderFactorySlot, hub, pinnedSessionIds,
+    attention, t, now, openSession, useContextMenu, useContextMenuOpener, renderFactorySlot,
   } = props
   const [runningOpen, setRunningOpen] = useState(false)
   if (attention.waiting.length === 0 && attention.running.length === 0) return null
   const checkoutLabel = (entry: AttentionSessionView): string => entry.checkoutTitle ?? t('ungrouped')
   const rowProps = {
-    t, now, openSession, useContextMenu, useContextMenuOpener, renderFactorySlot, hub, pinnedSessionIds,
+    t, now, openSession, useContextMenu, useContextMenuOpener, renderFactorySlot,
   }
   return (
     <section className='ahb-hubAttention' aria-label={t('attention')}>
@@ -516,6 +508,20 @@ function SidebarGroup(props: SidebarGroupProps): ReactNode {
   } = props
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const { getTriggerProps } = useContextMenu()
+  const menuOpener = useId()
+  const menuOpen = useContextMenuOpener(opener => opener === menuOpener)
+  const workspaceTarget = workspace === undefined
+    ? undefined
+    : workspaceMenuTarget({
+      workspaceId: workspace.id,
+      title: workspace.title,
+      displayTitle: title,
+      path: workspace.path,
+    })
+  const triggerProps = workspaceTarget === undefined
+    ? {}
+    : getTriggerProps(workspaceTarget, { tabIndex: -1 }, menuOpener)
   const startNewCheckout = async (): Promise<void> => {
     if (workspace === undefined || busy) return
     if (!expanded) onToggle()
@@ -531,7 +537,7 @@ function SidebarGroup(props: SidebarGroupProps): ReactNode {
     }
   }
   const header = (
-    <div className='ahb-hubWorkspaceHeader'>
+    <div className='ahb-hubWorkspaceHeader' data-menu-open={menuOpen || undefined} {...triggerProps}>
       <button type='button' className='ahb-hubWorkspaceToggle' aria-expanded={expanded}
         onClick={onToggle}>
         <span className='ahb-hubWorkspaceFolder'>
@@ -542,16 +548,26 @@ function SidebarGroup(props: SidebarGroupProps): ReactNode {
         <StatusBadges waitingCount={waitingCount} runningCount={runningCount}
           unreadCount={unreadCount} failedCount={failedCount} t={t} />
       </button>
-      {workspace === undefined || showArchived
+      {workspace === undefined
         ? null
         : (
           <span className='ahb-hubRowActions'>
-            <Button variant='ghost' size='sm' className='ahb-hubHeaderAction' disabled={busy}
-              aria-label={t('newCheckoutInWorkspace', { name: title })}
-              title={t('newCheckoutInWorkspace', { name: title })}
-              onClick={() => { void startNewCheckout() }}>
-              <IconNewChatOutlineRegular size={14} />
-            </Button>
+            {workspaceTarget === undefined ? null : renderFactorySlot('contextMenu.button', {
+              target: workspaceTarget,
+              label: t('workspaceActionsAria', { name: title }),
+              size: 'row',
+              opener: menuOpener,
+            })}
+            {showArchived
+              ? null
+              : (
+                <Button variant='ghost' size='sm' className='ahb-hubHeaderAction' disabled={busy}
+                  aria-label={t('newCheckoutInWorkspace', { name: title })}
+                  title={t('newCheckoutInWorkspace', { name: title })}
+                  onClick={() => { void startNewCheckout() }}>
+                  <IconNewChatOutlineRegular size={14} />
+                </Button>
+              )}
           </span>
         )}
     </div>
@@ -572,6 +588,7 @@ function SidebarGroup(props: SidebarGroupProps): ReactNode {
             )}
             openDelayMs={800}
             grouped
+            disabled={menuOpen}
             copyText={workspace.path}
             copyLabel={t('copy')}
             copiedLabel={t('copied')}
@@ -725,8 +742,7 @@ function AgentHubSidebarContent(props: AgentHubSidebarProps): ReactNode {
       {showArchived ? null : (
         <AttentionQueue attention={attention} t={t} now={now} openSession={openSession}
           useContextMenu={useContextMenu} useContextMenuOpener={useContextMenuOpener}
-          renderFactorySlot={renderFactorySlot}
-          hub={data.hub} pinnedSessionIds={workspaces.pinnedSessionIds} />
+          renderFactorySlot={renderFactorySlot} />
       )}
       <div className='ahb-hubSidebarBody'>
         {tree === undefined

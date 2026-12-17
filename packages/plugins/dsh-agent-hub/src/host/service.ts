@@ -1,8 +1,6 @@
 /** Agent Hub 宿主服务：Cordis 门面，平级组合注册表、关系存储、发布器、Checkout、生命周期与工具。 */
 
 import { Context, Service } from '@deepseek-ai/cordis'
-import { brandString } from '@deepseek-ai/dsh-brand'
-import type { SessionId } from '@deepseek-ai/dsh-session'
 import { HubRelations, hubDomainSpec, type CheckoutRecord, type HubDomain } from './relations.ts'
 import { PendingCheckouts } from './pending-checkouts.ts'
 import { installWorkspaceArchiveBridge, type WorkspaceArchiveBridge } from './workspace-archive-bridge.ts'
@@ -430,17 +428,9 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     return this.host.ctx.get('workspaceRegistry')
   }
 
-  /** 只允许取消受 Hub 管理的 live HubAgent，避免越界中断普通原生会话。 */
+  /** 取消受 Hub 管理且当前存活的会话，避免越界中断未绑定 Checkout 的原生会话。 */
   cancelAgent(sessionId: string): void {
-    const id = brandString<SessionId>(sessionId)
-    const agent = this.publisher?.hubAgent(id)
-    if (agent === undefined) {
-      if (this.host.ctx.agents.get(id) !== undefined) {
-        throw new Error('session is not an Agent Hub agent: ' + sessionId)
-      }
-      throw new Error('agent is not running: ' + sessionId)
-    }
-    agent.cancel({ kind: 'user' })
+    this.requireOperations().cancelAgent(sessionId)
   }
 }
 

@@ -28,7 +28,7 @@ import {
   type HarnessProviderOptions,
 } from '../shared/contract.ts'
 import type { RegisteredAdapterInfo } from './models.ts'
-import type { CheckoutRecord, SessionAdapterConfig } from '../shared/schema/storage.ts'
+import type { CheckoutRecord, SessionAdapterConfig, StoredSessionRecord } from '../shared/schema/storage.ts'
 import type { HubRelations } from './relations.ts'
 import type { LiveAgentPublisher } from './live-agent-publisher.ts'
 import type { CheckoutManager } from './checkout-manager.ts'
@@ -171,6 +171,18 @@ export function requireSessionCheckout(relations: HubRelations, sessionId: strin
   const checkout = relations.checkoutOfSession(sessionId)
   if (checkout === undefined) throw new Error('session has no checkout binding: ' + sessionId)
   return checkout
+}
+
+/** 管理工具只有处理绑定了 Checkout 的会话；记录和 Checkout 必须同时存在。 */
+export function requireManagedSession(
+  relations: HubRelations,
+  sessionId: string,
+): { readonly record: StoredSessionRecord; readonly checkout: CheckoutRecord } {
+  const record = relations.sessionRecord(sessionId)
+  if (record === undefined) throw new Error('session has no checkout binding: ' + sessionId)
+  const checkout = relations.checkout(record.checkout_id)
+  if (checkout === undefined) throw new Error('session checkout is missing: ' + sessionId)
+  return { record, checkout }
 }
 
 export function hubAgentSummaryOf(

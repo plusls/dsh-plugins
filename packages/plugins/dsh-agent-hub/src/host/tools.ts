@@ -131,14 +131,14 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   }))
   ctx.tools.register(defineTool({
     name: 'hub_list_agents',
-    description: 'List Agent Hub agents, including live and cold Hub sessions. Archived entries are hidden unless includeArchived is true. Use filters and cursor paging as the result set grows.',
+    description: 'List managed Agent Hub sessions, including Hub adapter sessions and native DSH sessions bound to a checkout. Native sessions have adapterId null. Archived entries are hidden unless includeArchived is true. Use filters and cursor paging as the result set grows.',
     parameters: {
       statuses: {
         type: 'array',
         items: { type: 'string', enum: ['running', 'idle', 'cold'] },
         description: 'Optional status filter: running, idle, or cold.',
       },
-      adapterId: { type: 'string', description: 'Only return agents using this adapter.' },
+      adapterId: { type: 'string', description: 'Only return agents using this harness adapter; native DSH sessions are excluded when set.' },
       checkoutId: { type: 'string', description: 'Only return agents bound to this checkout.' },
       includeArchived: { type: 'boolean', description: 'Include archived agents when true; defaults to false.' },
       limit: { type: 'number', description: 'Maximum entries to return; defaults to 50, max 200.' },
@@ -161,7 +161,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   }))
   ctx.tools.register(defineTool({
     name: 'hub_session_state',
-    description: 'Read one Agent Hub session identity, status, working directory, timestamps, and current configuration.',
+    description: 'Read one managed session identity, status, working directory, timestamps, and current configuration. Native DSH sessions bound to a checkout report adapterId null and their model and permission preset.',
     parameters: {
       sessionId: { type: 'string', required: true, description: 'Agent Hub session id.' },
     },
@@ -172,7 +172,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   }))
   ctx.tools.register(defineTool({
     name: 'hub_session_activity',
-    description: 'Read recent meaningful activity for one Agent Hub session: user or agent messages, assistant text replies, external tool call summaries, and turn-end events.',
+    description: 'Read recent meaningful activity for one managed session: user or agent messages, assistant text replies, tool call summaries, and turn-end events. Supports both Hub adapter sessions and bound native DSH sessions.',
     parameters: {
       sessionId: { type: 'string', required: true, description: 'Agent Hub session id.' },
       limit: { type: 'number', description: 'Maximum entries to return; defaults to 20, max 100.' },
@@ -188,14 +188,14 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   }))
   ctx.tools.register(defineTool({
     name: 'hub_configure_agent',
-    description: 'Change the title or runtime configuration (model, reasoning effort, mode, provider options) of an Agent Hub session. Runtime changes resume a cold session when needed.',
+    description: 'Change the title or runtime configuration of a managed session. For Hub adapter sessions: model, reasoning effort, mode, and provider options. For bound native DSH sessions: title, model, reasoning effort, and permission preset via mode; providerOptions is rejected. Runtime changes resume a cold session when needed.',
     parameters: {
       sessionId: { type: 'string', required: true, description: 'Agent Hub session id.' },
       title: { type: 'string', description: 'New non-empty session title.' },
-      model: { type: 'string', description: 'New harness model id; requires adapter model switching.' },
+      model: { type: 'string', description: 'New model id; for bound native DSH sessions use <provider>/<model> to switch provider, or a model id within the current provider.' },
       reasoningEffort: { type: 'string', description: 'New reasoning effort id for the selected or current model.' },
-      mode: { type: 'string', description: 'New harness mode id; omit to keep the current mode.' },
-      providerOptions: { type: 'string', description: 'JSON object replacing all provider options.' },
+      mode: { type: 'string', description: 'New harness mode id for adapter sessions, or DSH permission preset name for native sessions.' },
+      providerOptions: { type: 'string', description: 'JSON object replacing all provider options; rejected for native DSH sessions.' },
     },
     output: stringOutput(),
     async execute(args) {
@@ -212,7 +212,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   }))
   ctx.tools.register(defineTool({
     name: 'hub_revert_agent',
-    description: 'Revert an Agent Hub Session conversation at a user or assistant message by forking a new DSH Session; the original log stays immutable.',
+    description: 'Revert a Hub adapter session conversation at a user or assistant message by forking a new DSH Session; the original log stays immutable. Native DSH sessions are rejected.',
     parameters: {
       sessionId: { type: 'string', required: true, description: 'Source Agent Hub session id.' },
       messageId: { type: 'string', required: true, description: 'User or assistant message id to revert at.' },
@@ -311,7 +311,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   }))
   ctx.tools.register(defineTool({
     name: 'hub_send_message',
-    description: 'Send a follow-up message to an Agent Hub session. Cold Hub sessions are resumed first. activeTurnBehavior controls queue, steer, or interrupt handling while the target is running.',
+    description: 'Send a follow-up message to a managed session, including Hub adapter sessions and native DSH sessions bound to a checkout. Cold sessions are resumed first. activeTurnBehavior controls queue, steer, or interrupt handling while the target is running.',
     parameters: {
       sessionId: { type: 'string', required: true, description: 'Target Agent Hub session id.' },
       text: { type: 'string', required: true, description: 'Message text.' },
@@ -336,7 +336,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   }))
   ctx.tools.register(defineTool({
     name: 'hub_cancel_agent',
-    description: 'Cancel the active turn of a live Agent Hub agent; the session and harness process stay alive.',
+    description: 'Cancel the active turn of a live managed session (Hub adapter or bound native DSH session); the session stays alive.',
     parameters: {
       sessionId: { type: 'string', required: true, description: 'Target agent session id.' },
     },

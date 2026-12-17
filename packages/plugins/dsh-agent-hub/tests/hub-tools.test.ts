@@ -608,7 +608,7 @@ describe('agent hub tools', () => {
     }
   })
 
-  it('hub_cancel_agent rejects non-Hub native sessions and cancels running Hub agents', async () => {
+  it('hub_cancel_agent rejects unbound native sessions and cancels running Hub agents', async () => {
     const root = await workspaceDir()
     const { adapter, held } = createHoldingAdapter()
     const mounted = await mount(root, adapter)
@@ -619,7 +619,7 @@ describe('agent hub tools', () => {
         await native.started
         expect(native.handle.agent.status).toBe('running')
         expect(await callHubToolError(mounted.ctx, 'hub_cancel_agent', { sessionId: String(nativeId) }))
-          .toContain('not an Agent Hub agent')
+          .toContain('no checkout binding')
         expect(native.handle.agent.status).toBe('running')
       } finally {
         await native.handle.dispose()

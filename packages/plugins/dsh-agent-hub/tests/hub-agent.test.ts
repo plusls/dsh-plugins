@@ -1617,7 +1617,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     })
   })
 
-  it('cancelAgent rejects non-Hub native sessions while cancelling running Hub agents', async () => {
+  it('cancelAgent rejects unbound native sessions while cancelling running Hub agents', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
     adapter.behavior = (session, input, _mode, context) => {
@@ -1631,7 +1631,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       try {
         await native.started
         expect(native.handle.agent.status).toBe('running')
-        expect(() => ctx.agentHub.cancelAgent(String(nativeId))).toThrow(/not an Agent Hub agent/)
+        expect(() => ctx.agentHub.cancelAgent(String(nativeId))).toThrow(/no checkout binding/)
         expect(native.handle.agent.status).toBe('running')
       } finally {
         await native.handle.dispose()
@@ -1642,7 +1642,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       ctx.agentHub.cancelAgent(summary.sessionId)
       await agent.whenIdle()
       expect(agent.status).toBe('idle')
-      expect(() => ctx.agentHub.cancelAgent('missing-session')).toThrow(/not running/)
+      expect(() => ctx.agentHub.cancelAgent('missing-session')).toThrow(/no checkout binding/)
     } finally {
       await ctx.fiber.dispose()
     }

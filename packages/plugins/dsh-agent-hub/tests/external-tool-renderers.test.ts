@@ -122,6 +122,19 @@ describe('external tool display models', () => {
       status: 'cancelled',
       outputText: 'partial',
       errorText: null,
+      terminal: { command: 'echo hi', cwd: null, exitCode: undefined },
+    })
+    const completedUnknownExit = shellView({
+      id: 'call-1',
+      kind: 'shell',
+      kindVersion: 1,
+      outcome: { status: 'completed', output: 'ok', error: null, truncated: false },
+      data: { exitCode: null },
+    })
+    expect(externalToolDisplayModel(completedUnknownExit)).toMatchObject({
+      status: 'completed',
+      state: 'ok',
+      terminal: { command: 'echo hi', cwd: null, exitCode: undefined },
     })
   })
 

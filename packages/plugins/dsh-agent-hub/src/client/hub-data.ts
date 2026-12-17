@@ -63,15 +63,6 @@ export function hubSessionCold(hub: HubState | undefined, sessionId: string): bo
   return !hub.agents.some(agent => agent.sessionId === sessionId)
 }
 
-/** 判断某个会话是否允许发起 DSH 原生 fork：普通会话允许，Hub 会话取决于对应 adapter 能力。 */
-export function sessionForkable(hub: HubState | undefined, sessionId: string): boolean {
-  if (!isHubSessionId(sessionId)) return true
-  if (hub === undefined) return false
-  const adapterId = hubSessionAdapter(hub, sessionId)?.adapterId
-  if (adapterId === undefined) return false
-  return hub.adapters.find(adapter => adapter.id === adapterId)?.capabilities.fork === true
-}
-
 /** 与 DSH client/directories 的 selectSessionDirectory 一致；该工具子路径未发布到模块表，需本地内联。 */
 function projectedString(values: object | undefined, key: string): string | undefined {
   if (values === undefined) return undefined

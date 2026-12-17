@@ -1,8 +1,6 @@
 /** Session Panel 的 Checkout section：当前 Checkout 概览与成员 Agent 列表，交互对齐原生 Subagents 面板。 */
 
-import { useEffect, useState, type ReactNode } from 'react'
-import { brandString } from '@deepseek-ai/dsh-brand'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import type { InjectFace, PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionPanelSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import { HoverCardGroup, IconBranchOutlineRegular, IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -10,7 +8,7 @@ import { createHubCheckoutSession } from './api.ts'
 import { CheckoutSessionRow } from './CheckoutSessionRow.tsx'
 import { checkoutMenuTarget, type ContextMenuOpenerHooks } from './context-menu-targets.ts'
 import { ErrorBanner } from './ErrorBanner.tsx'
-import { checkoutDisplayTitle, mainViewSessionIds, sessionEntries, sessionForkable, useHubData } from './hub-data.ts'
+import { checkoutDisplayTitle, mainViewSessionIds, sessionEntries, useHubData } from './hub-data.ts'
 import { CHECKOUT_SECTION_STYLES } from './styles.ts'
 import { useNow } from './use-now.ts'
 
@@ -47,6 +45,8 @@ function CheckoutSectionBody(props: AgentHubCheckoutSectionProps): ReactNode {
   const [error, setError] = useState<string | undefined>(undefined)
   const [unfolded, setUnfolded] = useState(false)
   const { getTriggerProps } = useContextMenu()
+  const menuOpener = useId()
+  const menuOpen = useContextMenuOpener(opener => opener === menuOpener)
   useEffect(() => { setUnfolded(false) }, [checkout?.id])
   if (hidden) return null
   if (checkout === undefined) {
@@ -91,21 +91,19 @@ function CheckoutSectionBody(props: AgentHubCheckoutSectionProps): ReactNode {
       setBusy(false)
     }
   }
-  const checkoutTriggerProps = getTriggerProps(
-    checkoutMenuTarget({
-      checkoutId: checkout.id,
-      title: checkout.title,
-      displayTitle: title,
-      path: checkout.path,
-      kind: checkout.kind,
-      archived: checkout.archived,
-    }),
-    { tabIndex: -1 },
-  )
+  const checkoutTarget = checkoutMenuTarget({
+    checkoutId: checkout.id,
+    title: checkout.title,
+    displayTitle: title,
+    path: checkout.path,
+    kind: checkout.kind,
+    archived: checkout.archived,
+  })
+  const checkoutTriggerProps = getTriggerProps(checkoutTarget, { tabIndex: -1 }, menuOpener)
   return (
     <div className='ahb-checkoutSection'>
       <style>{CHECKOUT_SECTION_STYLES}</style>
-      <div data-session-panel-row='checkout' {...checkoutTriggerProps}>
+      <div data-session-panel-row='checkout' data-menu-open={menuOpen || undefined} {...checkoutTriggerProps}>
         <span data-row-part='body'>
           <span data-row-part='icon'>
             <span className='ahb-checkoutIcon'><IconBranchOutlineRegular size={16} /></span>
@@ -116,6 +114,12 @@ function CheckoutSectionBody(props: AgentHubCheckoutSectionProps): ReactNode {
           </span>
         </span>
         <span data-row-part='menu'>
+          {renderFactorySlot('contextMenu.button', {
+            target: checkoutTarget,
+            label: t('checkoutActionsAria', { name: title }),
+            size: 'row',
+            opener: menuOpener,
+          })}
           <button type='button' title={t('newSessionInCheckout', { name: title })}
             aria-label={t('newSessionInCheckout', { name: title })}
             disabled={busy}
@@ -140,9 +144,7 @@ function CheckoutSectionBody(props: AgentHubCheckoutSectionProps): ReactNode {
           : shownEntries.map(entry => (
             <CheckoutSessionRow key={entry.id} session={entry} now={now} t={t} onOpen={openSession}
               useContextMenu={useContextMenu} useContextMenuOpener={useContextMenuOpener}
-              renderFactorySlot={renderFactorySlot}
-              forkable={sessionForkable(data.hub, entry.id)}
-              pinned={workspaces.pinnedSessionIds.includes(brandString<SessionId>(entry.id))} />
+              renderFactorySlot={renderFactorySlot} />
           ))}
       </HoverCardGroup>
       {foldable

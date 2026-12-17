@@ -2,7 +2,7 @@
 
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import type { HarnessCatalogInfo, HarnessConfigControl, HarnessConfigState } from '../shared/contract.ts'
+import type { HarnessCatalogInfo, HarnessConfigControl } from '../shared/contract.ts'
 import type { AdapterView } from './adapter-registry.ts'
 import { externalToolsOf } from './records.ts'
 import { isJsonValue, isRecord, type JsonValue } from '../shared/schema/common.ts'
@@ -17,7 +17,8 @@ export const MAX_ACTIVITY_LIMIT = 100
 export interface AgentOutput {
   readonly sessionId: string
   readonly title?: string
-  readonly adapterId: string
+  /** Hub adapter id；绑定 Checkout 的原生 DSH 会话为 null。 */
+  readonly adapterId: string | null
   readonly status: 'running' | 'idle' | 'cold'
   readonly checkoutId: string
   readonly cwd: string
@@ -31,7 +32,8 @@ export interface AgentOutput {
 export interface SessionOutput {
   readonly sessionId: string
   readonly title?: string
-  readonly adapterId: string
+  /** Hub adapter id；绑定 Checkout 的原生 DSH 会话为 null。 */
+  readonly adapterId: string | null
   readonly checkoutId: string
   readonly cwd: string
   readonly status: 'running' | 'idle' | 'cold'
@@ -39,7 +41,7 @@ export interface SessionOutput {
   readonly createdBy?: string
   readonly createdAt: number
   readonly updatedAt: number
-  readonly config: HarnessConfigState
+  readonly config: SessionSnapshot['config']
 }
 
 export interface CheckoutOutput {

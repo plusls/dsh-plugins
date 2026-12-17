@@ -3,7 +3,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { IWorkspaces, WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { ContextMenus, MenuAction } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -23,10 +23,11 @@ import {
   AgentHubCheckoutSection,
   type AgentHubCheckoutSectionInjected,
 } from './CheckoutSection.tsx'
-import type { ActivityEntry } from './activity.ts'
-import { z } from 'zod'
-import { requestSessionArchiveConfirm, SessionArchiveOverlay } from './SessionArchiveDialog.tsx'
-import { requestSessionRename, SessionRenameOverlay } from './SessionRenameDialog.tsx'
+import {
+  requestWorkspaceDelete,
+  requestWorkspaceRename,
+  WorkspaceDialogOverlay,
+} from './WorkspaceDialogs.tsx'
 import { HubModelSelect } from './HubModelSelect.tsx'
 import { HubPermissionSelect } from './HubPermissionSelect.tsx'
 import { RuntimeSelect, type RuntimeSelectInjected } from './RuntimeSelect.tsx'
@@ -69,7 +70,6 @@ export function apply(ctx: Context): void {
   const workspaces: IWorkspaces = ctx.workspaces
   const uiWorkspace: UiWorkspace = ctx.uiWorkspace
   const contextMenus: ContextMenus = ctx.contextMenus
-  const uiSession = ctx.uiSession
   ctx.effect(() => installHubStateSync(), 'agentHub:stateSync')
   ctx.effect(() => locale.register(NS, 'zh', zh), 'agentHub:zh dictionary')
   ctx.effect(() => locale.register(NS, 'en', en), 'agentHub:en dictionary')
@@ -173,14 +173,9 @@ export function apply(ctx: Context): void {
   }, CheckoutArchiveOverlay))
   exposeSlot('shell.overlay', () => slots.register({
     name: 'shell.overlay',
-    id: 'agent-hub-session-rename',
+    id: 'agent-hub-workspace-dialog',
     locale: NS,
-  }, SessionRenameOverlay))
-  exposeSlot('shell.overlay', () => slots.register({
-    name: 'shell.overlay',
-    id: 'agent-hub-session-archive',
-    locale: NS,
-  }, SessionArchiveOverlay))
+  }, WorkspaceDialogOverlay))
   ctx.effect(() => contextMenus.register({
     id: 'agent-hub.checkout',
     target: 'agent-hub-checkout',
@@ -238,100 +233,54 @@ export function apply(ctx: Context): void {
     },
   }), 'agentHub:checkoutContextMenu')
   ctx.effect(() => contextMenus.register({
-    id: 'agent-hub.session',
-    target: 'agent-hub-session',
+    id: 'agent-hub.workspace',
+    target: 'agent-hub-workspace',
     order: 100,
     resolve: (target) => {
-      const sessionId = brandString<SessionId>(target.sessionId)
-      const actions: MenuAction[] = [
-        {
-          id: target.pinned ? 'unpin' : 'pin',
-          label: t(target.pinned ? 'unpinSession' : 'pinSession'),
-          icon: { key: target.pinned ? 'workspace.unpin' : 'workspace.pin' },
-          failureLabel: t('actionFailed'),
-          run: async () => {
-            if (target.pinned) await uiWorkspace.unpinSession(sessionId)
-            else await uiWorkspace.pinSession(sessionId)
-          },
-        },
+      const workspaceId = brandString<WorkspaceId>(target.workspaceId)
+      return [
         {
           id: 'rename',
           label: t('rename'),
           icon: { key: 'workspace.rename' },
           run: () => {
-            requestSessionRename({
-              sessionId: target.sessionId,
+            requestWorkspaceRename({
+              workspaceId: target.workspaceId,
+              title: target.title,
               displayTitle: target.displayTitle,
-              submit: async (title) => {
-                const result = await sessions.using(
-                  sessionId,
-                  { source: 'agentHubSessionAction' },
-                  reference => reference.binding.session.rename(title),
-                )
-                if (!result.ok) throw new Error(result.error.message)
-              },
+              submit: async (title) => { await workspaces.rename(workspaceId, title) },
             })
           },
         },
         {
-          id: 'read-state',
-          label: t(target.unread ? 'markRead' : 'markUnread'),
-          icon: { key: target.unread ? 'workspace.markRead' : 'workspace.markUnread' },
-          failureLabel: t('actionFailed'),
-          run: async () => { await uiSession.sessionStatus.mark(sessionId, !target.unread) },
-        },
-      ]
-      if (target.forkable) {
-        actions.push({
-          id: 'fork',
-          label: t('forkSession'),
-          icon: { key: 'workspace.fork' },
-          failureLabel: t('actionFailed'),
-          run: async () => { await uiWorkspace.forkSession(sessionId, undefined, { allowMigration: false }) },
-        })
-      }
-      actions.push(
-        {
-          id: 'copy-session-id',
-          label: t('copySessionId'),
+          id: 'copy-path',
+          label: t('copyPath'),
           icon: { key: 'workspace.copy' },
           failureLabel: t('actionFailed'),
           run: async () => {
-            const copied = await writeClipboard(target.sessionId)
+            const copied = await writeClipboard(target.path)
             if (!copied) throw new Error('clipboard write failed')
-            contextMenus.notify(t('sessionIdCopied'), true)
+            contextMenus.notify(t('pathCopied'), true)
           },
         },
         {
-          id: 'archive',
-          label: t('archive'),
-          icon: { key: 'workspace.archive' },
+          id: 'delete',
+          label: t('deleteWorkspace'),
+          icon: { key: 'workspace.delete' },
+          danger: true,
           separatorBefore: true,
-          afterContent: true,
-          failureLabel: t('actionFailed'),
-          run: async () => {
-            try {
-              await uiWorkspace.archiveSession(sessionId)
-              contextMenus.notify(t('sessionArchived'), true)
-            } catch (error: unknown) {
-              const activity = activeSessionRefusal(error)
-              if (activity === undefined) throw error
-              requestSessionArchiveConfirm({
-                sessionId: target.sessionId,
-                displayTitle: target.displayTitle,
-                activity,
-                stopAndArchive: async () => {
-                  await uiWorkspace.archiveSession(sessionId, { stopActivity: true })
-                  contextMenus.notify(t('sessionArchived'), true)
-                },
-              })
-            }
+          run: () => {
+            requestWorkspaceDelete({
+              workspaceId: target.workspaceId,
+              displayTitle: target.displayTitle,
+              path: target.path,
+              submit: async () => { await workspaces.delete(workspaceId) },
+            })
           },
         },
-      )
-      return actions
+      ]
     },
-  }), 'agentHub:sessionContextMenu')
+  }), 'agentHub:workspaceContextMenu')
   exposeSlot('conversation.input.right', () => slots.register({
     name: 'conversation.input.right',
     id: 'agent-hub-runtime',
@@ -440,27 +389,3 @@ export function apply(ctx: Context): void {
     }
   }, 'agentHub:forgeWorktreeShadow')
 }
-
-/** 从 DSH 原生归档拒绝错误里提取运行活动列表；其它错误返回 undefined。 */
-function activeSessionRefusal(reason: unknown): readonly ActivityEntry[] | undefined {
-  if (!(reason instanceof Error) || reason.name !== 'WorkspaceArchiveError') return undefined
-  const parsed = archiveFailureSchema.safeParse(reason)
-  return parsed.success && parsed.data.rpcError.code === 'workspace/session-active'
-    ? parsed.data.rpcError.details.activity
-    : undefined
-}
-
-const archiveFailureSchema = z.object({
-  rpcError: z.object({
-    code: z.string(),
-    details: z.object({
-      activity: z.array(z.object({
-        kind: z.string(),
-        items: z.array(z.object({
-          id: z.string(),
-          label: z.string().optional(),
-        })).optional(),
-      })),
-    }),
-  }),
-})

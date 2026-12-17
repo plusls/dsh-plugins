@@ -25,7 +25,8 @@ export interface ExternalToolDisplayModel {
   readonly terminal: {
     readonly command: string
     readonly cwd: string | null
-    readonly exitCode: number | null | undefined
+    /** 未报告退出码时为 undefined，不把协议里的 null 传成 TerminalBlock 的错误态。 */
+    readonly exitCode: number | undefined
   } | null
   readonly diff: readonly ExternalToolDiffHunk[] | null
 }
@@ -119,9 +120,9 @@ function terminalOf(view: ExternalToolView): ExternalToolDisplayModel['terminal'
   return {
     command: call.data.command,
     cwd: call.data.cwd,
-    exitCode: view.result === null
-      ? undefined
-      : view.result.kind === 'shell' ? view.result.data.exitCode : null,
+    exitCode: view.result?.kind === 'shell'
+      ? view.result.data.exitCode ?? undefined
+      : undefined,
   }
 }
 

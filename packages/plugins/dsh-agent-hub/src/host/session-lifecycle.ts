@@ -45,6 +45,7 @@ import {
   normalizeTitleOption,
   recordedSelection,
   requireCapability,
+  requireManagedSession,
   requireMessage,
   requireSessionCheckout,
   requestedSelectionOf,
@@ -318,23 +319,24 @@ export class SessionLifecycle {
 
   async revertAgent(sessionId: string, options: RevertHubAgentOptions): Promise<HubAgentSummary> {
     const id = brandString<SessionId>(sessionId)
+    const { record, checkout: boundCheckout } = requireManagedSession(this.deps.relations, sessionId)
+    const adapterId = record.adapter_id
+    if (adapterId === null) {
+      throw new Error('revert is not supported for native DSH sessions: ' + sessionId)
+    }
     const live = this.deps.publisher.hubAgent(id)
     if (live !== undefined) await live.flushRevertPoints()
     const { data: source, events } = await readStoredSession(this.ctx, id, options.signal)
-    const record = this.deps.relations.sessionRecord(sessionId)
-    if (record === undefined || record.adapter_id === null) {
-      throw new Error('not an Agent Hub session: ' + sessionId)
-    }
-    const entry = this.deps.adapters.require(record.adapter_id)
+    const entry = this.deps.adapters.require(adapterId)
     requireCapability(entry.info, 'revertConversation', 'conversation revert')
     await this.deps.adapters.assertAvailable(entry)
     const point = this.deps.relations.revertPointOf(sessionId, options.messageId)
     if (point === undefined) throw new Error('session message has no revert point: ' + options.messageId)
     const boundary = resolveRevertBoundary(events, options.messageId)
     if (recordedSelection(events) === undefined) throw new Error('session has no recorded model selection')
-    const checkout = await this.deps.checkouts.requireUsableCheckout(requireSessionCheckout(this.deps.relations, sessionId).id)
+    const checkout = await this.deps.checkouts.requireUsableCheckout(boundCheckout.id)
     const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout)
-    const childId = newSessionId(record.adapter_id)
+    const childId = newSessionId(adapterId)
     const parentHandle = this.deps.relations.resumeHandleOf(sessionId)
     const title = titleOfEvents(events)
     const header = source.header

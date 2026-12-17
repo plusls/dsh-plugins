@@ -16,12 +16,10 @@ export interface CheckoutSessionRowProps {
   readonly useContextMenu: UseContextMenu
   readonly useContextMenuOpener: ContextMenuOpenerHook
   readonly renderFactorySlot: PropsRenderFactories['renderFactorySlot']
-  readonly forkable: boolean
-  readonly pinned: boolean
 }
 
 export function CheckoutSessionRow(props: CheckoutSessionRowProps): ReactNode {
-  const { session, now, t, onOpen, useContextMenu, useContextMenuOpener, renderFactorySlot, forkable, pinned } = props
+  const { session, now, t, onOpen, useContextMenu, useContextMenuOpener, renderFactorySlot } = props
   const stateView = sessionStateOf({
     pendingInteraction: session.pendingInteraction,
     running: session.running,
@@ -36,9 +34,6 @@ export function CheckoutSessionRow(props: CheckoutSessionRowProps): ReactNode {
     : hubSessionMenuTarget({
       sessionId: session.id,
       displayTitle: session.title,
-      forkable,
-      unread: session.unread,
-      pinned,
     })
   const { getTriggerProps } = useContextMenu()
   const menuOpener = useId()

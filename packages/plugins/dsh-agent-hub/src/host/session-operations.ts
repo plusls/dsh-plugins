@@ -2,8 +2,9 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { SessionSeq, type SessionEvent, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
+import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
+import { createUserMessage, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { SessionSeq, type SessionEvent, type SessionHeader, type SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
 import type { AdapterRegistry } from './adapter-registry.ts'
 import type { HubAgent, HubRuntimeChangeRequest } from './agent.ts'
 import type { CheckoutManager } from './checkout-manager.ts'
@@ -32,12 +33,20 @@ import {
   normalizeTitleOption,
   recordedSelection,
   requireMessage,
+  requireManagedSession,
   requireSessionCheckout,
   type ConfigureHubAgentOptions,
   type DescribeHubCatalogOptions,
   type QueryHubActivityOptions,
   type SendHubMessageOptions,
 } from './session-lifecycle-support.ts'
+import {
+  applyNativeSessionTitle,
+  nativePermissionMode,
+  nativeSelectionFromEvents,
+  permissionPresetServiceOf,
+  resolveNativeAgent,
+} from './native-session.ts'
 import {
   DEFAULT_ACTIVITY_LIMIT,
   MAX_ACTIVITY_LIMIT,
@@ -48,6 +57,7 @@ import {
   selectActivity,
   titleOfEvents,
   type ActivityEntry,
+  type HubActiveTurnBehavior,
   type HubSendMessageResult,
 } from './tool-views.ts'
 
@@ -63,7 +73,7 @@ export interface SessionOperationsDeps {
 export interface AgentSnapshot {
   readonly sessionId: string
   readonly title?: string
-  readonly adapterId: string
+  readonly adapterId: string | null
   readonly status: 'running' | 'idle' | 'cold'
   readonly checkoutId: string
   readonly cwd: string
@@ -74,10 +84,21 @@ export interface AgentSnapshot {
   readonly archived: boolean
 }
 
+export interface SessionConfigSnapshot {
+  /** 当前模型 id；原生 DSH 会话尚未记录模型选择时为 null。 */
+  readonly model: string | null
+  readonly reasoningEffort?: string
+  /** Hub adapter 权限模式，或原生 DSH 会话的权限预设名；未设置时省略。 */
+  readonly mode?: string
+  /** adapter 专有配置；原生 DSH 会话固定为空对象。 */
+  readonly providerOptions: HarnessConfigState['providerOptions']
+}
+
 export interface SessionSnapshot {
   readonly sessionId: string
   readonly title?: string
-  readonly adapterId: string
+  /** Hub adapter id；绑定 Checkout 的原生 DSH 会话为 null。 */
+  readonly adapterId: string | null
   readonly checkoutId: string
   readonly cwd: string
   readonly status: 'running' | 'idle' | 'cold'
@@ -85,7 +106,7 @@ export interface SessionSnapshot {
   readonly createdBy?: string
   readonly createdAt: number
   readonly updatedAt: number
-  readonly config: HarnessConfigState
+  readonly config: SessionConfigSnapshot
 }
 
 export interface AgentListFilter {
@@ -130,56 +151,63 @@ export class SessionOperations {
     const includeArchived = options.includeArchived === true
     const archivedIds = new Set((this.ctx.get('workspaceRegistry')?.archivedSessionIds ?? []).map(String))
     const snapshots: AgentSnapshot[] = []
-    const liveIds = new Set<string>()
-    for (const sessionId of this.deps.publisher.liveSessionIds()) {
-      const id = String(sessionId)
-      const hub = this.deps.publisher.hubAgent(sessionId)
-      if (hub === undefined) continue
-      liveIds.add(id)
-      const checkout = this.deps.relations.checkoutOfSession(id)
-      if (checkout === undefined) continue
-      const archived = checkout.archived || archivedIds.has(id)
+    for (const { sessionId, record } of this.deps.relations.listSessionRecords()) {
+      const checkout = this.deps.relations.checkout(record.checkout_id)
+      if (checkout === undefined) throw new Error('session checkout is missing: ' + sessionId)
+      const archived = checkout.archived || archivedIds.has(sessionId)
       if (!includeArchived && archived) continue
-      const snapshot = this.liveAgentSnapshot(hub, checkout, archived)
-      if (statusFilter !== undefined && !statusFilter.has(snapshot.status)) continue
-      if (options.adapterId !== undefined && snapshot.adapterId !== options.adapterId) continue
-      if (options.checkoutId !== undefined && snapshot.checkoutId !== options.checkoutId) continue
-      snapshots.push(snapshot)
-    }
-    if (statusFilter === undefined || statusFilter.has('cold')) {
-      const snapshotsList = await this.ctx.sessionPersistence.list()
-      for (const snapshot of snapshotsList) {
-        const id = String(snapshot.header.id)
-        if (liveIds.has(id) || !id.startsWith(HUB_SESSION_PREFIX)) continue
-        const checkout = this.deps.relations.checkoutOfSession(id)
-        if (checkout === undefined) continue
-        const archived = checkout.archived || archivedIds.has(id)
-        if (!includeArchived && archived) continue
-        if (options.checkoutId !== undefined && checkout.id !== options.checkoutId) continue
-        const entry = await this.storedAgentSnapshot(id, checkout, archived)
-        if (entry === undefined) continue
-        if (statusFilter !== undefined && !statusFilter.has(entry.status)) continue
-        if (options.adapterId !== undefined && entry.adapterId !== options.adapterId) continue
-        snapshots.push(entry)
+      if (options.checkoutId !== undefined && checkout.id !== options.checkoutId) continue
+      if (options.adapterId !== undefined && record.adapter_id !== options.adapterId) continue
+      const id = brandString<SessionId>(sessionId)
+      let snapshot: AgentSnapshot | undefined
+      if (record.adapter_id === null) {
+        const agent = this.ctx.agents.get(id)
+        if (agent !== undefined) {
+          const cwd = sessionDirectoryFrom(
+            this.ctx.get('workingDirectory'),
+            agent.session.header,
+            agent.session.snapshotEvents(),
+            agent.session,
+          ) ?? checkout.path
+          snapshot = this.liveAgentSnapshot(agent, null, cwd, checkout, archived)
+        }
+      } else {
+        const hub = this.deps.publisher.hubAgent(id)
+        if (hub !== undefined) {
+          snapshot = this.liveAgentSnapshot(hub, record.adapter_id, hub.currentWorkingDirectory(), checkout, archived)
+        }
       }
+      if (snapshot === undefined) {
+        if (statusFilter !== undefined && !statusFilter.has('cold')) continue
+        snapshot = await this.storedAgentSnapshot(sessionId, record.adapter_id, checkout, archived)
+        if (snapshot === undefined) continue
+      }
+      if (statusFilter !== undefined && !statusFilter.has(snapshot.status)) continue
+      snapshots.push(snapshot)
     }
     return snapshots
   }
 
-  private liveAgentSnapshot(hub: HubAgent, checkout: CheckoutRecord, archived: boolean): AgentSnapshot {
-    const sessionId = String(hub.id)
-    const events = hub.session.snapshotEvents()
-    const header = hub.session.header
+  private liveAgentSnapshot(
+    agent: Agent,
+    adapterId: string | null,
+    cwd: string,
+    checkout: CheckoutRecord,
+    archived: boolean,
+  ): AgentSnapshot {
+    const sessionId = String(agent.id)
+    const events = agent.session.snapshotEvents()
+    const header = agent.session.header
     const title = titleOfEvents(events)
-    const model = hub.model.current()?.model
+    const model = agent.model.current()?.model
     const createdBy = this.deps.relations.birthOf(sessionId)?.creatorSessionId
     return {
       sessionId,
       ...title === undefined ? {} : { title },
-      adapterId: hub.adapterId,
-      status: hub.status,
+      adapterId,
+      status: agent.status,
       checkoutId: checkout.id,
-      cwd: hub.currentWorkingDirectory(),
+      cwd,
       ...model === undefined ? {} : { model },
       ...createdBy === undefined ? {} : { createdBy },
       createdAt: header.createdAt,
@@ -190,6 +218,7 @@ export class SessionOperations {
 
   private async storedAgentSnapshot(
     sessionId: string,
+    adapterId: string | null,
     checkout: CheckoutRecord,
     archived: boolean,
   ): Promise<AgentSnapshot | undefined> {
@@ -202,9 +231,9 @@ export class SessionOperations {
         + (error instanceof Error ? error.message : String(error)))
       return undefined
     }
-    const record = this.deps.relations.sessionRecord(sessionId)
-    if (record === undefined || record.adapter_id === null) return undefined
-    const selection = recordedSelection(stored.events)
+    const selection = adapterId === null
+      ? nativeSelectionFromEvents(stored.events)
+      : recordedSelection(stored.events)
     const header = stored.data.header
     const title = titleOfEvents(stored.events)
     const cwd = sessionDirectoryFrom(this.ctx.get('workingDirectory'), header, stored.events) ?? checkout.path
@@ -212,7 +241,7 @@ export class SessionOperations {
     return {
       sessionId,
       ...title === undefined ? {} : { title },
-      adapterId: record.adapter_id,
+      adapterId,
       status: 'cold',
       checkoutId: checkout.id,
       cwd,
@@ -234,10 +263,12 @@ export class SessionOperations {
   }
 
   async getSessionDetails(sessionId: string): Promise<SessionSnapshot> {
-    this.ensureHubSessionId(sessionId)
+    const { record, checkout } = requireManagedSession(this.deps.relations, sessionId)
     const id = brandString<SessionId>(sessionId)
+    if (record.adapter_id === null) {
+      return await this.nativeSessionDetails(sessionId, id, checkout)
+    }
     const live = this.deps.publisher.hubAgent(id)
-    const checkout = requireSessionCheckout(this.deps.relations, sessionId)
     let events: readonly SessionEvent[]
     let header: SessionHeader
     let adapterId: string
@@ -251,10 +282,6 @@ export class SessionOperations {
       const stored = await readStoredSession(this.ctx, id)
       events = stored.events
       header = stored.data.header
-      const record = this.deps.relations.sessionRecord(sessionId)
-      if (record === undefined || record.adapter_id === null) {
-        throw new Error('session has no Agent Hub record: ' + sessionId)
-      }
       adapterId = record.adapter_id
       status = 'cold'
     }
@@ -276,7 +303,63 @@ export class SessionOperations {
       ...createdBy === undefined ? {} : { createdBy },
       createdAt: header.createdAt,
       updatedAt: lastEventTime(events) ?? header.createdAt,
-      config: configView(this.deps.relations.adapterConfigOf(sessionId), selection),
+      config: this.configSnapshotOf(configView(this.deps.relations.adapterConfigOf(sessionId), selection)),
+    }
+  }
+
+  private configSnapshotOf(config: HarnessConfigState): SessionConfigSnapshot {
+    return {
+      model: config.model,
+      ...config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort },
+      ...config.mode === undefined ? {} : { mode: config.mode },
+      providerOptions: config.providerOptions,
+    }
+  }
+
+  private async nativeSessionDetails(
+    sessionId: string,
+    id: SessionId,
+    checkout: CheckoutRecord,
+  ): Promise<SessionSnapshot> {
+    const liveAgent = this.ctx.agents.get(id)
+    const liveSession = this.ctx.sessions.get(id)
+    let events: readonly SessionEvent[]
+    let header: SessionHeader
+    let status: SessionSnapshot['status']
+    const session = liveSession ?? liveAgent?.session
+    if (session !== undefined) {
+      events = session.snapshotEvents()
+      header = session.header
+      status = liveAgent === undefined ? 'cold' : liveAgent.status
+    } else {
+      const stored = await readStoredSession(this.ctx, id)
+      events = stored.events
+      header = stored.data.header
+      status = 'cold'
+    }
+    const liveSessionForRead = liveSession ?? liveAgent?.session
+    const selection = liveAgent?.model.current() ?? nativeSelectionFromEvents(events)
+    const mode = nativePermissionMode(this.ctx, liveSessionForRead, events)
+    const title = titleOfEvents(events)
+    const createdBy = this.deps.relations.birthOf(sessionId)?.creatorSessionId
+    const cwd = sessionDirectoryFrom(this.ctx.get('workingDirectory'), header, events, liveSessionForRead) ?? checkout.path
+    return {
+      sessionId,
+      ...title === undefined ? {} : { title },
+      adapterId: null,
+      checkoutId: checkout.id,
+      cwd,
+      status,
+      archived: this.isSessionArchived(sessionId, checkout),
+      ...createdBy === undefined ? {} : { createdBy },
+      createdAt: header.createdAt,
+      updatedAt: lastEventTime(events) ?? header.createdAt,
+      config: {
+        model: selection?.model ?? null,
+        ...selection?.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
+        ...mode === undefined ? {} : { mode },
+        providerOptions: {},
+      },
     }
   }
 
@@ -284,7 +367,7 @@ export class SessionOperations {
     sessionId: string,
     options: QueryHubActivityOptions = {},
   ): Promise<{ readonly sessionId: string; readonly entries: readonly ActivityEntry[] }> {
-    this.ensureHubSessionId(sessionId)
+    requireManagedSession(this.deps.relations, sessionId)
     const limit = normalizeLimit(options.limit, DEFAULT_ACTIVITY_LIMIT, MAX_ACTIVITY_LIMIT)
     let beforeSeq: number | undefined
     if (options.beforeSeq !== undefined) {
@@ -295,10 +378,6 @@ export class SessionOperations {
     }
     const id = brandString<SessionId>(sessionId)
     const { events } = await readStoredSession(this.ctx, id)
-    const record = this.deps.relations.sessionRecord(sessionId)
-    if (record === undefined || record.adapter_id === null) {
-      throw new Error('session has no Agent Hub record: ' + sessionId)
-    }
     const entries = selectActivity(projectActivity(events), {
       limit,
       ...beforeSeq === undefined ? {} : { beforeSeq },
@@ -341,24 +420,20 @@ export class SessionOperations {
   /** 工具入口：支持自动唤醒冷会话并可选修改标题。 */
   async configureSession(options: ConfigureHubAgentOptions): Promise<SessionSnapshot> {
     const { sessionId } = options
-    this.ensureHubSessionId(sessionId)
+    const { record, checkout } = requireManagedSession(this.deps.relations, sessionId)
     const id = brandString<SessionId>(sessionId)
     const title = normalizeTitleOption(options.title)
+    if (record.adapter_id === null) {
+      return await this.configureNativeSession(options, title, checkout)
+    }
     const hasModelChange = options.model !== undefined || options.reasoningEffort !== undefined
     const hasConfigureChange = options.mode !== undefined || options.providerOptions !== undefined
     if (!hasModelChange && !hasConfigureChange) {
       if (title === undefined) return await this.getSessionDetails(sessionId)
-      if (this.deps.publisher.hubAgent(id) === undefined) {
-        const record = this.deps.relations.sessionRecord(sessionId)
-        if (record === undefined || record.adapter_id === null) {
-          throw new Error('session has no Agent Hub record: ' + sessionId)
-        }
-      }
       await this.setSessionTitle(sessionId, title)
       this.ctx.emit('agent-hub/agents-changed', sessionId)
       return await this.getSessionDetails(sessionId)
     }
-    const checkout = requireSessionCheckout(this.deps.relations, sessionId)
     if (this.isSessionArchived(sessionId, checkout)) {
       throw new Error('session "' + sessionId + '" is archived; unarchive it before modifying its configuration')
     }
@@ -389,6 +464,86 @@ export class SessionOperations {
     return await this.getSessionDetails(sessionId)
   }
 
+  private async configureNativeSession(
+    options: ConfigureHubAgentOptions,
+    title: string | undefined,
+    checkout: CheckoutRecord,
+  ): Promise<SessionSnapshot> {
+    const { sessionId } = options
+    if (options.providerOptions !== undefined) {
+      throw new TypeError('providerOptions is only supported for harness adapter sessions')
+    }
+    const hasModelChange = options.model !== undefined || options.reasoningEffort !== undefined
+    const hasModeChange = options.mode !== undefined
+    if (!hasModelChange && !hasModeChange && title === undefined) {
+      return await this.getSessionDetails(sessionId)
+    }
+    if (this.isSessionArchived(sessionId, checkout)) {
+      throw new Error('session "' + sessionId + '" is archived; unarchive it before modifying its configuration')
+    }
+    const presets = options.mode === undefined ? undefined : permissionPresetServiceOf(this.ctx)
+    if (options.mode !== undefined) {
+      if (presets === undefined) {
+        throw new Error('permission preset service is unavailable; cannot change native session mode')
+      }
+      presets.resolve(options.mode)
+    }
+    const { agent } = await resolveNativeAgent(this.ctx, brandString<SessionId>(sessionId))
+    let selection: ModelSelection | undefined
+    if (hasModelChange) selection = await this.resolveNativeModelSelection(options, agent)
+    if (selection !== undefined) agent.model.select(selection)
+    if (options.mode !== undefined && presets !== undefined) presets.set(agent.session, options.mode)
+    if (title !== undefined) applyNativeSessionTitle(this.ctx, agent.session, title)
+    await this.ctx.sessions.flush(agent.session)
+    this.ctx.emit('agent-hub/agents-changed', sessionId)
+    return await this.getSessionDetails(sessionId)
+  }
+
+  private async resolveNativeModelSelection(
+    options: ConfigureHubAgentOptions,
+    agent: Agent,
+  ): Promise<ModelSelection | undefined> {
+    if (options.model === undefined && options.reasoningEffort === undefined) return undefined
+    const current = agent.model.current()
+    let provider: string
+    let model: string
+    if (options.model === undefined) {
+      if (current === undefined) throw new Error('session has no recorded model selection')
+      provider = current.provider
+      model = current.model
+    } else if (options.model.includes('/')) {
+      if (current !== undefined && await this.ctx.llm.isModelInCatalog(current.provider, options.model)) {
+        provider = current.provider
+        model = options.model
+      } else {
+        const separator = options.model.indexOf('/')
+        provider = options.model.slice(0, separator)
+        model = options.model.slice(separator + 1)
+        if (provider.length === 0 || model.length === 0) {
+          throw new TypeError('model route must have non-empty provider and model')
+        }
+      }
+    } else {
+      if (current === undefined) throw new Error('session has no recorded model selection')
+      provider = current.provider
+      model = options.model
+    }
+    const reasoningEffort = options.reasoningEffort !== undefined
+      ? brandString<ReasoningEffortId>(options.reasoningEffort)
+      : options.model === undefined ? current?.reasoningEffort : undefined
+    const selection: ModelSelection = {
+      provider,
+      model,
+      ...reasoningEffort === undefined ? {} : { reasoningEffort },
+    }
+    if (!await this.ctx.llm.isModelInCatalog(selection.provider, selection.model)) {
+      throw new Error('model ' + JSON.stringify(selection.model)
+        + ' is unavailable for provider ' + JSON.stringify(selection.provider))
+    }
+    await this.ctx.llm.resolveCallConfig(selection)
+    return selection
+  }
+
   private async sessionTitleById(sessionId: string): Promise<string | undefined> {
     const id = brandString<SessionId>(sessionId)
     const live = this.ctx.sessions.get(id)
@@ -407,9 +562,8 @@ export class SessionOperations {
     if (options.senderSessionId === options.sessionId) {
       throw new Error('hub_send_message cannot send a message to the calling session')
     }
-    this.ensureHubSessionId(options.sessionId)
+    const { record, checkout } = requireManagedSession(this.deps.relations, options.sessionId)
     const id = brandString<SessionId>(options.sessionId)
-    const checkout = requireSessionCheckout(this.deps.relations, options.sessionId)
     if (this.isSessionArchived(options.sessionId, checkout)) {
       throw new Error('session "' + options.sessionId + '" is archived; unarchive it before sending a message')
     }
@@ -418,6 +572,9 @@ export class SessionOperations {
       throw new TypeError('invalid activeTurnBehavior')
     }
     options.signal?.throwIfAborted()
+    if (record.adapter_id === null) {
+      return await this.sendNativeAgentMessage(options, id, text, behavior)
+    }
     let hub = this.deps.publisher.hubAgent(id)
     let resumed = false
     if (hub === undefined) {
@@ -426,14 +583,7 @@ export class SessionOperations {
       if (hub === undefined) throw new Error('failed to resume Agent Hub Session ' + options.sessionId)
       resumed = true
     }
-    const senderTitle = await this.sessionTitleById(options.senderSessionId)
-    const senderId = brandString<SessionId>(options.senderSessionId)
-    const attribution = 'Session ' + options.senderSessionId
-      + (senderTitle === undefined ? '' : ' (' + senderTitle + ')') + ' sent a message: '
-    const message = createUserMessage({
-      content: [{ type: 'text', text: attribution }, { type: 'text', text }],
-      source: { kind: 'agent-message', form: 'relay', senderSessionId: senderId },
-    })
+    const message = await this.attributedMessage(options.senderSessionId, text)
     let disposition: HubSendMessageResult['disposition']
     const wasRunning = hub.status === 'running'
     if (behavior === 'steer' && wasRunning && hub.canSteer()) {
@@ -453,6 +603,60 @@ export class SessionOperations {
       status: hub.status === 'running' ? 'running' : 'idle',
       resumed,
     }
+  }
+
+  private async attributedMessage(senderSessionId: string, text: string): Promise<UserMessage> {
+    const senderTitle = await this.sessionTitleById(senderSessionId)
+    const senderId = brandString<SessionId>(senderSessionId)
+    const attribution = 'Session ' + senderSessionId
+      + (senderTitle === undefined ? '' : ' (' + senderTitle + ')') + ' sent a message: '
+    return createUserMessage({
+      content: [{ type: 'text', text: attribution }, { type: 'text', text }],
+      source: { kind: 'agent-message', form: 'relay', senderSessionId: senderId },
+    })
+  }
+
+  private async sendNativeAgentMessage(
+    options: SendHubMessageOptions,
+    id: SessionId,
+    text: string,
+    behavior: HubActiveTurnBehavior,
+  ): Promise<HubSendMessageResult> {
+    const { agent, resumed } = await resolveNativeAgent(this.ctx, id, options.signal)
+    const message = await this.attributedMessage(options.senderSessionId, text)
+    const wasRunning = agent.status === 'running'
+    let disposition: HubSendMessageResult['disposition']
+    if (behavior === 'steer' && wasRunning) {
+      agent.steer(message)
+      disposition = 'steered'
+    } else if (behavior === 'interrupt' && wasRunning) {
+      agent.cancel({ kind: 'user' }, { keepInbox: true })
+      agent.followup(message)
+      disposition = 'interrupted'
+    } else {
+      agent.followup(message)
+      disposition = wasRunning ? 'queued' : 'started'
+    }
+    return {
+      messageId: String(message.id),
+      disposition,
+      status: agent.status === 'running' ? 'running' : 'idle',
+      resumed,
+    }
+  }
+
+  cancelAgent(sessionId: string): void {
+    const { record } = requireManagedSession(this.deps.relations, sessionId)
+    const id = brandString<SessionId>(sessionId)
+    if (record.adapter_id === null) {
+      const agent = this.ctx.agents.get(id)
+      if (agent === undefined) throw new Error('agent is not running: ' + sessionId)
+      agent.cancel({ kind: 'user' }, { keepInbox: true })
+      return
+    }
+    const agent = this.deps.publisher.hubAgent(id)
+    if (agent === undefined) throw new Error('agent is not running: ' + sessionId)
+    agent.cancel({ kind: 'user' })
   }
 
   async describeCatalog(options: DescribeHubCatalogOptions): Promise<HarnessCatalogInfo> {

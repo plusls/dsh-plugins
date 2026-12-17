@@ -145,6 +145,13 @@ export class HubRelations {
     return this.sessions.get(sessionId)
   }
 
+  /** 列出所有绑定到 Checkout 的会话行，包含 adapter 会话与原生 DSH 会话。 */
+  listSessionRecords(): readonly { readonly sessionId: string; readonly record: StoredSessionRecord }[] {
+    return [...this.sessions.entries()]
+      .map(([sessionId, record]) => ({ sessionId, record }))
+      .toSorted((left, right) => left.sessionId.localeCompare(right.sessionId))
+  }
+
   /** 列出所有 adapter 会话的身份，包含冷会话；普通原生 DSH 会话不在其中。 */
   listAdapterSessions(): HubSessionAdapter[] {
     return [...this.sessions.entries()].flatMap(([sessionId, record]) =>
