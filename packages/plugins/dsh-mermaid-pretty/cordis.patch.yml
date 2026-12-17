@@ -1,0 +1,3 @@
+- insert:
+    - id: mermaid-pretty
+      name: '@plusls/dsh-mermaid-pretty'

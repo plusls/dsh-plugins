@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Mermaid diagrams",
+    "description": "Renders Mermaid code blocks in conversations as ChatGPT-style diagrams, keeping the native code block while streaming or when parsing fails. The diagram menu shows source code, copies the code, copies the image, or downloads the image; click to open a full-screen viewer with zoom and pan."
+  }
+}
