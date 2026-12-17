@@ -9,6 +9,8 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk'
 import type {
   ContentBlock,
+  ExternalToolCall,
+  ExternalToolOutcome,
   HarnessActivity,
   HarnessConfigChanges,
   HarnessConfigState,
@@ -29,12 +31,14 @@ import { createCanUseTool } from './permissions.ts'
 import { LaunchToolBridge, TOOL_SERVER_NAME } from './tools.ts'
 import {
   containsToolCall,
+  externalToolResultFor,
   messageOfError,
   queuedTurnCount,
   translateAssistant,
   translateResult,
   translateStreamDelta,
   translateStreamMessageStart,
+  translateToolResults,
   type TranslatedAssistant,
 } from './translate.ts'
 
@@ -57,6 +61,8 @@ interface ActiveTurn {
   resolveCancel?: () => void
   rejectCancel?: (error: unknown) => void
   pendingAssistant: PendingAssistant | undefined
+  // 原生 Claude Code 工具不进入 DSH tool-call；按 Hub externalTools 契约记录主线调用与结果。
+  externalToolCalls: Map<string, ExternalToolCallState>
   // Hub 的流式 attempt 以 step 为单位并要求同一 index 的类型稳定；Claude API 消息内的
   // content block index 在每条消息独立从 0 开始，因此按消息+块重新编码为连续 index。
   streamBlocks: Map<string, number>
@@ -70,6 +76,11 @@ interface PendingAssistant {
   usage: TranslatedAssistant['usage']
   model: string | undefined
   uuid: string | undefined
+}
+
+interface ExternalToolCallState {
+  readonly call: ExternalToolCall
+  finished: boolean
 }
 
 interface EventQueue extends AsyncIterableIterator<HarnessEvent> {
@@ -440,6 +451,7 @@ export class ClaudeCodeSession implements HarnessSession {
         turnId: context.turnId,
         cancelRequested: false,
         pendingAssistant: undefined,
+        externalToolCalls: new Map(),
         streamBlocks: new Map(),
         nextStreamIndex: 0,
         streamMessageId: undefined,
@@ -563,6 +575,9 @@ export class ClaudeCodeSession implements HarnessSession {
       case 'assistant':
         this.handleAssistant(turn, message)
         return
+      case 'user':
+        this.handleUserMessage(turn, message)
+        return
       case 'stream_event': {
         if (turn.cancelRequested) return
         const messageId = translateStreamMessageStart(message)
@@ -598,30 +613,64 @@ export class ClaudeCodeSession implements HarnessSession {
     const messageId = translated.messageId
     if (messageId === undefined) {
       this.flushPendingAssistant(turn)
-      this.emitAssistant(turn, translated)
-      return
-    }
-    if (turn.pendingAssistant !== undefined && turn.pendingAssistant.messageId !== messageId) {
-      this.flushPendingAssistant(turn)
-    }
-    if (translated.content.length === 0) return
-    let pending = turn.pendingAssistant
-    if (pending === undefined) {
-      pending = {
-        messageId,
-        content: [],
-        usage: translated.usage,
-        model: translated.model,
-        uuid: translated.uuid,
+      if (translated.content.length > 0) this.emitAssistant(turn, translated)
+    } else {
+      if (turn.pendingAssistant !== undefined && turn.pendingAssistant.messageId !== messageId) {
+        this.flushPendingAssistant(turn)
       }
-      turn.pendingAssistant = pending
+      if (translated.content.length > 0) {
+        let pending = turn.pendingAssistant
+        if (pending === undefined) {
+          pending = {
+            messageId,
+            content: [],
+            usage: translated.usage,
+            model: translated.model,
+            uuid: translated.uuid,
+          }
+          turn.pendingAssistant = pending
+        }
+        pending.content.push(...translated.content)
+        if (translated.usage !== undefined) pending.usage = translated.usage
+        if (translated.model !== undefined) pending.model = translated.model
+        if (translated.uuid !== undefined) pending.uuid = translated.uuid
+        // tool_use 之后 Claude Code 会立即调用 MCP bridge 并等待结果，没有后续块可等。
+        if (containsToolCall(pending.content) || turn.cancelRequested) this.flushPendingAssistant(turn)
+      }
     }
-    pending.content.push(...translated.content)
-    if (translated.usage !== undefined) pending.usage = translated.usage
-    if (translated.model !== undefined) pending.model = translated.model
-    if (translated.uuid !== undefined) pending.uuid = translated.uuid
-    // tool_use 之后 Claude Code 会立即调用 MCP bridge 并等待结果，没有后续块可等。
-    if (containsToolCall(pending.content) || turn.cancelRequested) this.flushPendingAssistant(turn)
+    if (turn.cancelRequested || translated.externalToolCalls.length === 0) return
+    // 原生工具调用按 Hub externalTools 协议上报调用，结果由后续 tool_result 结束。
+    this.flushPendingAssistant(turn)
+    for (const call of translated.externalToolCalls) {
+      if (turn.externalToolCalls.has(call.id)) continue
+      turn.externalToolCalls.set(call.id, { call, finished: false })
+      this.eventQueue.push({ type: 'external-tool-call', turnId: turn.turnId, call })
+    }
+  }
+
+  private handleUserMessage(turn: ActiveTurn, message: unknown): void {
+    for (const entry of translateToolResults(message)) {
+      const state = turn.externalToolCalls.get(entry.callId)
+      if (state === undefined || state.finished) continue
+      state.finished = true
+      this.eventQueue.push({
+        type: 'external-tool-result',
+        turnId: turn.turnId,
+        result: externalToolResultFor(state.call, entry.outcome),
+      })
+    }
+  }
+
+  private settleExternalToolCalls(turn: ActiveTurn, outcome: ExternalToolOutcome): void {
+    for (const state of turn.externalToolCalls.values()) {
+      if (state.finished) continue
+      state.finished = true
+      this.eventQueue.push({
+        type: 'external-tool-result',
+        turnId: turn.turnId,
+        result: externalToolResultFor(state.call, outcome),
+      })
+    }
   }
 
   private flushPendingAssistant(turn: ActiveTurn): void {
@@ -672,6 +721,7 @@ export class ClaudeCodeSession implements HarnessSession {
     this.flushPendingAssistant(turn)
     if (turn.cancelRequested) {
       this.activeTurn = undefined
+      this.settleExternalToolCalls(turn, { status: 'cancelled', output: null, error: null, truncated: false })
       this.eventQueue.push({ type: 'turn-end', turnId: turn.turnId, reason: 'aborted' })
       turn.resolveCancel?.()
       return
@@ -680,6 +730,7 @@ export class ClaudeCodeSession implements HarnessSession {
     // Claude Code 可能把同一回合中排队的 steer 拆成多个 result；等队列排空再结束 DSH turn。
     if (outcome.reason === 'completed' && queuedTurnCount(message) > 0) return
     this.activeTurn = undefined
+    this.settleExternalToolCalls(turn, { status: 'failed', output: null, error: 'Tool result was not reported', truncated: false })
     this.eventQueue.push(outcome.reason === 'error'
       ? { type: 'turn-end', turnId: turn.turnId, reason: 'error', error: outcome.error }
       : { type: 'turn-end', turnId: turn.turnId, reason: outcome.reason })
@@ -708,6 +759,7 @@ export class ClaudeCodeSession implements HarnessSession {
     this.activeTurn = undefined
     if (turn === undefined || this.disposed) return
     this.flushPendingAssistant(turn)
+    this.settleExternalToolCalls(turn, { status: 'failed', output: null, error: 'Claude Code process failed', truncated: false })
     const tail = this.stderrTail.value.trim()
     const message = tail.length === 0 ? reason : reason + '\nClaude Code stderr:\n' + tail.slice(-2000)
     this.eventQueue.push({

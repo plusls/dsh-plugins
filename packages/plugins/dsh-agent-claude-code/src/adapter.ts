@@ -119,6 +119,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         revertConversation: true,
         streaming: true,
         timeline: false,
+        externalTools: true,
         commands: false,
         skills: false,
         listSessions: true,

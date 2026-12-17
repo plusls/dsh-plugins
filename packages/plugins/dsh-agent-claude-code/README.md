@@ -1,6 +1,6 @@
 # @plusls/dsh-agent-claude-code
 
-基于 `@plusls/dsh-agent-hub` 的 Claude Code adapter。插件把本机 Claude Code CLI 接入为普通 DSH Session：Claude Code 保持原生工具、system prompt preset 与权限模式，负责本地工具执行与审批；DSH 负责 Session 日志、模型与模式选择、Checkout、分支和生命周期，并通过进程内 MCP 工具桥额外提供 DSH 工具。
+基于 `@plusls/dsh-agent-hub` 的 Claude Code adapter。插件把本机 Claude Code CLI 接入为普通 DSH Session：Claude Code 保持原生工具、system prompt preset 与权限模式，负责本地工具执行与审批；DSH 负责 Session 日志、模型与模式选择、Checkout、分支和生命周期，并通过进程内 MCP 工具桥额外提供 DSH 工具；原生工具调用及其结果通过 Hub timeline 的 `external-harness-tool-call` 条目展示状态与摘要。
 
 ## 安装
 
@@ -38,7 +38,7 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
 - 实现 `describeCatalog`：按请求的 cwd、mode、model、reasoningEffort 启动一个短命 SDK query 读取初始化模型目录，使用隔离选项且 `persistSession: false`，不创建原生会话，遵守 AbortSignal 并在 finally 关闭；返回空命令和 skill 目录，只用于创建前选择与校验。Hub 组装首个 system prompt 前会用请求模型或该查询的默认模型解析 `{{model}}`，因此 standard 等 preset 可以正常启动。正式 Session 打开后的 `describe()` 仍是权威目录。
 - 权限模式直接使用 Claude Code 原生 `permissionMode`：`default`、`acceptEdits`、`plan`、`dontAsk`、`auto`，不提供 `bypassPermissions`；adapter 声明 `modes` 能力，Hub 的 composer 权限控件读取 adapter `catalog.modes` 并通过 `configure` 调用 `setPermissionMode()`。配置状态始终上报解析后的具体 `mode` id，Hub 启动配置的 `mode: null` 与 `configure({ mode: null })` 都解析为 Claude Code `default` 模式。
 - `canUseTool` 把 Claude Code 需要宿主决定的权限请求桥接到 Hub 交互：通用工具发 `kind: 'permission'`（Allow/Deny，Hub 写 approval 审计并遵守 Session approval policy）；`AskUserQuestion` 发 `kind: 'questions'` 并按问题文本回填 `updatedInput.answers`；`ExitPlanMode` 发 `kind: 'plan'`，批准后切换到 `acceptEdits` 并发送 `config` 事件。拒绝、取消、错误与缺少回答者都返回 deny（fail closed）。Hub permission 响应没有 `updatedPermissions`，SDK 的 `suggestions` 暂不持久化。
-- 工具保持 Claude Code 原生形态：`tools: { type: 'preset', preset: 'claude_code' }` 启用默认内置工具（Bash、Read、Edit、Write、Grep、Glob、AskUserQuestion、ExitPlanMode 等），并用 `disallowedTools` 禁用原生子代理创建与控制工具 `Agent`、`Workflow`、`ListAgents`、`SendMessage`、`SubagentHandback`（旧名如 `Task` 由 SDK 别名映射）。原生工具由 Claude Code 自己执行、审批和记录；翻译层只把 `mcp__dsh__*` 的 `tool_use` 翻译成 DSH tool-call，丢弃其他原生工具块，因此原生工具过程只存在于 Claude Code 原生 transcript。
+- 工具保持 Claude Code 原生形态：`tools: { type: 'preset', preset: 'claude_code' }` 启用默认内置工具（Bash、Read、Edit、Write、Grep、Glob、AskUserQuestion、ExitPlanMode 等），并用 `disallowedTools` 禁用原生子代理创建与控制工具 `Agent`、`Workflow`、`ListAgents`、`SendMessage`、`SubagentHandback`（旧名如 `Task` 由 SDK 别名映射）。原生工具由 Claude Code 自己执行、审批和记录；翻译层只把 `mcp__dsh__*` 的 `tool_use` 翻译成 DSH tool-call，其余原生工具调用及其 tool_result 按 Hub 契约通过 timeline 事件写 Hub 标准 `external-harness-tool-call` 条目：发现 tool_use 时写 `running`，收到 tool_result 时更新为 `completed` 或 `failed` 并附最多 160 字符的空白压缩摘要；未收到结果的调用在 turn 结束标 `failed`，turn 取消标 `cancelled`。历史重放消息和子代理消息不写 timeline，原始输入输出仍只保存在原生 transcript。
 - DSH 工具通过 Hub 的进程内 `launch.tools` 接入：adapter 用官方 MCP SDK 构造进程内 MCP Server，把 `listTools()` 返回的 JSON Schema 原样暴露为 `mcp__dsh__<name>`；每次 followup 前刷新目录，变化时发送 `tools/list_changed`。MCP 调用通过 `_meta` 的 `claudecode/toolUseId` 取回原生 tool_use id 调用 `launch.tools.callTool()`，使 assistant tool-call、DSH tool/call 与 tool/result 共用同一 callId；Hub 会等待当前 turn 对该 callId 的声明，名称不符、重复调用、turn 结束或取消都会明确失败。Hub 在 step 切换的 `prepareStep` 期间会以 `harness tool call arrived outside an active step` 或 `outside an open step` 拒绝提前到达的 MCP 工具请求，bridge 对这两个发生在执行前的瞬态错误做有界短暂重试（默认最多 50 次、间隔 20ms，遵守 abort），其余错误立即返回。
 - 工具结果内容支持 text、image、file：image 通过 `launch.attachments.readImage()` 转 base64，file 通过 `readFile()` 转嵌入式 resource blob。
 - 输入支持 text 和 image：image 通过 `launch.attachments.readImage()` 取得字节并转换为 Anthropic image block。file 输入暂未接入，capability 里不声明。
@@ -48,15 +48,15 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
 - followup 启动新 turn；steer 以 `priority: next` 送入当前 live 会话；inject 用 `shouldQuery: false` 附带到下一次用户消息。
 - 持久化句柄是 `{ version: 1, data: { sessionId } }`，保存原生 UUID。create 写入新句柄；resume/import 从句柄恢复；fork 使用父句柄 `resume + forkSession + 新 sessionId` 写入子句柄；revert 使用带 token 的独立 origin，额外传 `resumeSessionAt` 到 assistant uuid。
 - 支持原生会话 `listSessions` 和按文本消息构造历史的 `readHistory`，因此 Hub 管理页可以导入本机 Claude Code 会话。
-- 不支持的能力在 `describe()` 里明确关闭：commands、skills、timeline、archive、outputSchema；inputs 为 text 与 image。
+- `timeline` capability 开启，用于上报 Hub 标准 `external-harness-tool-call` 条目，不发送 adapter 私有 timeline 条目。不支持的能力在 `describe()` 里明确关闭：commands、skills、archive、outputSchema；inputs 为 text 与 image。
 
 ## 限制
 
 - 文件输入不支持；Hub 已提供附件字节读取器，当前 adapter 只把 image 转成 Claude Code 输入块，file 会明确报错。
-- Claude Code 原生工具调用与结果不进入 DSH Session 事件日志、搜索或 Session Panel 时间线，完整过程只保存在 Claude Code 原生 transcript；adapter 的 timeline capability 仍为 false。
+- Claude Code 原生工具调用不在 DSH Session 写 tool/call 与 tool/result 事件，只通过 Hub timeline 的 `external-harness-tool-call` 记录 callId、工具名、状态和短摘要；原始输入输出不进入 DSH Session 日志或搜索，完整过程保存在 Claude Code 原生 transcript。
 - 禁用的是 Claude Code 自带子代理工具；Hub 的 Session preset 决定经 MCP 暴露哪些 DSH 工具，如果 DSH 工具目录本身包含 subagent 原语，adapter 不会自动过滤它（目前 ptc preset 只暴露 `run_code` 等入口，内层工具由 DSH 控制）。
 - SDK 的 MCP elicitation 与单独的用户对话框回调未接入，保持 SDK 默认行为。
-- 时间线能力关闭，compact 等 Claude Code 内部事件不展示；完整细节仍在 Claude Code 原生 transcript。
+- Claude Code 内部事件（compact、task notification、status 等）不映射到 Hub timeline，完整细节仍在 Claude Code 原生 transcript。
 - fork 从父原生会话创建完整上下文的新原生会话，DSH 侧前缀由 Hub 复制到最后一个 completed turn；revert 使用 assistant checkpoint token 通过 `resumeSessionAt` 恢复原生状态。两者都依赖 Claude Agent SDK 的 resume/forkSession/resumeSessionAt 行为。
 - describeCatalog 每次查询都会启动一个 Claude Code 进程做 SDK 初始化，开销接近一次会话启动；命令与 skill 目录始终为空。
 - 保持原生形态后 Claude Code 自己的 EnterWorktree、ExitWorktree、Bash 和文件工具由 Claude Code 执行；Hub 对 `enter_worktree`、`exit_worktree` 的隐藏与拒绝只作用于经 MCP 的 DSH 工具，不约束 Claude Code 原生工具，原生工具的工作目录初始为 Checkout 路径并受 Claude Code 自身权限模式管理。

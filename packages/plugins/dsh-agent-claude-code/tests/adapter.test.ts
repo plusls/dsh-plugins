@@ -281,7 +281,7 @@ describe('Claude Code adapter', () => {
     expect(registered.info.displayName).toBe('Claude Code')
     expect(registered.info.capabilities).toMatchObject({
       steer: true, modelSwitch: true, modes: true, resume: true, fork: true, revertConversation: true,
-      streaming: true, timeline: false, commands: false, skills: false,
+      streaming: true, timeline: false, externalTools: true, commands: false, skills: false,
       listSessions: true, history: true, configure: true, archive: false,
       describeCatalog: true, inputs: ['text', 'image'],
     })
@@ -749,6 +749,147 @@ describe('Claude Code adapter', () => {
     expect(first).toEqual({ type: 'assistant-delta', turnId: 'turn-reindex', block: 'reasoning', index: 0, text: 'hmm' })
     const second = await nextEvent(iterator, 'second delta')
     expect(second).toEqual({ type: 'assistant-delta', turnId: 'turn-reindex', block: 'text', index: 1, text: 'done' })
+  })
+
+  it('reports native Claude Code tool calls through Hub external tool events', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    await session.send(textInput('run ls'), 'followup', { turnId: 'turn-native' })
+    await waitFor(() => runtime.inputs.length === 1, 'input')
+    const query = runtime.queries[0]!
+    query.push({
+      type: 'assistant',
+      uuid: 'native-tool',
+      message: {
+        id: 'msg-native-1',
+        role: 'assistant',
+        model: 'claude-opus',
+        content: [{ type: 'tool_use', id: 'toolu_bash', name: 'Bash', input: { command: 'ls' } }],
+      },
+    })
+    expect(await nextEvent(iterator, 'external tool call')).toEqual({
+      type: 'external-tool-call',
+      turnId: 'turn-native',
+      call: {
+        id: 'toolu_bash',
+        kind: 'shell',
+        kindVersion: 1,
+        name: 'Bash',
+        data: { command: 'ls', cwd: null, description: null },
+      },
+    })
+    query.push({
+      type: 'user',
+      parent_tool_use_id: null,
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_bash', content: 'README.md' }],
+      },
+    })
+    expect(await nextEvent(iterator, 'external tool result')).toEqual({
+      type: 'external-tool-result',
+      turnId: 'turn-native',
+      result: {
+        id: 'toolu_bash',
+        kind: 'shell',
+        kindVersion: 1,
+        outcome: { status: 'completed', output: 'README.md', error: null, truncated: false },
+        data: { exitCode: 0 },
+      },
+    })
+    query.push({
+      type: 'user',
+      isReplay: true,
+      parent_tool_use_id: null,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_bash', content: 'old replay' }] },
+    })
+    query.push({
+      type: 'assistant',
+      uuid: 'native-done',
+      message: { id: 'msg-native-2', role: 'assistant', model: 'claude-opus', content: [{ type: 'text', text: 'done' }] },
+    })
+    query.push({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', queued_turn_count: 0 })
+    const assistant = await nextEvent(iterator, 'assistant after native tool')
+    expect(assistant).toMatchObject({
+      type: 'assistant',
+      turnId: 'turn-native',
+      content: [{ type: 'text', text: 'done' }],
+    })
+    expect(await nextEvent(iterator, 'turn end')).toEqual({ type: 'turn-end', turnId: 'turn-native', reason: 'completed' })
+  })
+
+  it('settles unfinished native tool calls before turn end and on cancellation', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    await session.send(textInput('first'), 'followup', { turnId: 'turn-missing' })
+    await waitFor(() => runtime.inputs.length === 1, 'first input')
+    const query = runtime.queries[0]!
+    query.push({
+      type: 'assistant',
+      uuid: 'native-missing',
+      message: { id: 'msg-missing', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_missing', name: 'Read', input: { file_path: 'a' } }] },
+    })
+    expect(await nextEvent(iterator, 'external tool call')).toEqual({
+      type: 'external-tool-call',
+      turnId: 'turn-missing',
+      call: {
+        id: 'toolu_missing',
+        kind: 'read',
+        kindVersion: 1,
+        name: 'Read',
+        data: { path: 'a', offset: null, limit: null },
+      },
+    })
+    query.push({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', queued_turn_count: 0 })
+    expect(await nextEvent(iterator, 'failed external tool result')).toEqual({
+      type: 'external-tool-result',
+      turnId: 'turn-missing',
+      result: {
+        id: 'toolu_missing',
+        kind: 'read',
+        kindVersion: 1,
+        outcome: { status: 'failed', output: null, error: 'Tool result was not reported', truncated: false },
+        data: null,
+      },
+    })
+    expect(await nextEvent(iterator, 'turn end')).toEqual({ type: 'turn-end', turnId: 'turn-missing', reason: 'completed' })
+
+    await session.send(textInput('second'), 'followup', { turnId: 'turn-cancel' })
+    await waitFor(() => runtime.inputs.length === 2, 'second input')
+    query.push({
+      type: 'assistant',
+      uuid: 'native-cancel',
+      message: { id: 'msg-cancel', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_cancel', name: 'Bash', input: { command: 'sleep 5' } }] },
+    })
+    expect(await nextEvent(iterator, 'cancel external tool call')).toEqual({
+      type: 'external-tool-call',
+      turnId: 'turn-cancel',
+      call: {
+        id: 'toolu_cancel',
+        kind: 'shell',
+        kindVersion: 1,
+        name: 'Bash',
+        data: { command: 'sleep 5', cwd: null, description: null },
+      },
+    })
+    const interrupt = session.interrupt()
+    await waitFor(() => query.interruptCalls === 1, 'interrupt call')
+    query.push({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['aborted'] })
+    expect(await nextEvent(iterator, 'cancelled external tool result')).toEqual({
+      type: 'external-tool-result',
+      turnId: 'turn-cancel',
+      result: {
+        id: 'toolu_cancel',
+        kind: 'shell',
+        kindVersion: 1,
+        outcome: { status: 'cancelled', output: null, error: null, truncated: false },
+        data: { exitCode: null },
+      },
+    })
+    expect(await nextEvent(iterator, 'aborted turn')).toEqual({ type: 'turn-end', turnId: 'turn-cancel', reason: 'aborted' })
+    await interrupt
   })
 
   it('maps image input through launch attachments', async () => {
