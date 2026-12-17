@@ -12,7 +12,7 @@ import type {
   ModelSelection,
 } from '@deepseek-ai/dsh-agent'
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
-import type { Session, SessionEvent, SessionHeaderMeta, SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeaderMeta, SessionId } from '@deepseek-ai/dsh-session'
 import type { Context } from '@deepseek-ai/cordis'
 import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
 import type { HubAgent, HubCheckoutBinding } from './agent.ts'
@@ -30,18 +30,14 @@ import {
 import type { RegisteredAdapterInfo } from './models.ts'
 import type { CheckoutRecord, SessionAdapterConfig } from '../shared/schema/storage.ts'
 import type { HubRelations } from './relations.ts'
-import type { PendingCheckouts } from './pending-checkouts.ts'
+import type { LiveAgentPublisher } from './live-agent-publisher.ts'
+import type { CheckoutManager } from './checkout-manager.ts'
 import type { HubReplaceBlankRuntimePayload } from '../shared/schema/hub.ts'
 import type { HubAgentSummary } from '../shared/schema/hub.ts'
-import type {
-  HubActiveTurnBehavior,
-  HubAgentToolView,
-} from './tool-views.ts'
+import type { HubActiveTurnBehavior } from './tool-views.ts'
+import type { ServiceCallOptions } from './public-service.ts'
 
-export type StartHubAgentOptions = import('../shared/schema/hub.ts').HubStartAgentPayload & {
-  readonly callerSessionId?: string
-  readonly signal?: AbortSignal
-}
+export type StartHubAgentOptions = import('../shared/schema/hub.ts').HubStartAgentPayload & ServiceCallOptions
 
 /** 在已有 Checkout 中创建一个尚无首条消息的 Hub Session。 */
 export interface StartBlankHubAgentOptions {
@@ -64,34 +60,14 @@ export type ReplaceBlankRuntimeOptions = Omit<HubReplaceBlankRuntimePayload, 'se
   readonly signal?: AbortSignal
 }
 
-export type DescribeHubCatalogOptions = import('../shared/schema/hub.ts').HubDescribeCatalogPayload & {
-  readonly callerSessionId?: string
-  readonly signal?: AbortSignal
-}
+export type DescribeHubCatalogOptions = import('../shared/schema/hub.ts').HubDescribeCatalogPayload & ServiceCallOptions
 
-export type ImportHubSessionOptions = import('../shared/schema/hub.ts').HubImportSessionPayload & {
-  readonly callerSessionId?: string
-  readonly signal?: AbortSignal
-}
+export type ImportHubSessionOptions = import('../shared/schema/hub.ts').HubImportSessionPayload & ServiceCallOptions
 
 export interface RevertHubAgentOptions {
   readonly atSeq?: number
   readonly createdBy?: string
   readonly signal?: AbortSignal
-}
-
-export interface ListHubAgentsOptions {
-  readonly statuses?: readonly ('running' | 'idle' | 'cold')[]
-  readonly adapterId?: string
-  readonly checkoutId?: string
-  readonly includeArchived?: boolean
-  readonly limit?: number
-  readonly cursor?: string
-}
-
-export interface ListHubAgentsResult {
-  readonly agents: readonly HubAgentToolView[]
-  readonly nextCursor?: string
 }
 
 export interface ConfigureHubAgentOptions {
@@ -120,18 +96,8 @@ export interface SessionLifecycleDeps {
   readonly ctx: Context
   readonly adapters: AdapterRegistry
   readonly relations: HubRelations
-  readonly pendingCheckouts: PendingCheckouts
-  readonly ensureCheckout: (sessionId: string, session: Session) => Promise<void>
-  readonly createCheckout: (options: {
-    readonly path: string
-    readonly title?: string | null
-    readonly workspaceId?: string
-    readonly archived?: boolean
-    readonly kind?: 'local' | 'worktree'
-    /** 已归档会话的工作树可能已被 DSH 回收，允许 Checkout 路径末尾目录不存在。 */
-    readonly allowMissingDirectory?: boolean
-  }) => Promise<CheckoutRecord>
-  readonly emitAgentsChanged: (sessionId: string) => void
+  readonly publisher: LiveAgentPublisher
+  readonly checkouts: CheckoutManager
 }
 
 export interface RequestedSelection {
@@ -265,6 +231,12 @@ export function latestTurnBoundary(events: readonly SessionEvent[]): number | un
 export function requireMessage(text: string): string {
   if (typeof text !== 'string' || text.trim().length === 0) throw new TypeError('message must not be empty')
   return text
+}
+
+/** 动态读取 agentPresets 服务解析 preset id；服务未提供时返回请求值本身。 */
+export async function resolvePresetId(ctx: Context, requested: string | undefined): Promise<string | undefined> {
+  const presets = ctx.get('agentPresets')
+  return presets === undefined ? requested : (await presets.resolve(requested)).id
 }
 
 export function newSessionId(adapterId: string): SessionId {

@@ -5,6 +5,8 @@ import type { Context } from '@deepseek-ai/cordis'
 const NL = String.fromCharCode(10)
 const HEADER = 'retry: 1000' + NL + NL + ': hub events' + NL + NL
 const CHANGED = 'event: changed' + NL + 'data: {}' + NL + NL
+const SESSION_CHANGED_PREFIX = 'event: session-changed' + NL + 'data: '
+const EVENT_END = NL + NL
 const NOOP = (): void => {}
 
 export function hubEventStream(ctx: Context, signal: AbortSignal): ReadableStream<Uint8Array> {
@@ -32,8 +34,12 @@ export function hubEventStream(ctx: Context, signal: AbortSignal): ReadableStrea
         }
       }
       const changed = (): void => { send(CHANGED) }
+      const agentsChanged = (sessionId: string): void => {
+        send(CHANGED)
+        send(SESSION_CHANGED_PREFIX + JSON.stringify({ sessionId }) + EVENT_END)
+      }
       const offAdapters = ctx.on('agent-hub/adapters-changed', changed)
-      const offAgents = ctx.on('agent-hub/agents-changed', changed)
+      const offAgents = ctx.on('agent-hub/agents-changed', agentsChanged)
       const offState = ctx.on('agent-hub/state-changed', changed)
       stop = () => {
         offAdapters()

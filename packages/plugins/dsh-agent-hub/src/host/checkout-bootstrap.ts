@@ -12,14 +12,14 @@ import {
   canonicalArchivedDirectory,
   canonicalExistingDirectory,
   pathWithinWorkspace,
-  type SessionLifecycleDeps,
 } from './session-lifecycle-support.ts'
+import type { RegisterCheckoutOptions } from './checkout-manager.ts'
 import type { HubRelations } from './relations.ts'
 
 export interface CheckoutBootstrapDeps {
   readonly ctx: Context
   readonly relations: HubRelations
-  readonly createCheckout: SessionLifecycleDeps['createCheckout']
+  readonly createCheckout: (options: RegisterCheckoutOptions) => Promise<CheckoutRecord>
 }
 
 /**
@@ -66,10 +66,19 @@ export async function runCheckoutBootstrap(deps: CheckoutBootstrapDeps): Promise
     return
   }
   const headers = new Map<string, SessionHeader>()
-  for (const snapshot of snapshots) headers.set(String(snapshot.header.id), snapshot.header)
+  const eventCounts = new Map<string, number | undefined>()
+  for (const snapshot of snapshots) {
+    const id = String(snapshot.header.id)
+    headers.set(id, snapshot.header)
+    eventCounts.set(id, snapshot.eventCount)
+  }
   for (const session of deps.ctx.sessions.list()) headers.set(String(session.header.id), session.header)
   for (const [sessionId, header] of headers) {
     if (header.origin === 'subagent' || header.origin === 'side') continue
+    // 非 hub- 且无 live 会话的零事件原生空白会话没有可恢复事实，直接跳过磁盘读取。
+    if (!sessionId.startsWith(HUB_SESSION_PREFIX)
+      && deps.ctx.sessions.get(header.id) === undefined
+      && eventCounts.get(sessionId) === 0) continue
     // Checkout 归属绑定后即稳定：已绑定会话完全跳过，不检查目录、不回填 workspaceId。
     if (deps.relations.checkoutOfSession(sessionId) !== undefined) continue
     const typedSessionId = brandString<SessionId>(sessionId)

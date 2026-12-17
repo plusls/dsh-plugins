@@ -1,7 +1,8 @@
 /** Hub 测试：agent hub 运行时与交互。 */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { withCtx, DSH_SHARED_SKILL_NAME, FakeAdapter, FakeSession, HARNESS_MCP_SERVER_NAME, HARNESS_MCP_TOOL_PREFIX, TIMELINE_RECORD, TOOL_CLAIM_TIMEOUT_MS, askActivity, brandString, cleanupRoots, completeTurn, createUserMessage, eventText, expandAssistantStream, harnessMcpToolName, inputText, join, lastTurnEnd, liveAgent, messageContent, mount, negotiateCapabilities, nextTick, hubTableRecords, pluginRecords, readFile, recordEvents, registerEchoTool, rejectionOf, storedEvents, timelineRecordEvents, userMessage, validateInput, waitFor, workspaceDir, type AskUserQuestionRequest, type FakeSentInput, type HarnessInteractionResponse, type HarnessPersistence, type HarnessToolResult, type SessionId, type AdapterCustomTimelineEntry, type ExternalToolCall, type ExternalToolResult, type ToolCallId, type WorkspaceRegistryLike } from './support/hub-harness.ts'
+import { checkpointsOf, timelineOf } from '../src/host/records.ts'
+import { withCtx, DSH_SHARED_SKILL_NAME, FakeAdapter, FakeSession, HARNESS_MCP_SERVER_NAME, HARNESS_MCP_TOOL_PREFIX, TIMELINE_RECORD, TOOL_CLAIM_TIMEOUT_MS, askActivity, brandString, cleanupRoots, completeTurn, createUserMessage, eventText, expandAssistantStream, harnessMcpToolName, inputText, join, lastTurnEnd, liveAgent, messageContent, mount, negotiateCapabilities, nextTick, hubTableRecords, pluginRecords, readFile, recordEvents, registerEchoTool, rejectionOf, startHangingNativeAgent, storedEvents, timelineRecordEvents, userMessage, validateInput, waitFor, workspaceDir, type AskUserQuestionRequest, type FakeSentInput, type HarnessInteractionResponse, type HarnessPersistence, type HarnessToolResult, type SessionId, type AdapterCustomTimelineEntry, type ExternalToolCall, type ExternalToolResult, type ToolCallId, type WorkspaceRegistryLike } from './support/hub-harness.ts'
 
 afterEach(cleanupRoots)
 
@@ -673,11 +674,12 @@ describe('agent hub: agent hub 运行时与交互', () => {
         record: record.record,
       })))
       const state = await ctx.agentHub.getSessionState(summary.sessionId)
-      expect(state.timeline).toEqual([{ seq: raw[1]?.seq, time: raw[1]?.time, record: raw[1]?.record }])
+      expect(state).toMatchObject({ sessionId: summary.sessionId })
       const assistant = events.find(event => event.type === 'assistant/message')
       if (assistant?.type !== 'assistant/message') throw new Error('missing assistant message')
-      expect(state.checkpoints).toEqual([raw[1]?.seq, assistant.seq])
       const stored = await storedEvents(ctx, summary.sessionId)
+      expect(timelineOf(stored)).toEqual([{ seq: raw[1]?.seq, time: raw[1]?.time, record: raw[1]?.record }])
+      expect(checkpointsOf(stored).map(checkpoint => checkpoint.eventSeq)).toEqual([raw[1]?.seq, assistant.seq])
       expect(pluginRecords(stored, TIMELINE_RECORD).map(record => record.data)).toEqual([
         raw[0]?.record,
         raw[1]?.record,
@@ -726,14 +728,15 @@ describe('agent hub: agent hub 运行时与交互', () => {
       expect(events.some(event => event.type === 'tool/result')).toBe(false)
       const raw = timelineRecordEvents(events)
       expect(raw).toHaveLength(6)
-      expect(pluginRecords(await storedEvents(ctx, summary.sessionId), TIMELINE_RECORD)).toHaveLength(6)
-      const state = await ctx.agentHub.getSessionState(summary.sessionId)
-      expect(state.timeline.map(entry => entry.record)).toEqual(results.map(result => ({
+      const stored = await storedEvents(ctx, summary.sessionId)
+      expect(pluginRecords(stored, TIMELINE_RECORD)).toHaveLength(6)
+      const timeline = timelineOf(stored)
+      expect(timeline.map(entry => entry.record)).toEqual(results.map(result => ({
         timelineVersion: 1,
         type: 'external-tool-result',
         ...result,
       })))
-      expect(state.timeline.map(entry => entry.seq)).toEqual(raw.filter((_record, index) => index % 2 === 1).map(record => record.seq))
+      expect(timeline.map(entry => entry.seq)).toEqual(raw.filter((_record, index) => index % 2 === 1).map(record => record.seq))
     })
   })
 
@@ -1579,6 +1582,37 @@ describe('agent hub: agent hub 运行时与交互', () => {
       expect(interrupted.data.message.content).toEqual([{ type: 'text', text: 'partial' }])
       expect(stored.filter(event => event.type === 'assistant/message').map(eventText)).toEqual(['partial', 'second'])
     })
+  })
+
+  it('cancelAgent rejects non-Hub native sessions while cancelling running Hub agents', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.behavior = (session, input, _mode, context) => {
+      if (inputText(input) === 'hold') return
+      completeTurn(session, context, 'ok')
+    }
+    const { ctx } = await mount(root, adapter)
+    try {
+      const nativeId = brandString<SessionId>('native-running-service')
+      const native = await startHangingNativeAgent(ctx, root, nativeId)
+      try {
+        await native.started
+        expect(native.handle.agent.status).toBe('running')
+        expect(() => ctx.agentHub.cancelAgent(String(nativeId))).toThrow(/not an Agent Hub agent/)
+        expect(native.handle.agent.status).toBe('running')
+      } finally {
+        await native.handle.dispose()
+      }
+      const summary = await ctx.agentHub.startAgent({ message: 'hold', adapterId: 'fake', cwd: root })
+      const agent = liveAgent(ctx, summary.sessionId)
+      await waitFor(() => agent.status === 'running', 'hub running')
+      ctx.agentHub.cancelAgent(summary.sessionId)
+      await agent.whenIdle()
+      expect(agent.status).toBe('idle')
+      expect(() => ctx.agentHub.cancelAgent('missing-session')).toThrow(/not running/)
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 
   it('ignores late events from a previous turn without closing the current one', async () => {

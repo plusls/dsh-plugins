@@ -14,6 +14,7 @@
     "src/shared",
     "tests/client-attention.test.ts",
     "tests/client-tree.test.ts",
+    "tests/client-session-store.test.ts",
     "tests/external-tool-renderers.test.ts"
   ]
 }

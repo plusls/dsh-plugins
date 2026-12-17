@@ -13,7 +13,7 @@ export type HubPermissionSelectProps =
 
 export function HubPermissionSelect(props: HubPermissionSelectProps): ReactNode {
   const { sessionId, t, locked } = props
-  const { session, setSession, error, setError } = useHubSessionState(sessionId)
+  const { session, error, setError } = useHubSessionState(sessionId)
   const [busy, setBusy] = useState(false)
   const catalog = session?.catalog
   const modes = catalog?.modes ?? []
@@ -31,7 +31,7 @@ export function HubPermissionSelect(props: HubPermissionSelectProps): ReactNode 
     if (nextId === currentId) return
     setBusy(true)
     try {
-      setSession(await configureHubSession(sessionId, { mode: nextId === '' ? null : nextId }))
+      await configureHubSession(sessionId, { mode: nextId === '' ? null : nextId })
     } catch (caught: unknown) {
       setError(t('configureFailed') + ': ' + (caught instanceof Error ? caught.message : String(caught)))
     } finally {

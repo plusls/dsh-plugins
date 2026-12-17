@@ -28,14 +28,13 @@ function modelSelectionFor(target: HarnessModel | undefined, model: string): Mod
 
 export function HubModelSelect(props: HubModelSelectProps): ReactNode {
   const { sessionId, t, locked } = props
-  const { session, setSession, error, setError, loading } = useHubSessionState(sessionId)
+  const { session, error, setError, loading } = useHubSessionState(sessionId)
   const [busy, setBusy] = useState(false)
 
   const change = async (selection: ModelSelectionRequest): Promise<void> => {
     setBusy(true)
     try {
-      const next = await selectHubModel(sessionId, selection)
-      setSession(next)
+      await selectHubModel(sessionId, selection)
     } catch (caught: unknown) {
       setError(errorText(caught))
     } finally {

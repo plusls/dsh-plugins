@@ -123,6 +123,7 @@ export interface HubTurnDriverHost {
   validateSelectedRoute: (selection: { provider?: string; model: string; reasoningEffort?: string | undefined }) => void
   applySessionSelection: (selection: ModelSelection, operation: string) => Promise<void>
   acceptSessionInfo: (info: HarnessSessionInfo) => Promise<void>
+  emitAgentsChanged: () => void
   applyHarnessWorkingDirectory: (cwd: string) => Promise<void>
   /** 在首轮写入 user/message 后完成建组入库，并在目录变化时准备重连；返回是否重置了外部连接。 */
   prepareFirstTurnHarness: (signal: AbortSignal) => Promise<boolean>
@@ -246,9 +247,12 @@ export class HubTurnDriver {
     return true
   }
 
-  handleDeliveryFailure(message: string): void {
+  handleDeliveryFailure(turnId: string, message: string): void {
     const turn = this.currentTurn
-    if (turn === undefined || turn.closed) return
+    if (turn === undefined || turn.closed || turn.turnId !== turnId) {
+      this.host.ctx.logger.warn(`agent ${String(this.host.agent.id)}: ignoring late delivery failure for turn ${turnId}: ${message}`)
+      return
+    }
     this.closeActiveTurn(turn, { kind: 'error', error: { message, code: 'HUB_DELIVERY_ERROR' } })
   }
 
@@ -528,6 +532,7 @@ export class HubTurnDriver {
     if (event.type === 'config') {
       try {
         await this.host.acceptSessionInfo(validateSessionInfo({ config: event.config, catalog: event.catalog }))
+        this.host.emitAgentsChanged()
       } catch (error: unknown) {
         const failure: HarnessRuntimeFailure = { message: errorText(error), code: 'HUB_CONFIG_INVALID' }
         this.host.connection.setRuntimeFailure(failure)

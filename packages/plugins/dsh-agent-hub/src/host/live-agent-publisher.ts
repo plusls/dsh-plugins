@@ -23,8 +23,9 @@ import {
   type HarnessToolServer,
 } from '../shared/contract.ts'
 import type { HubRelations } from './relations.ts'
+import type { CheckoutManager } from './checkout-manager.ts'
 import type { HubAgentSummary, HubSessionAdapter } from '../shared/schema/hub.ts'
-import type { CheckoutRecord, SessionOrigin } from '../shared/schema/storage.ts'
+import type { SessionOrigin } from '../shared/schema/storage.ts'
 import { applyHarnessFullAccessPermission } from './session-permissions.ts'
 import {
   configRecord,
@@ -40,9 +41,7 @@ export interface LiveAgentPublisherDeps {
   readonly ctx: Context
   readonly adapters: AdapterRegistry
   readonly relations: HubRelations
-  readonly ensureCheckout: (sessionId: string, session: Session) => Promise<void>
-  readonly emitAgentsChanged: (sessionId: string) => void
-  readonly attachSessionToCheckout: (checkout: CheckoutRecord, sessionId: SessionId) => Promise<void>
+  readonly checkouts: CheckoutManager
 }
 
 function storedSessionOrigin(
@@ -171,7 +170,7 @@ export class LiveAgentPublisher {
         await data?.close().catch(() => undefined)
         detachAgent?.()
         detachSession?.()
-        this.deps.emitAgentsChanged(String(sessionId))
+        this.ctx.emit('agent-hub/agents-changed', String(sessionId))
       }
     })()
     try {
@@ -219,7 +218,8 @@ export class LiveAgentPublisher {
         origin: params.origin,
         relations: this.deps.relations,
         binding,
-        ensureCheckout: this.deps.ensureCheckout,
+        ensureCheckout: (pendingSessionId, pendingSession) =>
+          this.deps.checkouts.completeCheckoutOnTurnStart(pendingSessionId, pendingSession),
         ...sessionOrigin === undefined ? {} : { sessionOrigin },
         ...params.requestedSelection === undefined ? {} : { requestedSelection: params.requestedSelection },
         ...params.initialConfig === undefined ? {} : { initialConfig: params.initialConfig },
@@ -262,9 +262,9 @@ export class LiveAgentPublisher {
       this.liveAdapters.set(sessionId, adapter)
       if (binding.kind === 'checkout') {
         const checkoutRecord = this.deps.relations.checkout(binding.checkoutId)
-        if (checkoutRecord !== undefined) await this.deps.attachSessionToCheckout(checkoutRecord, sessionId)
+        if (checkoutRecord !== undefined) await this.deps.checkouts.attachSessionToCheckout(checkoutRecord, sessionId)
       }
-      this.deps.emitAgentsChanged(String(sessionId))
+      this.ctx.emit('agent-hub/agents-changed', String(sessionId))
       return handle
     } catch (error: unknown) {
       await teardown().catch(() => undefined)

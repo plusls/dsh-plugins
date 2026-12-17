@@ -52,7 +52,7 @@ export interface HarnessConnectionHost {
   handleEvent: (event: HarnessEvent) => Promise<void>
   /** 返回 true 表示失败已落到当前 turn；否则由 Connection 记录 runtimeFailure 并释放会话。 */
   handleEventValidationFailure: (failure: HarnessRuntimeFailure) => boolean
-  handleDeliveryFailure: (message: string) => void
+  handleDeliveryFailure: (turnId: string, message: string) => void
   handleSessionEnded: () => void
 }
 
@@ -266,7 +266,7 @@ export class HarnessConnection {
       const message = errorText(error)
       this.host.warn(`agent ${this.host.agentId}: harness input delivery failed: ${message}`)
       if (!fatal) return
-      this.host.handleDeliveryFailure(message)
+      this.host.handleDeliveryFailure(turnId, message)
     })
   }
 

@@ -5,11 +5,16 @@ import Schema from '@deepseek-ai/schemastery'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as StorageSqlite from '@deepseek-ai/dsh-storage-sqlite'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
-import { AgentHubService } from './service.ts'
+import { AgentHubService as AgentHubServiceImpl } from './service.ts'
 
-export * from './service.ts'
 export * from '../shared/contract.ts'
 export * from './shared-skill.ts'
+export type {
+  AgentHubService,
+  DescribeCatalogOptions,
+  HubAgentSummary,
+  StartHubAgentOptions,
+} from './public-service.ts'
 
 export const name = 'dsh-agent-hub'
 
@@ -31,5 +36,5 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   await scope.plugin(Storage)
   await scope.plugin(StorageSqlite, { path: config.path })
   await scope.plugin(StorageDomain, { backend: 'sqlite' })
-  await scope.plugin(AgentHubService)
+  await scope.plugin(AgentHubServiceImpl)
 }

@@ -1,6 +1,6 @@
 /** Hub 工具层集成测试。 */
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
 import {
@@ -13,6 +13,7 @@ import {
   liveAgent,
   mkdir,
   mount,
+  startHangingNativeAgent,
   waitFor,
   workspaceDir,
   type FakeSession,
@@ -352,7 +353,7 @@ describe('agent hub tools', () => {
         adapterId: 'fake',
         checkoutId: targetCheckoutId,
       })
-      await first.ctx.agentHub.configureAgentTool({ sessionId: sender.sessionId, title: 'Lead' })
+      await first.ctx.agentHub.configureSession({ sessionId: sender.sessionId, title: 'Lead' })
       const senderAgent = liveAgent(first.ctx, sender.sessionId)
       expect(await callHubToolError(first.ctx, 'hub_send_message', {
         sessionId: targetId,
@@ -607,6 +608,34 @@ describe('agent hub tools', () => {
     }
   })
 
+  it('hub_cancel_agent rejects non-Hub native sessions and cancels running Hub agents', async () => {
+    const root = await workspaceDir()
+    const { adapter, held } = createHoldingAdapter()
+    const mounted = await mount(root, adapter)
+    try {
+      const nativeId = brandString<SessionId>('native-running-tool')
+      const native = await startHangingNativeAgent(mounted.ctx, root, nativeId)
+      try {
+        await native.started
+        expect(native.handle.agent.status).toBe('running')
+        expect(await callHubToolError(mounted.ctx, 'hub_cancel_agent', { sessionId: String(nativeId) }))
+          .toContain('not an Agent Hub agent')
+        expect(native.handle.agent.status).toBe('running')
+      } finally {
+        await native.handle.dispose()
+      }
+      const target = await mounted.ctx.agentHub.startAgent({ adapterId: 'fake', message: 'run', cwd: root })
+      await waitFor(() => held.length === 1, 'held hub turn')
+      expect(liveAgent(mounted.ctx, target.sessionId).status).toBe('running')
+      expect(await callHubTool(mounted.ctx, 'hub_cancel_agent', { sessionId: target.sessionId }))
+        .toEqual({ ok: true })
+      await liveAgent(mounted.ctx, target.sessionId).whenIdle()
+      expect(liveAgent(mounted.ctx, target.sessionId).status).toBe('idle')
+    } finally {
+      await mounted.ctx.fiber.dispose()
+    }
+  })
+
   it('returns compact session state and meaningful activity with beforeSeq paging', async () => {
     const root = await workspaceDir()
     const cwd = await workspaceDir()
@@ -710,6 +739,25 @@ describe('agent hub tools', () => {
         limit: 101,
       })
       expect(invalidLimit).toContain('limit must be at most 100')
+    } finally {
+      await mounted.ctx.fiber.dispose()
+    }
+  })
+
+  it('rejects invalid list pagination before reading session storage', async () => {
+    const root = await workspaceDir()
+    const mounted = await mount(root, new FakeAdapter('fake'))
+    try {
+      const listSpy = vi.spyOn(mounted.ctx.sessionPersistence, 'list')
+      const openSpy = vi.spyOn(mounted.ctx.sessionData, 'open')
+      for (const args of [{ limit: 0 }, { limit: 999 }, { cursor: 'not-a-valid-cursor' }]) {
+        const error = await callHubToolError(mounted.ctx, 'hub_list_agents', args)
+        expect(error).toMatch(/limit must be|invalid cursor/)
+      }
+      expect(listSpy).not.toHaveBeenCalled()
+      expect(openSpy).not.toHaveBeenCalled()
+      listSpy.mockRestore()
+      openSpy.mockRestore()
     } finally {
       await mounted.ctx.fiber.dispose()
     }

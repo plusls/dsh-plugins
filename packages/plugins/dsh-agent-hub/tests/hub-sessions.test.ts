@@ -1,6 +1,7 @@
 /** Hub 测试：agent hub 会话生命周期。 */
 
 import { afterEach, describe, expect, it } from 'vitest'
+import { checkpointsOf } from '../src/host/records.ts'
 import { withCtx, FakeAdapter, SessionSeq, TIMELINE_RECORD, brandString, cleanupRoots, completeTurn, errorChain, eventText, hubTableRecords, inputText, liveAgent, mount, pluginRecords, recordEvents, storedEvents, userMessage, workspaceDir, type HarnessHistoryMessage, type HarnessListSessionsRequest, type HarnessPersistence, type HarnessSessionSummary, type SessionId } from './support/hub-harness.ts'
 
 afterEach(cleanupRoots)
@@ -293,7 +294,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       if (assistantEvent === undefined) throw new Error('missing assistant message')
       const state = await ctx.agentHub.getSessionState(parent.sessionId)
       expect(state).toMatchObject({ checkoutId: parent.checkoutId })
-      expect(state.checkpoints).toEqual([timelineRecord.seq, assistantEvent.seq])
+      expect(checkpointsOf(events).map(checkpoint => checkpoint.eventSeq)).toEqual([timelineRecord.seq, assistantEvent.seq])
       await expect(ctx.agentHub.revertAgent(parent.sessionId, { atSeq: 0 }))
         .rejects.toThrow(/no revert checkpoint at the requested event/)
       const latest = await ctx.agentHub.revertAgent(parent.sessionId)

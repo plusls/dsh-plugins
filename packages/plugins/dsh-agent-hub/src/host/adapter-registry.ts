@@ -1,7 +1,7 @@
 /** adapter 注册表：唯一持有已注册 adapter、验证后的描述与实时可用状态。 */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { HarnessAdapter, HarnessCapabilities } from '../shared/contract.ts'
+import type { HarnessAdapter, HarnessCapabilities, HarnessStatus } from '../shared/contract.ts'
 import { harnessProviderId } from '../shared/contract.ts'
 import { HubLlmAdapter } from './model-catalog.ts'
 import { validateAdapter, validateStatus, type RegisteredAdapterInfo } from './models.ts'
@@ -10,14 +10,14 @@ import { errorText } from '../shared/error-text.ts'
 export interface AdapterEntry {
   readonly adapter: HarnessAdapter
   readonly info: RegisteredAdapterInfo
-  status: import('../shared/contract.ts').HarnessStatus
+  status: HarnessStatus
   readonly disposeLlm: () => void
 }
 
 export interface AdapterView {
   readonly id: string
   readonly displayName?: string | undefined
-  readonly status: import('../shared/contract.ts').HarnessStatus
+  readonly status: HarnessStatus
   readonly capabilities: HarnessCapabilities
 }
 
@@ -76,13 +76,13 @@ export class AdapterRegistry {
     return entry
   }
 
-  async refreshStatus(entry: AdapterEntry): Promise<import('../shared/contract.ts').HarnessStatus> {
+  async refreshStatus(entry: AdapterEntry): Promise<HarnessStatus> {
     const status = validateStatus(await entry.adapter.status())
     entry.status = status
     return status
   }
 
-  async status(id: string): Promise<import('../shared/contract.ts').HarnessStatus> {
+  async status(id: string): Promise<HarnessStatus> {
     return await this.refreshStatus(this.require(id))
   }
 
@@ -93,21 +93,34 @@ export class AdapterRegistry {
     }
   }
 
-  async views(): Promise<AdapterView[]> {
-    return await Promise.all([...this.entries.values()].map(async entry => {
-      let status: import('../shared/contract.ts').HarnessStatus
+  private viewOf(entry: AdapterEntry): AdapterView {
+    return {
+      id: entry.adapter.id,
+      ...entry.info.displayName === undefined ? {} : { displayName: entry.info.displayName },
+      status: entry.status,
+      capabilities: entry.info.capabilities,
+    }
+  }
+
+  /** 只读内存缓存状态；高频状态拉取不触发 adapter.status() 探测。 */
+  cachedViews(): AdapterView[] {
+    return [...this.entries.values()].map(entry => this.viewOf(entry))
+  }
+
+  /** 主动并发探测所有 adapter 状态；缓存变化时通知前端刷新。 */
+  async refreshViews(): Promise<AdapterView[]> {
+    let changed = false
+    const views = await Promise.all([...this.entries.values()].map(async entry => {
+      const previous = JSON.stringify(entry.status)
       try {
-        status = await this.refreshStatus(entry)
+        await this.refreshStatus(entry)
       } catch (error: unknown) {
-        status = { available: false, diagnostic: errorText(error) }
-        entry.status = status
+        entry.status = { available: false, diagnostic: errorText(error) }
       }
-      return {
-        id: entry.adapter.id,
-        ...entry.info.displayName === undefined ? {} : { displayName: entry.info.displayName },
-        status,
-        capabilities: entry.info.capabilities,
-      }
+      if (JSON.stringify(entry.status) !== previous) changed = true
+      return this.viewOf(entry)
     }))
+    if (changed) this.ctx.emit('agent-hub/adapters-changed')
+    return views
   }
 }

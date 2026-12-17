@@ -5,20 +5,20 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionActivity } from '@deepseek-ai/dsh-workspace'
 import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
 import type { AdapterRegistry } from './adapter-registry.ts'
-import type { SessionLifecycle } from './session-lifecycle.ts'
+import type { LiveAgentPublisher } from './live-agent-publisher.ts'
 import type { HubRelations } from './relations.ts'
 
 export interface ArchiveHooksDeps {
   readonly ctx: Context
   readonly adapters: AdapterRegistry
-  readonly lifecycle: SessionLifecycle
+  readonly publisher: LiveAgentPublisher
   readonly relations: HubRelations
 }
 
 export function registerArchiveHooks(deps: ArchiveHooksDeps): void {
-  const { ctx, lifecycle } = deps
+  const { ctx, publisher } = deps
   ctx.on('workspace/session-activity', async ({ sessionId }, next) => {
-    const agent = lifecycle.hubAgent(sessionId)
+    const agent = publisher.hubAgent(sessionId)
     const activities = agent === undefined ? [] : await agent.harnessActivity()
     const rest = await next()
     if (activities.length === 0) return rest
@@ -32,7 +32,7 @@ export function registerArchiveHooks(deps: ArchiveHooksDeps): void {
     return [own, ...rest]
   })
   ctx.on('workspace/session-stop', async ({ sessionId }) => {
-    await lifecycle.hubAgent(sessionId)?.stopForArchive()
+    await publisher.hubAgent(sessionId)?.stopForArchive()
   })
   ctx.on('workspace/session-archived', async ({ sessionId }) => {
     await runArchiveHook(deps, sessionId, 'archive')

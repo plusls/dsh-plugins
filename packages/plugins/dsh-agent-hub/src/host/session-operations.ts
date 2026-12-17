@@ -1,32 +1,26 @@
-/** Hub 会话的工具面查询与操作：列表、详情、活动、配置、消息和模型选择。 */
+/** Hub 会话查询与操作：列表、详情、活动、配置、消息和模型选择。 */
 
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionSeq, type SessionEvent, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
 import type { AdapterRegistry } from './adapter-registry.ts'
-import type { HubAgent } from './agent.ts'
-import type { CheckoutSessions } from './checkout-sessions.ts'
+import type { HubAgent, HubRuntimeChangeRequest } from './agent.ts'
+import type { CheckoutManager } from './checkout-manager.ts'
 import {
   HUB_SESSION_PREFIX,
   type HarnessCatalogInfo,
   type HarnessConfigChanges,
   type HarnessConfigState,
+  type HarnessSessionInfo,
 } from '../shared/contract.ts'
 import type { LiveAgentPublisher } from './live-agent-publisher.ts'
 import {
   validateCatalogInfo,
   validateCatalogRequest,
-  validateConfigChanges,
   validateLaunchConfig,
-  selectModel as selectValidatedModel,
 } from './models.ts'
 import type { HubRelations } from './relations.ts'
-import {
-  checkpointsOf,
-  timelineOf,
-} from './records.ts'
-import { isRecord } from '../shared/schema/common.ts'
 import type { HubAgentSummary, HubSessionState } from '../shared/schema/hub.ts'
 import type { CheckoutRecord } from '../shared/schema/storage.ts'
 import { readStoredSession } from './session-snapshot.ts'
@@ -37,32 +31,24 @@ import {
   hubAgentSummaryOf,
   normalizeTitleOption,
   recordedSelection,
-  requireCapability,
   requireMessage,
   requireSessionCheckout,
   type ConfigureHubAgentOptions,
   type DescribeHubCatalogOptions,
-  type ListHubAgentsOptions,
-  type ListHubAgentsResult,
   type QueryHubActivityOptions,
   type SendHubMessageOptions,
 } from './session-lifecycle-support.ts'
 import {
   DEFAULT_ACTIVITY_LIMIT,
-  DEFAULT_QUERY_LIMIT,
   MAX_ACTIVITY_LIMIT,
-  MAX_QUERY_LIMIT,
-  decodeCursorJson,
-  encodeCursor,
+  isAgentStatus,
   lastEventTime,
   normalizeLimit,
   projectActivity,
   selectActivity,
   titleOfEvents,
   type ActivityEntry,
-  type HubAgentToolView,
   type HubSendMessageResult,
-  type HubSessionToolView,
 } from './tool-views.ts'
 
 export interface SessionOperationsDeps {
@@ -70,73 +56,43 @@ export interface SessionOperationsDeps {
   readonly adapters: AdapterRegistry
   readonly relations: HubRelations
   readonly publisher: LiveAgentPublisher
-  readonly checkoutSessions: CheckoutSessions
-  readonly emitAgentsChanged: (sessionId: string) => void
+  readonly checkouts: CheckoutManager
   readonly resume: (sessionId: SessionId, signal?: AbortSignal) => Promise<void>
 }
 
-type HubAgentStatus = HubAgentToolView['status']
-
-interface AgentSortKey {
-  readonly archived: boolean
-  readonly statusRank: number
-  readonly updatedAt: number
+export interface AgentSnapshot {
   readonly sessionId: string
+  readonly title?: string
+  readonly adapterId: string
+  readonly status: 'running' | 'idle' | 'cold'
+  readonly checkoutId: string
+  readonly cwd: string
+  readonly model?: string
+  readonly createdBy?: string
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly archived: boolean
 }
 
-function isHubAgentStatus(value: unknown): value is HubAgentStatus {
-  return value === 'running' || value === 'idle' || value === 'cold'
+export interface SessionSnapshot {
+  readonly sessionId: string
+  readonly title?: string
+  readonly adapterId: string
+  readonly checkoutId: string
+  readonly cwd: string
+  readonly status: 'running' | 'idle' | 'cold'
+  readonly archived: boolean
+  readonly createdBy?: string
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly config: HarnessConfigState
 }
 
-function agentStatusRank(status: HubAgentStatus): number {
-  if (status === 'running') return 0
-  if (status === 'idle') return 1
-  if (status === 'cold') return 2
-  throw new TypeError('unknown agent status ' + JSON.stringify(status))
-}
-
-function agentSortKey(view: HubAgentToolView): AgentSortKey {
-  return {
-    archived: view.archived,
-    statusRank: agentStatusRank(view.status),
-    updatedAt: view.updatedAt,
-    sessionId: view.sessionId,
-  }
-}
-
-function compareAgentSortKeys(left: AgentSortKey, right: AgentSortKey): number {
-  if (left.archived !== right.archived) return left.archived ? 1 : -1
-  if (left.statusRank !== right.statusRank) return left.statusRank - right.statusRank
-  if (left.updatedAt !== right.updatedAt) return right.updatedAt - left.updatedAt
-  return left.sessionId.localeCompare(right.sessionId)
-}
-
-function encodeAgentCursor(view: HubAgentToolView): string {
-  return encodeCursor({
-    v: 1,
-    archived: view.archived,
-    status: view.status,
-    updatedAt: view.updatedAt,
-    sessionId: view.sessionId,
-  })
-}
-
-function decodeAgentCursor(value: string): AgentSortKey {
-  const parsed = decodeCursorJson(value)
-  if (!isRecord(parsed)
-    || parsed['v'] !== 1
-    || typeof parsed['archived'] !== 'boolean'
-    || !isHubAgentStatus(parsed['status'])
-    || typeof parsed['updatedAt'] !== 'number'
-    || typeof parsed['sessionId'] !== 'string') {
-    throw new TypeError('invalid cursor')
-  }
-  return {
-    archived: parsed['archived'],
-    statusRank: agentStatusRank(parsed['status']),
-    updatedAt: parsed['updatedAt'],
-    sessionId: parsed['sessionId'],
-  }
+export interface AgentListFilter {
+  readonly statuses?: readonly AgentSnapshot['status'][]
+  readonly adapterId?: string
+  readonly checkoutId?: string
+  readonly includeArchived?: boolean
 }
 
 export class SessionOperations {
@@ -164,17 +120,16 @@ export class SessionOperations {
     return entries
   }
 
-  async listAgentViews(options: ListHubAgentsOptions = {}): Promise<ListHubAgentsResult> {
+  async listAgentSnapshots(options: AgentListFilter = {}): Promise<readonly AgentSnapshot[]> {
     const statusFilter = options.statuses === undefined || options.statuses.length === 0
       ? undefined
       : new Set(options.statuses)
     for (const status of statusFilter ?? []) {
-      if (!isHubAgentStatus(status)) throw new TypeError('invalid agent status ' + JSON.stringify(status))
+      if (!isAgentStatus(status)) throw new TypeError('invalid agent status ' + JSON.stringify(status))
     }
     const includeArchived = options.includeArchived === true
-    const limit = normalizeLimit(options.limit, DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT)
     const archivedIds = new Set((this.ctx.get('workspaceRegistry')?.archivedSessionIds ?? []).map(String))
-    const views: HubAgentToolView[] = []
+    const snapshots: AgentSnapshot[] = []
     const liveIds = new Set<string>()
     for (const sessionId of this.deps.publisher.liveSessionIds()) {
       const id = String(sessionId)
@@ -185,15 +140,15 @@ export class SessionOperations {
       if (checkout === undefined) continue
       const archived = checkout.archived || archivedIds.has(id)
       if (!includeArchived && archived) continue
-      const view = this.liveAgentToolView(hub, checkout, archived)
-      if (statusFilter !== undefined && !statusFilter.has(view.status)) continue
-      if (options.adapterId !== undefined && view.adapterId !== options.adapterId) continue
-      if (options.checkoutId !== undefined && view.checkoutId !== options.checkoutId) continue
-      views.push(view)
+      const snapshot = this.liveAgentSnapshot(hub, checkout, archived)
+      if (statusFilter !== undefined && !statusFilter.has(snapshot.status)) continue
+      if (options.adapterId !== undefined && snapshot.adapterId !== options.adapterId) continue
+      if (options.checkoutId !== undefined && snapshot.checkoutId !== options.checkoutId) continue
+      snapshots.push(snapshot)
     }
     if (statusFilter === undefined || statusFilter.has('cold')) {
-      const snapshots = await this.ctx.sessionPersistence.list()
-      for (const snapshot of snapshots) {
+      const snapshotsList = await this.ctx.sessionPersistence.list()
+      for (const snapshot of snapshotsList) {
         const id = String(snapshot.header.id)
         if (liveIds.has(id) || !id.startsWith(HUB_SESSION_PREFIX)) continue
         const checkout = this.deps.relations.checkoutOfSession(id)
@@ -201,25 +156,17 @@ export class SessionOperations {
         const archived = checkout.archived || archivedIds.has(id)
         if (!includeArchived && archived) continue
         if (options.checkoutId !== undefined && checkout.id !== options.checkoutId) continue
-        const view = await this.storedAgentToolView(id, checkout, archived)
-        if (view === undefined) continue
-        if (statusFilter !== undefined && !statusFilter.has(view.status)) continue
-        if (options.adapterId !== undefined && view.adapterId !== options.adapterId) continue
-        views.push(view)
+        const entry = await this.storedAgentSnapshot(id, checkout, archived)
+        if (entry === undefined) continue
+        if (statusFilter !== undefined && !statusFilter.has(entry.status)) continue
+        if (options.adapterId !== undefined && entry.adapterId !== options.adapterId) continue
+        snapshots.push(entry)
       }
     }
-    let filtered = views.toSorted((left, right) => compareAgentSortKeys(agentSortKey(left), agentSortKey(right)))
-    if (options.cursor !== undefined) {
-      const cursorKey = decodeAgentCursor(options.cursor)
-      filtered = filtered.filter(view => compareAgentSortKeys(agentSortKey(view), cursorKey) > 0)
-    }
-    const page = filtered.slice(0, limit)
-    const last = page.at(-1)
-    const nextCursor = filtered.length > limit && last !== undefined ? encodeAgentCursor(last) : undefined
-    return { agents: page, ...nextCursor === undefined ? {} : { nextCursor } }
+    return snapshots
   }
 
-  private liveAgentToolView(hub: HubAgent, checkout: CheckoutRecord, archived: boolean): HubAgentToolView {
+  private liveAgentSnapshot(hub: HubAgent, checkout: CheckoutRecord, archived: boolean): AgentSnapshot {
     const sessionId = String(hub.id)
     const events = hub.session.snapshotEvents()
     const header = hub.session.header
@@ -241,11 +188,11 @@ export class SessionOperations {
     }
   }
 
-  private async storedAgentToolView(
+  private async storedAgentSnapshot(
     sessionId: string,
     checkout: CheckoutRecord,
     archived: boolean,
-  ): Promise<HubAgentToolView | undefined> {
+  ): Promise<AgentSnapshot | undefined> {
     const id = brandString<SessionId>(sessionId)
     let stored: Awaited<ReturnType<typeof readStoredSession>>
     try {
@@ -286,7 +233,7 @@ export class SessionOperations {
     if (!sessionId.startsWith(HUB_SESSION_PREFIX)) throw new Error('not an Agent Hub session: ' + sessionId)
   }
 
-  async getSessionToolView(sessionId: string): Promise<HubSessionToolView> {
+  async getSessionDetails(sessionId: string): Promise<SessionSnapshot> {
     this.ensureHubSessionId(sessionId)
     const id = brandString<SessionId>(sessionId)
     const live = this.deps.publisher.hubAgent(id)
@@ -294,7 +241,7 @@ export class SessionOperations {
     let events: readonly SessionEvent[]
     let header: SessionHeader
     let adapterId: string
-    let status: HubSessionToolView['status']
+    let status: SessionSnapshot['status']
     if (live !== undefined) {
       events = live.session.snapshotEvents()
       header = live.session.header
@@ -381,7 +328,18 @@ export class SessionOperations {
     }
   }
 
-  async configureAgentTool(options: ConfigureHubAgentOptions): Promise<HubSessionToolView> {
+  /**
+   * 校验并应用同一次配置修改；模型与配置校验都在写事件前完成，避免部分应用。
+   * Web 配置/模型入口与工具配置入口共用这一底层实现。
+   */
+  private async applyRuntimeChanges(hub: HubAgent, request: HubRuntimeChangeRequest): Promise<HarnessSessionInfo> {
+    const entry = this.deps.adapters.entry(hub.adapterId)
+    if (entry === undefined) throw new Error('unknown harness adapter ' + JSON.stringify(hub.adapterId))
+    return await hub.applyRuntimeChanges(request)
+  }
+
+  /** 工具入口：支持自动唤醒冷会话并可选修改标题。 */
+  async configureSession(options: ConfigureHubAgentOptions): Promise<SessionSnapshot> {
     const { sessionId } = options
     this.ensureHubSessionId(sessionId)
     const id = brandString<SessionId>(sessionId)
@@ -389,7 +347,7 @@ export class SessionOperations {
     const hasModelChange = options.model !== undefined || options.reasoningEffort !== undefined
     const hasConfigureChange = options.mode !== undefined || options.providerOptions !== undefined
     if (!hasModelChange && !hasConfigureChange) {
-      if (title === undefined) return await this.getSessionToolView(sessionId)
+      if (title === undefined) return await this.getSessionDetails(sessionId)
       if (this.deps.publisher.hubAgent(id) === undefined) {
         const record = this.deps.relations.sessionRecord(sessionId)
         if (record === undefined || record.adapter_id === null) {
@@ -397,8 +355,8 @@ export class SessionOperations {
         }
       }
       await this.setSessionTitle(sessionId, title)
-      this.deps.emitAgentsChanged(sessionId)
-      return await this.getSessionToolView(sessionId)
+      this.ctx.emit('agent-hub/agents-changed', sessionId)
+      return await this.getSessionDetails(sessionId)
     }
     const checkout = requireSessionCheckout(this.deps.relations, sessionId)
     if (this.isSessionArchived(sessionId, checkout)) {
@@ -410,35 +368,25 @@ export class SessionOperations {
       hub = this.deps.publisher.hubAgent(id)
       if (hub === undefined) throw new Error('failed to resume Agent Hub Session ' + sessionId)
     }
-    const entry = this.deps.adapters.entry(hub.adapterId)
-    if (entry === undefined) throw new Error('unknown harness adapter ' + JSON.stringify(hub.adapterId))
-    const info = await hub.refreshSessionInfo()
-    let selectionUpdate: { model: string; reasoningEffort?: string } | undefined
-    if (hasModelChange) {
-      requireCapability(entry.info, 'modelSwitch', 'model switching')
-      const targetModel = options.model ?? info.config.model
-      const targetEffort = options.reasoningEffort !== undefined
-        ? options.reasoningEffort
-        : options.model === undefined ? info.config.reasoningEffort : undefined
-      const selected = selectValidatedModel(info.catalog, targetModel, targetEffort)
-      selectionUpdate = {
-        model: selected.model,
-        ...selected.reasoningEffort === undefined ? {} : { reasoningEffort: selected.reasoningEffort },
-      }
-    }
-    let changes: HarnessConfigChanges | undefined
-    if (hasConfigureChange) {
-      requireCapability(entry.info, 'configure', 'configuration changes')
-      changes = validateConfigChanges(info.catalog, {
-        ...options.mode === undefined ? {} : { mode: options.mode },
-        ...options.providerOptions === undefined ? {} : { providerOptions: options.providerOptions },
-      })
-    }
-    if (selectionUpdate !== undefined) await hub.selectSessionModel(selectionUpdate)
-    if (changes !== undefined) await hub.configureSession(changes)
+    const modelChange = hasModelChange
+      ? {
+          ...options.model === undefined ? {} : { model: options.model },
+          ...options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort },
+        }
+      : undefined
+    const configChanges = hasConfigureChange
+      ? {
+          ...options.mode === undefined ? {} : { mode: options.mode },
+          ...options.providerOptions === undefined ? {} : { providerOptions: options.providerOptions },
+        }
+      : undefined
+    await this.applyRuntimeChanges(hub, {
+      ...modelChange === undefined ? {} : { modelChange },
+      ...configChanges === undefined ? {} : { configChanges },
+    })
     if (title !== undefined) await this.setSessionTitle(sessionId, title)
-    this.deps.emitAgentsChanged(sessionId)
-    return await this.getSessionToolView(sessionId)
+    this.ctx.emit('agent-hub/agents-changed', sessionId)
+    return await this.getSessionDetails(sessionId)
   }
 
   private async sessionTitleById(sessionId: string): Promise<string | undefined> {
@@ -534,50 +482,68 @@ export class SessionOperations {
     if (options.checkoutId !== undefined && options.cwd !== undefined) {
       throw new TypeError('checkoutId and cwd cannot be used together')
     }
-    if (options.checkoutId !== undefined) return (await this.deps.checkoutSessions.requireUsableCheckout(options.checkoutId)).path
+    if (options.checkoutId !== undefined) return (await this.deps.checkouts.requireUsableCheckout(options.checkoutId)).path
     if (options.cwd !== undefined) return await canonicalExistingDirectory(options.cwd)
     if (callerSessionId === undefined) {
       throw new TypeError('checkoutId or cwd is required when no Session is calling')
     }
     const bound = this.deps.relations.checkoutOfSession(callerSessionId)
     if (bound === undefined) throw new TypeError('calling Session has no checkout; pass checkoutId or cwd')
-    return (await this.deps.checkoutSessions.requireUsableCheckout(bound.id)).path
+    return (await this.deps.checkouts.requireUsableCheckout(bound.id)).path
   }
 
-  async configureAgent(sessionId: string, changes: HarnessConfigChanges): Promise<HarnessConfigState> {
+  private async configureLiveAgent(
+    sessionId: string,
+    changes: HarnessConfigChanges,
+  ): Promise<{ readonly agent: HubAgent; readonly info: HarnessSessionInfo }> {
     const agent = this.deps.publisher.hubAgent(brandString<SessionId>(sessionId))
     if (agent === undefined) throw new Error('agent is not running: ' + sessionId)
-    const config = await agent.configureSession(changes)
-    this.deps.emitAgentsChanged(sessionId)
-    return config
+    const info = await this.applyRuntimeChanges(agent, { configChanges: changes })
+    this.ctx.emit('agent-hub/agents-changed', sessionId)
+    return { agent, info }
+  }
+
+  /** Web 配置入口：只操作在线会话，返回当前配置。 */
+  async configureAgent(sessionId: string, changes: HarnessConfigChanges): Promise<HarnessConfigState> {
+    const { info } = await this.configureLiveAgent(sessionId, changes)
+    return info.config
+  }
+
+  /** HTTP configure action 在同一份最新 info 上构造响应，不再次 refreshSessionInfo。 */
+  async configureAgentState(sessionId: string, changes: HarnessConfigChanges): Promise<HubSessionState> {
+    const { agent, info } = await this.configureLiveAgent(sessionId, changes)
+    return this.liveSessionState(agent, info, sessionId)
+  }
+
+  /** 从 live Agent 与已知最新 HarnessSessionInfo 构造前端会话状态。 */
+  private liveSessionState(live: HubAgent, info: HarnessSessionInfo, sessionId: string): HubSessionState {
+    const current = live.model.current()
+    if (current === undefined) throw new Error('session has no recorded model selection')
+    const boundCheckout = this.deps.relations.checkoutOfSession(sessionId)
+    return {
+      sessionId,
+      adapterId: live.adapterId,
+      ...boundCheckout === undefined ? {} : { checkoutId: boundCheckout.id },
+      status: live.status,
+      selection: {
+        model: current.model,
+        ...current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort },
+      },
+      config: info.config,
+      catalog: info.catalog,
+      capabilities: live.harnessCapabilities,
+    }
   }
 
   async getSessionState(sessionId: string): Promise<HubSessionState> {
     const id = brandString<SessionId>(sessionId)
     this.ensureHubSessionId(sessionId)
-    const { events } = await readStoredSession(this.ctx, id)
     const live = this.deps.publisher.hubAgent(id)
     if (live !== undefined) {
       const info = await live.refreshSessionInfo()
-      const current = live.model.current()
-      if (current === undefined) throw new Error('session has no recorded model selection')
-      const boundCheckout = this.deps.relations.checkoutOfSession(sessionId)
-      return {
-        sessionId,
-        adapterId: live.adapterId,
-        ...boundCheckout === undefined ? {} : { checkoutId: boundCheckout.id },
-        status: live.status,
-        selection: {
-          model: current.model,
-          ...current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort },
-        },
-        config: info.config,
-        catalog: info.catalog,
-        capabilities: live.harnessCapabilities,
-        checkpoints: live.checkpoints().map(checkpoint => checkpoint.eventSeq),
-        timeline: timelineOf(events),
-      }
+      return this.liveSessionState(live, info, sessionId)
     }
+    const { events } = await readStoredSession(this.ctx, id)
     const record = this.deps.relations.sessionRecord(sessionId)
     if (record === undefined || record.adapter_id === null) {
       throw new Error('session has no Agent Hub record: ' + sessionId)
@@ -597,16 +563,20 @@ export class SessionOperations {
       },
       config: configView(this.deps.relations.adapterConfigOf(sessionId), selection),
       capabilities: entry.info.capabilities,
-      checkpoints: checkpointsOf(events).map(checkpoint => checkpoint.eventSeq),
-      timeline: timelineOf(events),
     }
   }
 
+  /** Web 模型选择入口：只操作在线会话。 */
   async selectModel(sessionId: string, selection: { model: string; reasoningEffort?: string }): Promise<HubSessionState> {
     const agent = this.deps.publisher.hubAgent(brandString<SessionId>(sessionId))
     if (agent === undefined) throw new Error('agent is not running: ' + sessionId)
-    await agent.selectSessionModel(selection)
-    this.deps.emitAgentsChanged(sessionId)
-    return await this.getSessionState(sessionId)
+    const info = await this.applyRuntimeChanges(agent, {
+      modelChange: {
+        model: selection.model,
+        ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
+      },
+    })
+    this.ctx.emit('agent-hub/agents-changed', sessionId)
+    return this.liveSessionState(agent, info, sessionId)
   }
 }

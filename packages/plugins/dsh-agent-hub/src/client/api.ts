@@ -15,7 +15,6 @@ import type {
   HubImportSessionPayload,
   HubPendingCheckoutView,
   HubReplaceBlankRuntimePayload,
-  HubTimelineView,
   HubSessionState,
   HubState,
   HubWorkspaceView,
@@ -42,6 +41,18 @@ export { HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_SESSION_PATH, HUB_STATE_PATH }
 
 /** postAction 成功后广播，Sidebar 与 Checkout section 监听后刷新 HubState。 */
 export const HUB_STATE_CHANGED_EVENT = 'agent-hub/state-changed'
+/** SSE 精确通知某个会话状态变化；共享会话状态 store 据此刷新对应 sessionId。 */
+export const HUB_SESSION_CHANGED_EVENT = 'agent-hub/session-changed'
+/** SSE 重连 open 后提示共享会话状态 store 刷新当前活跃会话。 */
+export const HUB_SESSION_REFRESH_EVENT = 'agent-hub/session-refresh'
+
+type HubSessionStateObserver = (sessionId: string, state: HubSessionState) => void
+let hubSessionStateObserver: HubSessionStateObserver | undefined
+
+/** 共享会话状态 store 注册写入回调，让模型/配置命令成功后直接同步所有订阅组件。 */
+export function setHubSessionStateObserver(observer: HubSessionStateObserver): void {
+  hubSessionStateObserver = observer
+}
 
 /** 订阅 Host 状态变化 SSE；断线由 EventSource 自动重连，重连打开时再广播一次以实现补偿刷新。 */
 export function subscribeHubEvents(): () => void {
@@ -56,7 +67,24 @@ export function subscribeHubEvents(): () => void {
     }, 50)
   }
   source.addEventListener('changed', broadcast)
-  source.addEventListener('open', broadcast)
+  source.addEventListener('open', () => {
+    broadcast()
+    window.dispatchEvent(new CustomEvent(HUB_SESSION_REFRESH_EVENT))
+  })
+  source.addEventListener('session-changed', (event) => {
+    const data: unknown = Reflect.get(event, 'data')
+    if (typeof data !== 'string') return
+    let payload: unknown
+    try {
+      payload = JSON.parse(data)
+    } catch {
+      return
+    }
+    if (typeof payload !== 'object' || payload === null) return
+    const sessionId = Reflect.get(payload, 'sessionId')
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return
+    window.dispatchEvent(new CustomEvent(HUB_SESSION_CHANGED_EVENT, { detail: { sessionId } }))
+  })
   return () => {
     if (timer !== undefined) clearTimeout(timer)
     source.close()
@@ -76,7 +104,6 @@ export type {
   HubCheckoutActivity,
   HubCheckoutArchivePreview,
   HubPendingCheckoutView,
-  HubTimelineView,
   HubSessionState,
   HubState,
   HubWorkspaceView,
@@ -144,6 +171,10 @@ export async function fetchHubState(signal?: AbortSignal): Promise<HubState> {
   }, hubStateSchema, 'Agent Hub state')
 }
 
+export async function refreshHubAdapters(): Promise<HubState> {
+  return await postAction({ type: 'refreshAdapters' }, hubStateSchema, 'Agent Hub refresh adapters')
+}
+
 export async function fetchHubSession(sessionId: string, signal?: AbortSignal): Promise<HubSessionState> {
   const query = new URLSearchParams({ sessionId })
   return await requestJson(HUB_SESSION_PATH + '?' + query.toString(), {
@@ -156,23 +187,27 @@ export async function configureHubSession(
   sessionId: string,
   changes: HubConfigChanges,
 ): Promise<HubSessionState> {
-  return await postAction({
+  const next = await postAction({
     type: 'configure',
     sessionId,
     changes,
   }, hubSessionStateSchema, 'Agent Hub configure')
+  hubSessionStateObserver?.(sessionId, next)
+  return next
 }
 
 export async function selectHubModel(
   sessionId: string,
   selection: { model: string; reasoningEffort?: string },
 ): Promise<HubSessionState> {
-  return await postAction({
+  const next = await postAction({
     type: 'selectModel',
     sessionId,
     model: selection.model,
     ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
   }, hubSessionStateSchema, 'Agent Hub select model')
+  hubSessionStateObserver?.(sessionId, next)
+  return next
 }
 
 export async function listHubSessions(adapterId: string): Promise<readonly HubSessionSummary[]> {

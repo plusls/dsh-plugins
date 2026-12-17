@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { Context } from '@deepseek-ai/cordis'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { createUserMessage, expandAssistantStream, type ContentBlock, type ReasoningEffortId, type ToolCallId } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter, createUserMessage, expandAssistantStream, type ContentBlock, type GenerateOptions, type ReasoningEffortId, type StreamChunk, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import { SessionSeq, type SessionEvent, type SessionHeaderMeta, type SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { AskUserQuestionRequest } from '@deepseek-ai/dsh-user-questions'
@@ -19,7 +19,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import * as PtcToolRegistry from '@deepseek-ai/dsh-tool-registry-ptc'
-import AgentRegistry from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { type AgentHandle } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -28,6 +28,7 @@ import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
 import '@deepseek-ai/dsh-working-directory'
 import * as AgentHubPlugin from '../../src/host/index.ts'
+import type { AgentHubService as HostAgentHubService } from '../../src/host/service.ts'
 import { TOOL_CLAIM_TIMEOUT_MS } from '../../src/host/agent.ts'
 import { checkoutRecordSchema } from '../../src/shared/schema/storage.ts'
 import {
@@ -217,14 +218,14 @@ export class FakeSession implements HarnessSession {
           ...reasoningEffort === undefined ? {} : { reasoningEffort },
           ...this.config.mode === undefined ? {} : { mode: this.config.mode },
         }
-        return await this.describe()
+        return this.sessionInfo()
       }
     }
     if (owner.capabilities.configure === true && !owner.omitSessionMethods.includes('configure')) {
       this.configure = async (changes) => {
         owner.configureCalls.push(changes)
         this.config = this.configWith(changes)
-        return await this.describe()
+        return this.sessionInfo()
       }
     }
     if (owner.capabilities.commands === true && !owner.omitSessionMethods.includes('listCommands')) {
@@ -245,7 +246,7 @@ export class FakeSession implements HarnessSession {
     }
   }
 
-  async describe(): Promise<HarnessSessionInfo> {
+  private sessionInfo(): HarnessSessionInfo {
     const config = this.owner.describeConfigHook === undefined
       ? this.config
       : this.owner.describeConfigHook(this)
@@ -253,6 +254,10 @@ export class FakeSession implements HarnessSession {
       ? { models: this.owner.models, modes: this.owner.modes, controls: this.owner.controls }
       : this.owner.describeCatalogHook(this)
     return { config, catalog }
+  }
+
+  async describe(): Promise<HarnessSessionInfo> {
+    return this.sessionInfo()
   }
 
   async send(input: HarnessInput, mode: HarnessInputMode, context: HarnessSendContext): Promise<void> {
@@ -412,8 +417,8 @@ export async function cleanupRoots(): Promise<void> {
 }
 
 export async function withCtx(
-  mounted: { readonly ctx: Context },
-  run: (ctx: Context) => Promise<void>,
+  mounted: { readonly ctx: HostTestContext },
+  run: (ctx: HostTestContext) => Promise<void>,
 ): Promise<void> {
   try {
     await run(mounted.ctx)
@@ -422,6 +427,15 @@ export async function withCtx(
   }
 }
 
+/** 测试上下文保留内部完整服务类型，同时兼容公开 Agent Hub 服务契约。 */
+export interface HostTestContext extends Context {
+  readonly agentHub: HostAgentHubService
+}
+
+function isHostTestContext(ctx: Context): ctx is HostTestContext {
+  const hub: unknown = ctx.get('agentHub')
+  return typeof hub === 'object' && hub !== null && 'describe' in hub
+}
 
 export interface MountOptions {
   readonly tools?: 'native' | 'ptc'
@@ -478,7 +492,7 @@ export function defaultWorkspaceRegistry(): WorkspaceRegistryLike {
   }
 }
 
-export async function mount(root: string, adapter?: FakeAdapter, options: MountOptions = {}): Promise<{ ctx: Context; adapter: FakeAdapter | undefined }> {
+export async function mount(root: string, adapter?: FakeAdapter, options: MountOptions = {}): Promise<{ ctx: HostTestContext; adapter: FakeAdapter | undefined }> {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
@@ -504,6 +518,7 @@ export async function mount(root: string, adapter?: FakeAdapter, options: MountO
   ctx.provide('workspaceRegistry', options.workspaceRegistry ?? defaultWorkspaceRegistry())
   if (options.prepare !== undefined) await options.prepare(ctx)
   await ctx.plugin(AgentHubPlugin, { path: join(root, 'agent-hub.sqlite') })
+  if (!isHostTestContext(ctx)) throw new Error('Agent Hub service was not mounted')
   if (adapter !== undefined) await ctx.agentHub.registerAdapter(adapter)
   return { ctx, adapter }
 }
@@ -512,6 +527,36 @@ export async function workspaceDir(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'dsh-agent-hub-test-'))
   roots.push(root)
   return root
+}
+
+/** 一个持续占用原生 turn 的模型适配器，用来验证非 Hub 运行中会话的边界。 */
+class HangingLlmAdapter extends LlmAdapter {
+  readonly started = Promise.withResolvers<void>()
+
+  async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.started.resolve()
+    if (options.signal?.aborted !== true) {
+      await new Promise<void>((resolve) => {
+        options.signal?.addEventListener('abort', () => resolve(), { once: true })
+      })
+    }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+export async function startHangingNativeAgent(ctx: Context, root: string, sessionId: SessionId): Promise<{
+  readonly handle: AgentHandle
+  readonly started: Promise<void>
+}> {
+  const adapter = new HangingLlmAdapter()
+  ctx.llm.registerAdapter(['hanging-native'], adapter)
+  const handle = await ctx.agents.create({
+    sessionId,
+    meta: { cwd: root },
+    agentOptions: { provider: 'hanging-native', model: 'hanging-model' },
+  })
+  handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'hold' }], source: { kind: 'user' } }))
+  return { handle, started: adapter.started.promise }
 }
 
 /** 在 Hub 初始化前后创建可持久化的普通 DSH Session。 */

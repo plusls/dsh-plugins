@@ -16,3 +16,46 @@ it('reads the shared skill from the built package entry', () => {
   expect(skill.name).toBe('dsh')
   expect(skill.content).toBe(readFileSync(source, 'utf8'))
 })
+
+it('exports only the public SDK contract from the built entry and declarations', () => {
+  const packageRoot = new URL('..', import.meta.url)
+  const entry = new URL('lib/index.js', packageRoot)
+  const declarations = new URL('lib/index.d.ts', packageRoot)
+  const script = `
+    import * as entry from ${JSON.stringify(entry.href)}
+    console.log(JSON.stringify(Object.keys(entry).sort()))
+  `
+  const keys: string[] = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' }))
+  expect(keys).toEqual(expect.arrayContaining([
+    'name',
+    'Config',
+    'apply',
+    'readSharedSkill',
+    'sharedSkillPath',
+    'HARNESS_PROTOCOL_VERSION',
+    'HUB_SESSION_PREFIX',
+    'harnessProviderId',
+    'negotiateCapabilities',
+  ]))
+  expect(keys).not.toContain('AgentHubService')
+  expect(keys.some(key => /Hub.*ToolView/.test(key))).toBe(false)
+
+  const dts = readFileSync(declarations, 'utf8')
+  expect(dts).toContain('interface AgentHubService')
+  for (const member of ['registerAdapter', 'listAdapters', 'adapterStatus', 'sharedSkill', 'describeCatalog', 'startAgent']) {
+    expect(dts).toContain(member)
+  }
+  expect(dts).toContain("declare module '@deepseek-ai/cordis'")
+  expect(dts).not.toMatch(/Hub[A-Za-z]*ToolView/)
+  for (const internal of [
+    'class AdapterRegistry',
+    'class CheckoutManager',
+    'class SessionLifecycle',
+    'class SessionOperations',
+    'class LiveAgentPublisher',
+    'class BlankRuntimeSwitcher',
+    'class HubRelations',
+  ]) {
+    expect(dts).not.toContain(internal)
+  }
+})

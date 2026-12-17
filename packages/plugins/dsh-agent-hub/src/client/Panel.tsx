@@ -1,12 +1,13 @@
 /** Agent Hub 管理页：适配器状态、原生会话导入与已归档 Checkout 管理。 */
 
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import { Button, SegmentedTabs, StateDot, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   importHubSession,
   listHubSessions,
+  refreshHubAdapters,
   setHubCheckoutArchived,
   type HubAdapterView,
   type HubCheckoutView,
@@ -193,7 +194,27 @@ export function AgentHubPage(props: AgentHubPageProps): ReactNode {
   const data = useHubData(sessions, workspaces, sessionStatuses)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
+  const autoRefreshed = useRef(false)
+
+  const refreshAdapters = useCallback(async (): Promise<void> => {
+    setRefreshing(true)
+    setActionError(undefined)
+    try {
+      await refreshHubAdapters()
+    } catch (caught: unknown) {
+      setActionError(t('actionFailed') + ': ' + errorText(caught))
+    } finally {
+      setRefreshing(false)
+    }
+  }, [t])
+
+  useEffect(() => {
+    if (autoRefreshed.current) return
+    autoRefreshed.current = true
+    void refreshAdapters()
+  }, [refreshAdapters])
 
   const act = useCallback(async (operation: () => Promise<unknown>) => {
     setBusy(true)
@@ -234,6 +255,12 @@ export function AgentHubPage(props: AgentHubPageProps): ReactNode {
           <section className='ahb-pageSection'>
             <div className='ahb-sectionHead'>
               <h2 className='ahb-sectionTitle'>{t('adapters')}</h2>
+              <span className='ahb-pageRowActions'>
+                <Button variant='outline' size='sm' disabled={refreshing || busy}
+                  onClick={() => { void refreshAdapters() }}>
+                  {refreshing ? t('loading') : t('refresh')}
+                </Button>
+              </span>
             </div>
             {state.adapters.length === 0
               ? <p className='ahb-muted'>{t('noAdapters')}</p>

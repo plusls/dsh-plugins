@@ -3,15 +3,18 @@
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { HarnessCatalogInfo, HarnessConfigControl, HarnessConfigState } from '../shared/contract.ts'
+import type { AdapterView } from './adapter-registry.ts'
 import { externalToolsOf } from './records.ts'
-import { isJsonValue, type JsonValue } from '../shared/schema/common.ts'
+import { isJsonValue, isRecord, type JsonValue } from '../shared/schema/common.ts'
+import type { CheckoutRecord } from '../shared/schema/storage.ts'
+import type { AgentSnapshot, SessionSnapshot } from './session-operations.ts'
 
 export const DEFAULT_QUERY_LIMIT = 50
 export const MAX_QUERY_LIMIT = 200
 export const DEFAULT_ACTIVITY_LIMIT = 20
 export const MAX_ACTIVITY_LIMIT = 100
 
-export interface HubAgentToolView {
+export interface AgentOutput {
   readonly sessionId: string
   readonly title?: string
   readonly adapterId: string
@@ -25,7 +28,7 @@ export interface HubAgentToolView {
   readonly archived: boolean
 }
 
-export interface HubSessionToolView {
+export interface SessionOutput {
   readonly sessionId: string
   readonly title?: string
   readonly adapterId: string
@@ -39,7 +42,7 @@ export interface HubSessionToolView {
   readonly config: HarnessConfigState
 }
 
-export interface HubCheckoutToolView {
+export interface CheckoutOutput {
   readonly checkoutId: string
   readonly title?: string
   readonly path: string
@@ -47,6 +50,13 @@ export interface HubCheckoutToolView {
   readonly workspaceId: string
   readonly archived: boolean
   readonly createdAt: number
+}
+
+export interface AdapterOutput {
+  readonly id: string
+  readonly available: boolean
+  readonly reason?: string
+  readonly warnings?: readonly string[]
 }
 
 export type HubSendDisposition = 'started' | 'queued' | 'steered' | 'interrupted'
@@ -274,4 +284,222 @@ export function selectActivity(
     ? entries
     : entries.filter(entry => entry.seq < beforeSeq)
   return bounded.slice(-options.limit)
+}
+
+/** 工具输出只暴露 adapter 可用性与告警，不泄漏内部 capabilities 与显示字段。 */
+export function projectAdapterList(views: readonly AdapterView[]): { readonly adapters: readonly AdapterOutput[] } {
+  return {
+    adapters: views.map(view => ({
+      id: view.id,
+      available: view.status.available,
+      ...view.status.available ? {} : { reason: view.status.diagnostic },
+      ...view.status.warnings === undefined || view.status.warnings.length === 0
+        ? {} : { warnings: view.status.warnings },
+    })),
+  }
+}
+
+export function projectSessionOutput(snapshot: SessionSnapshot): SessionOutput {
+  return {
+    sessionId: snapshot.sessionId,
+    ...snapshot.title === undefined ? {} : { title: snapshot.title },
+    adapterId: snapshot.adapterId,
+    checkoutId: snapshot.checkoutId,
+    cwd: snapshot.cwd,
+    status: snapshot.status,
+    archived: snapshot.archived,
+    ...snapshot.createdBy === undefined ? {} : { createdBy: snapshot.createdBy },
+    createdAt: snapshot.createdAt,
+    updatedAt: snapshot.updatedAt,
+    config: snapshot.config,
+  }
+}
+
+function agentOutput(snapshot: AgentSnapshot): AgentOutput {
+  return {
+    sessionId: snapshot.sessionId,
+    ...snapshot.title === undefined ? {} : { title: snapshot.title },
+    adapterId: snapshot.adapterId,
+    status: snapshot.status,
+    checkoutId: snapshot.checkoutId,
+    cwd: snapshot.cwd,
+    ...snapshot.model === undefined ? {} : { model: snapshot.model },
+    ...snapshot.createdBy === undefined ? {} : { createdBy: snapshot.createdBy },
+    createdAt: snapshot.createdAt,
+    updatedAt: snapshot.updatedAt,
+    archived: snapshot.archived,
+  }
+}
+
+export interface AgentPageCursor {
+  readonly archived: boolean
+  readonly statusRank: number
+  readonly updatedAt: number
+  readonly sessionId: string
+}
+
+export interface AgentListPage {
+  readonly limit: number
+  readonly cursorKey?: AgentPageCursor
+}
+
+function agentStatusRank(status: AgentSnapshot['status']): number {
+  if (status === 'running') return 0
+  if (status === 'idle') return 1
+  if (status === 'cold') return 2
+  throw new TypeError('unknown agent status ' + JSON.stringify(status))
+}
+
+function agentSortKey(output: AgentOutput): AgentPageCursor {
+  return {
+    archived: output.archived,
+    statusRank: agentStatusRank(output.status),
+    updatedAt: output.updatedAt,
+    sessionId: output.sessionId,
+  }
+}
+
+function compareAgentSortKeys(left: AgentPageCursor, right: AgentPageCursor): number {
+  if (left.archived !== right.archived) return left.archived ? 1 : -1
+  if (left.statusRank !== right.statusRank) return left.statusRank - right.statusRank
+  if (left.updatedAt !== right.updatedAt) return right.updatedAt - left.updatedAt
+  return left.sessionId.localeCompare(right.sessionId)
+}
+
+function encodeAgentCursor(output: AgentOutput): string {
+  return encodeCursor({
+    v: 1,
+    archived: output.archived,
+    status: output.status,
+    updatedAt: output.updatedAt,
+    sessionId: output.sessionId,
+  })
+}
+
+function decodeAgentCursor(value: string): AgentPageCursor {
+  const parsed = decodeCursorJson(value)
+  if (!isRecord(parsed)
+    || parsed['v'] !== 1
+    || typeof parsed['archived'] !== 'boolean'
+    || !isHubAgentStatus(parsed['status'])
+    || typeof parsed['updatedAt'] !== 'number'
+    || typeof parsed['sessionId'] !== 'string') {
+    throw new TypeError('invalid cursor')
+  }
+  return {
+    archived: parsed['archived'],
+    statusRank: agentStatusRank(parsed['status']),
+    updatedAt: parsed['updatedAt'],
+    sessionId: parsed['sessionId'],
+  }
+}
+
+function isHubAgentStatus(value: unknown): value is AgentSnapshot['status'] {
+  return value === 'running' || value === 'idle' || value === 'cold'
+}
+
+export function isAgentStatus(value: unknown): value is AgentSnapshot['status'] {
+  return isHubAgentStatus(value)
+}
+
+/** 在读取会话存储前完成 limit 与 cursor 校验，非法参数立刻抛出 TypeError。 */
+export function prepareAgentListPage(options: { readonly limit?: number; readonly cursor?: string }): AgentListPage {
+  const limit = normalizeLimit(options.limit, DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT)
+  if (options.cursor === undefined) return { limit }
+  return { limit, cursorKey: decodeAgentCursor(options.cursor) }
+}
+
+/** 工具侧统一负责 agent 列表的排序、游标分页与字段裁剪。 */
+export function projectAgentList(
+  snapshots: readonly AgentSnapshot[],
+  page: AgentListPage,
+): { readonly agents: readonly AgentOutput[]; readonly nextCursor?: string } {
+  const outputs = snapshots.map(agentOutput)
+  let filtered = outputs.toSorted((left, right) => compareAgentSortKeys(agentSortKey(left), agentSortKey(right)))
+  const cursorKey = page.cursorKey
+  if (cursorKey !== undefined) {
+    filtered = filtered.filter(output => compareAgentSortKeys(agentSortKey(output), cursorKey) > 0)
+  }
+  const outputsPage = filtered.slice(0, page.limit)
+  const last = outputsPage.at(-1)
+  const nextCursor = filtered.length > page.limit && last !== undefined ? encodeAgentCursor(last) : undefined
+  return { agents: outputsPage, ...nextCursor === undefined ? {} : { nextCursor } }
+}
+
+export interface CheckoutPageCursor {
+  readonly archived: boolean
+  readonly createdAt: number
+  readonly checkoutId: string
+}
+
+export interface CheckoutListPage {
+  readonly limit: number
+  readonly cursorKey?: CheckoutPageCursor
+}
+
+function checkoutSortKey(output: CheckoutOutput): CheckoutPageCursor {
+  return { archived: output.archived, createdAt: output.createdAt, checkoutId: output.checkoutId }
+}
+
+function compareCheckoutSortKeys(left: CheckoutPageCursor, right: CheckoutPageCursor): number {
+  if (left.archived !== right.archived) return left.archived ? 1 : -1
+  if (left.createdAt !== right.createdAt) return right.createdAt - left.createdAt
+  return left.checkoutId.localeCompare(right.checkoutId)
+}
+
+function encodeCheckoutCursor(output: CheckoutOutput): string {
+  return encodeCursor({
+    v: 1,
+    archived: output.archived,
+    createdAt: output.createdAt,
+    checkoutId: output.checkoutId,
+  })
+}
+
+function decodeCheckoutCursor(value: string): CheckoutPageCursor {
+  const parsed = decodeCursorJson(value)
+  if (!isRecord(parsed)
+    || parsed['v'] !== 1
+    || typeof parsed['archived'] !== 'boolean'
+    || typeof parsed['createdAt'] !== 'number'
+    || typeof parsed['checkoutId'] !== 'string') {
+    throw new TypeError('invalid cursor')
+  }
+  return { archived: parsed['archived'], createdAt: parsed['createdAt'], checkoutId: parsed['checkoutId'] }
+}
+
+function checkoutOutput(record: CheckoutRecord): CheckoutOutput {
+  return {
+    checkoutId: record.id,
+    ...record.title === null ? {} : { title: record.title },
+    path: record.path,
+    kind: record.kind,
+    workspaceId: record.workspaceId,
+    archived: record.archived,
+    createdAt: record.createdAt,
+  }
+}
+
+/** 在读取 Checkout 记录前完成 limit 与 cursor 校验，非法参数立刻抛出 TypeError。 */
+export function prepareCheckoutListPage(options: { readonly limit?: number; readonly cursor?: string }): CheckoutListPage {
+  const limit = normalizeLimit(options.limit, DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT)
+  if (options.cursor === undefined) return { limit }
+  return { limit, cursorKey: decodeCheckoutCursor(options.cursor) }
+}
+
+/** 工具侧统一负责 checkout 列表的排序、游标分页与字段裁剪。 */
+export function projectCheckoutList(
+  records: readonly CheckoutRecord[],
+  page: CheckoutListPage,
+): { readonly checkouts: readonly CheckoutOutput[]; readonly nextCursor?: string } {
+  let filtered = records.map(checkoutOutput)
+    .toSorted((left, right) => compareCheckoutSortKeys(checkoutSortKey(left), checkoutSortKey(right)))
+  const cursorKey = page.cursorKey
+  if (cursorKey !== undefined) {
+    filtered = filtered.filter(output => compareCheckoutSortKeys(checkoutSortKey(output), cursorKey) > 0)
+  }
+  const outputsPage = filtered.slice(0, page.limit)
+  const last = outputsPage.at(-1)
+  const nextCursor = filtered.length > page.limit && last !== undefined ? encodeCheckoutCursor(last) : undefined
+  return { checkouts: outputsPage, ...nextCursor === undefined ? {} : { nextCursor } }
 }

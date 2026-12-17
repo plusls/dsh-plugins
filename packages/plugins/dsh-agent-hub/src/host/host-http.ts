@@ -63,6 +63,8 @@ export function registerHubHttp(ctx: Context, hub: AgentHubService): void {
         try {
           const action = parseSchema(hubActionSchema, body, 'Agent Hub action')
           switch (action.type) {
+            case 'refreshAdapters':
+              return Response.json(await hub.refreshAdapters())
             case 'createCheckoutSession':
               return Response.json(await hub.createCheckoutSession(action.checkoutId))
             case 'beginPendingCheckout':
@@ -97,8 +99,7 @@ export function registerHubHttp(ctx: Context, hub: AgentHubService): void {
                 ...action.kind === undefined ? {} : { kind: action.kind },
               }))
             case 'configure':
-              await hub.configureAgent(action.sessionId, action.changes)
-              return Response.json(await hub.getSessionState(action.sessionId))
+              return Response.json(await hub.configureAgentState(action.sessionId, action.changes))
             case 'selectModel':
               return Response.json(await hub.selectModel(action.sessionId, {
                 model: action.model,

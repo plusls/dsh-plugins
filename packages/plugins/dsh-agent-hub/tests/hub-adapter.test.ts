@@ -83,6 +83,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
         warnings: ['slow native startup'],
       })
       adapter.statusValue = { available: false, diagnostic: 'native missing', warnings: ['retry later'] }
+      await ctx.agentHub.refreshAdapters()
       const unavailable = await ctx.agentHub.describe()
       expect(hubStateSchema.parse(unavailable).adapters[0]?.status).toEqual({
         available: false,

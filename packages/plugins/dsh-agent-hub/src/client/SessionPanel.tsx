@@ -1,20 +1,14 @@
 /** Session Panel 的 Agent Hub section：当前 Hub Session 的 adapter 状态、Harness 配置控件与时间线条目。 */
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionPanelSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import { Button, Checkbox, IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
-import {
-  configureHubSession,
-  fetchHubSession,
-  HubHttpError,
-  type HubConfigChanges,
-  type HubConfigControl,
-  type HubSessionState,
-} from './api.ts'
+import { configureHubSession, type HubConfigChanges, type HubConfigControl, type HubSessionState } from './api.ts'
 import { ErrorBanner } from './ErrorBanner.tsx'
 import { SESSION_PANEL_STYLES } from './styles.ts'
+import { useHubSessionState } from './useHubSession.ts'
 import { errorText } from '../shared/error-text.ts'
 
 export type HubSessionPanelProps =
@@ -68,63 +62,32 @@ function ConfigControl(props: ControlProps): ReactNode {
 export function AgentHubSessionPanel(props: HubSessionPanelProps): ReactNode {
   const { sessionId, t } = props
   const isHubSession = sessionId.startsWith(HUB_SESSION_PREFIX)
-  const [session, setSession] = useState<HubSessionState | undefined>(undefined)
-  const [loadError, setLoadError] = useState<string | undefined>(undefined)
+  const { session, error, errorStatus, loading, refresh } = useHubSessionState(sessionId, isHubSession)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
-  const [hidden, setHidden] = useState(false)
-  const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
-
-  const load = useCallback(async (signal?: AbortSignal) => {
-    if (!isHubSession) {
-      setHidden(true)
-      return
-    }
-    setLoading(true)
-    try {
-      const next = await fetchHubSession(sessionId, signal)
-      setSession(next)
-      setHidden(false)
-      setLoadError(undefined)
-    } catch (caught: unknown) {
-      if (signal?.aborted === true) return
-      if (caught instanceof HubHttpError && caught.status === 400) {
-        // 非 Hub Session 与缺少 Hub record 都以 400 返回，这类 section 直接隐藏。
-        setHidden(true)
-        setSession(undefined)
-        setLoadError(undefined)
-      } else {
-        setLoadError(errorText(caught))
-      }
-    } finally {
-      if (signal?.aborted !== true) setLoading(false)
-    }
-  }, [isHubSession, sessionId])
 
   useEffect(() => {
     setActionError(undefined)
-    const controller = new AbortController()
-    void load(controller.signal)
-    return () => { controller.abort() }
-  }, [load])
+  }, [sessionId])
 
-  if (!isHubSession || hidden) return null
+  // 非 Hub Session 与缺少 Hub record 都以 400 返回，这类 section 直接隐藏。
+  if (!isHubSession || errorStatus === 400) return null
 
-  const refresh = (): void => {
+  const refreshNow = (): void => {
     setActionError(undefined)
-    void load()
+    void refresh()
   }
 
   if (session === undefined) {
     return (
       <div className='ahb-harness'>
         <style>{SESSION_PANEL_STYLES}</style>
-        {loadError === undefined
+        {error === undefined
           ? <div className='ahb-panelNotice'>{t('loading')}</div>
-          : <ErrorBanner message={t('loadFailed') + ': ' + loadError} />}
+          : <ErrorBanner message={t('loadFailed') + ': ' + error} />}
         <div data-session-panel-row='harness-status'>
           <span data-row-part='trailing'>
-            <Button variant='ghost' size='sm' disabled={loading} onClick={refresh}>{t('refresh')}</Button>
+            <Button variant='ghost' size='sm' disabled={loading} onClick={refreshNow}>{t('refresh')}</Button>
           </span>
         </div>
       </div>
@@ -139,10 +102,10 @@ export function AgentHubSessionPanel(props: HubSessionPanelProps): ReactNode {
     setBusy(true)
     setActionError(undefined)
     try {
-      setSession(await configureHubSession(sessionId, changes))
+      await configureHubSession(sessionId, changes)
     } catch (caught: unknown) {
       setActionError(t('configureFailed') + ': ' + errorText(caught))
-      await load()
+      await refresh()
     } finally {
       setBusy(false)
     }
@@ -158,7 +121,7 @@ export function AgentHubSessionPanel(props: HubSessionPanelProps): ReactNode {
   return (
     <div className='ahb-harness'>
       <style>{SESSION_PANEL_STYLES}</style>
-      {loadError === undefined ? null : <ErrorBanner message={t('loadFailed') + ': ' + loadError} />}
+      {error === undefined ? null : <ErrorBanner message={t('loadFailed') + ': ' + error} />}
       {actionError === undefined ? null : <ErrorBanner message={actionError} />}
       <div data-session-panel-row='harness-status'>
         <span data-row-part='body'>
@@ -168,7 +131,7 @@ export function AgentHubSessionPanel(props: HubSessionPanelProps): ReactNode {
           </span>
         </span>
         <span data-row-part='trailing'>
-          <Button variant='ghost' size='sm' disabled={loading || busy} onClick={refresh}>{t('refresh')}</Button>
+          <Button variant='ghost' size='sm' disabled={loading || busy} onClick={refreshNow}>{t('refresh')}</Button>
         </span>
       </div>
       {controls.length === 0

@@ -70,6 +70,14 @@ export type HubCheckoutBinding =
   | { readonly kind: 'checkout'; readonly checkoutId: string }
   | { readonly kind: 'pending' }
 
+export interface HubRuntimeChangeRequest {
+  readonly modelChange?: {
+    readonly model?: string
+    readonly reasoningEffort?: string
+  }
+  readonly configChanges?: HarnessConfigChanges
+}
+
 interface PendingHubAgentState {
   readonly adapterType: string
   readonly adapterId: string
@@ -194,7 +202,7 @@ export class HubAgent implements Agent {
       acceptSessionInfo: async info => { await this.acceptSessionInfo(info) },
       handleEvent: async event => { await this.turnDriver.handleHarnessEvent(event) },
       handleEventValidationFailure: failure => this.turnDriver.handleEventValidationFailure(failure),
-      handleDeliveryFailure: message => { this.turnDriver.handleDeliveryFailure(message) },
+      handleDeliveryFailure: (turnId, message) => { this.turnDriver.handleDeliveryFailure(turnId, message) },
       handleSessionEnded: () => { this.turnDriver.handleSessionEnded() },
     })
     this.turnStream = new HubTurnStream({
@@ -223,6 +231,7 @@ export class HubAgent implements Agent {
         await this.applySessionSelection(selection, operation)
       },
       acceptSessionInfo: async info => { await this.acceptSessionInfo(info) },
+      emitAgentsChanged: () => { this.ctx.emit('agent-hub/agents-changed', String(this.id)) },
       applyHarnessWorkingDirectory: async cwd => { await this.applyHarnessWorkingDirectory(cwd) },
       prepareFirstTurnHarness: async signal => await this.prepareFirstTurnHarness(signal),
       takeCommandInput: messages => this.takeCommandInput(messages),
@@ -561,38 +570,44 @@ export class HubAgent implements Agent {
     return info
   }
 
-  async selectSessionModel(selection: { model: string; reasoningEffort?: string }): Promise<HarnessSessionInfo> {
-    this.connection.requireCapability('modelSwitch', 'model switching')
-    const before = await this.refreshSessionInfo()
-    this.validateSelectedRoute({
-      provider: this.providerId,
-      model: selection.model,
-      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(selection.reasoningEffort) },
-    }, before.catalog)
-    const info = await this.connection.setModel(selection.model, selection.reasoningEffort)
-    const next: ModelSelection = {
-      provider: this.providerId,
-      model: selection.model,
-      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(selection.reasoningEffort) },
-    }
-    this.assertSelectionMatchesConfig(next, info.config)
-    await this.acceptSessionInfo(info)
-    this.appliedSelection = { ...next }
-    this.model.select(next)
-    return info
-  }
-
   checkpoints(): ReturnType<HubRecords['checkpoints']> {
     return this.records.checkpoints()
   }
 
-  async configureSession(changes: HarnessConfigChanges): Promise<HarnessConfigState> {
-    this.connection.requireCapability('configure', 'configuration changes')
-    const current = await this.refreshSessionInfo()
-    const normalized = validateConfigChanges(current.catalog, changes)
-    const info = await this.connection.configure(normalized)
-    await this.acceptSessionInfo(info)
-    return info.config
+  /** 单次前置 describe 完成模型与配置校验，再依次应用并复用各自返回的最新 Session 信息。 */
+  async applyRuntimeChanges(request: HubRuntimeChangeRequest): Promise<HarnessSessionInfo> {
+    if (request.modelChange !== undefined) this.connection.requireCapability('modelSwitch', 'model switching')
+    if (request.configChanges !== undefined) this.connection.requireCapability('configure', 'configuration changes')
+    const before = await this.refreshSessionInfo()
+    let nextSelection: ModelSelection | undefined
+    if (request.modelChange !== undefined) {
+      const targetModel = request.modelChange.model ?? before.config.model
+      const targetEffort = request.modelChange.reasoningEffort !== undefined
+        ? request.modelChange.reasoningEffort
+        : request.modelChange.model === undefined ? before.config.reasoningEffort : undefined
+      nextSelection = {
+        provider: this.providerId,
+        model: targetModel,
+        ...targetEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(targetEffort) },
+      }
+      this.validateSelectedRoute(nextSelection, before.catalog)
+    }
+    const normalized = request.configChanges === undefined
+      ? undefined
+      : validateConfigChanges(before.catalog, request.configChanges)
+    let info = before
+    if (nextSelection !== undefined) {
+      info = await this.connection.setModel(nextSelection.model, nextSelection.reasoningEffort)
+      this.assertSelectionMatchesConfig(nextSelection, info.config)
+      await this.acceptSessionInfo(info)
+      this.appliedSelection = { ...nextSelection }
+      this.model.select(nextSelection)
+    }
+    if (normalized !== undefined) {
+      info = await this.connection.configure(normalized)
+      await this.acceptSessionInfo(info)
+    }
+    return info
   }
 
   private async acceptSessionInfo(info: HarnessSessionInfo): Promise<void> {

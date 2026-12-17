@@ -6,7 +6,15 @@ import type { HarnessLaunchConfig, HarnessProviderOptions } from '../shared/cont
 import { parseSchema } from '../shared/schema/common.ts'
 import { launchConfigSchema, persistenceSchema, providerOptionsSchema } from '../shared/schema/adapter.ts'
 import type { AgentHubService } from './service.ts'
-import { projectAdapterCatalog } from './tool-views.ts'
+import {
+  projectAdapterCatalog,
+  projectAdapterList,
+  projectAgentList,
+  projectCheckoutList,
+  projectSessionOutput,
+  prepareAgentListPage,
+  prepareCheckoutListPage,
+} from './tool-views.ts'
 
 function parseProviderOptions(json: string | undefined, name: string): HarnessProviderOptions | undefined {
   if (json === undefined) return undefined
@@ -57,7 +65,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     parameters: {},
     output: stringOutput(),
     async execute() {
-      return JSON.stringify(await hub.listAdapterToolViews())
+      return JSON.stringify(projectAdapterList(await hub.refreshAdapterViews()))
     },
   }))
   ctx.tools.register(defineTool({
@@ -138,14 +146,17 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     },
     output: stringOutput(),
     async execute(args) {
-      return JSON.stringify(await hub.listAgentToolViews({
+      const page = prepareAgentListPage({
+        ...args.limit === undefined ? {} : { limit: args.limit },
+        ...args.cursor === undefined ? {} : { cursor: args.cursor },
+      })
+      const snapshots = await hub.listAgentSnapshots({
         ...args.statuses === undefined ? {} : { statuses: args.statuses },
         ...args.adapterId === undefined ? {} : { adapterId: args.adapterId },
         ...args.checkoutId === undefined ? {} : { checkoutId: args.checkoutId },
         ...args.includeArchived === undefined ? {} : { includeArchived: args.includeArchived },
-        ...args.limit === undefined ? {} : { limit: args.limit },
-        ...args.cursor === undefined ? {} : { cursor: args.cursor },
-      }))
+      })
+      return JSON.stringify(projectAgentList(snapshots, page))
     },
   }))
   ctx.tools.register(defineTool({
@@ -156,7 +167,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     },
     output: stringOutput(),
     async execute(args) {
-      return JSON.stringify(await hub.getSessionToolView(args.sessionId))
+      return JSON.stringify(projectSessionOutput(await hub.getSessionDetails(args.sessionId)))
     },
   }))
   ctx.tools.register(defineTool({
@@ -189,14 +200,14 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     output: stringOutput(),
     async execute(args) {
       const providerOptions = parseProviderOptions(args.providerOptions, 'providerOptions')
-      return JSON.stringify(await hub.configureAgentTool({
+      return JSON.stringify(projectSessionOutput(await hub.configureSession({
         sessionId: args.sessionId,
         ...args.title === undefined ? {} : { title: args.title },
         ...args.model === undefined ? {} : { model: args.model },
         ...args.reasoningEffort === undefined ? {} : { reasoningEffort: args.reasoningEffort },
         ...args.mode === undefined ? {} : { mode: args.mode },
         ...providerOptions === undefined ? {} : { providerOptions },
-      }))
+      })))
     },
   }))
   ctx.tools.register(defineTool({
@@ -227,13 +238,16 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     },
     output: stringOutput(),
     async execute(args) {
-      return JSON.stringify(await hub.listCheckoutToolViews({
+      const page = prepareCheckoutListPage({
+        ...args.limit === undefined ? {} : { limit: args.limit },
+        ...args.cursor === undefined ? {} : { cursor: args.cursor },
+      })
+      const records = await hub.queryCheckouts({
         ...args.cwd === undefined ? {} : { cwd: args.cwd },
         ...args.workspaceId === undefined ? {} : { workspaceId: args.workspaceId },
         ...args.includeArchived === undefined ? {} : { includeArchived: args.includeArchived },
-        ...args.limit === undefined ? {} : { limit: args.limit },
-        ...args.cursor === undefined ? {} : { cursor: args.cursor },
-      }))
+      })
+      return JSON.stringify(projectCheckoutList(records, page))
     },
   }))
   ctx.tools.register(defineTool({

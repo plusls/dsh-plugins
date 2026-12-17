@@ -21,7 +21,7 @@ import {
 } from './adapter.ts'
 import { nonEmptyStringSchema, positiveIntegerSchema } from './common.ts'
 import { checkoutRecordSchema, dependencyRecordSchema, type CheckoutRecord } from './storage.ts'
-import { timelineViewSchema, type TimelineRecord, type TimelineViewEntry } from './timeline.ts'
+import type { TimelineRecord, TimelineViewEntry } from './timeline.ts'
 
 export const hubAdapterViewSchema = z.strictObject({
   id: nonEmptyStringSchema,
@@ -118,8 +118,6 @@ export const hubStateSchema = z.strictObject({
 })
 export type HubState = z.infer<typeof hubStateSchema>
 
-export type HubTimelineView = TimelineViewEntry
-
 export const hubSessionStateSchema = z.strictObject({
   sessionId: nonEmptyStringSchema,
   adapterId: nonEmptyStringSchema,
@@ -132,8 +130,6 @@ export const hubSessionStateSchema = z.strictObject({
   config: configStateSchema,
   catalog: sessionCatalogSchema.optional(),
   capabilities: capabilitiesSchema,
-  checkpoints: z.array(z.number().int().nonnegative()),
-  timeline: timelineViewSchema,
 })
 export type HubSessionState = z.infer<typeof hubSessionStateSchema>
 
@@ -265,6 +261,9 @@ const describeCatalogActionSchema = z.strictObject({
   type: z.literal('describeCatalog'),
   ...describeCatalogFields,
 })
+const refreshAdaptersActionSchema = z.strictObject({
+  type: z.literal('refreshAdapters'),
+})
 
 export const hubActionSchema = z.discriminatedUnion('type', [
   configureActionSchema,
@@ -285,6 +284,7 @@ export const hubActionSchema = z.discriminatedUnion('type', [
   finalizePendingCheckoutActionSchema,
   registerCheckoutActionSchema,
   describeCatalogActionSchema,
+  refreshAdaptersActionSchema,
 ])
 
 export const hubErrorResponseSchema = z.strictObject({ error: z.string() })
