@@ -7,7 +7,9 @@ import type {
   HarnessCatalogInfo,
   HarnessEvent,
   HarnessInput,
+  HarnessInteractionRequest,
   HarnessInteractionResponse,
+  HarnessInteractions,
   HarnessLaunch,
   HarnessLaunchConfig,
   HarnessLaunchOrigin,
@@ -136,6 +138,18 @@ class FakeRuntime implements ClaudeRuntime {
   }
 }
 
+class FakeInteractions implements HarnessInteractions {
+  readonly requests: HarnessInteractionRequest[] = []
+  constructor(private readonly respond: (request: HarnessInteractionRequest) => HarnessInteractionResponse | Promise<HarnessInteractionResponse> = () => {
+    throw new Error('unexpected interaction')
+  }) {}
+
+  async request(request: HarnessInteractionRequest): Promise<HarnessInteractionResponse> {
+    this.requests.push(request)
+    return await this.respond(request)
+  }
+}
+
 class MemoryPersistence implements HarnessPersistenceStore {
   readonly writes: HarnessPersistence[] = []
   private state: HarnessPersistence | null
@@ -193,6 +207,7 @@ interface LaunchOptions {
   readonly reasoningEffort?: string
   readonly config?: HarnessLaunchConfig
   readonly tools?: HarnessToolServer
+  readonly interactions?: HarnessInteractions
 }
 
 function makeLaunch(persistence: HarnessPersistenceStore, options: LaunchOptions = {}): HarnessLaunch {
@@ -204,7 +219,7 @@ function makeLaunch(persistence: HarnessPersistenceStore, options: LaunchOptions
     systemPrompt: 'DSH system prompt',
     tools: options.tools ?? new FakeTools(),
     persistence,
-    interactions: { request: async (): Promise<HarnessInteractionResponse> => { throw new Error('unexpected interaction') } },
+    interactions: options.interactions ?? new FakeInteractions(),
     attachments: ATTACHMENTS,
     signal: new AbortController().signal,
     ...(options.model === undefined ? {} : { model: options.model }),
@@ -316,12 +331,15 @@ describe('Claude Code adapter', () => {
     const options = runtime.options[0]!
     expect(options.pathToClaudeCodeExecutable).toBe('/fake/claude')
     expect(options.cwd).toBe('/tmp')
-    expect(options.systemPrompt).toBe('DSH system prompt')
-    expect(options.tools).toEqual([])
-    expect(options.settingSources).toEqual(['user'])
-    expect(options.settings).toEqual({ disableAllHooks: true })
+    expect(options.tools).toEqual({ type: 'preset', preset: 'claude_code' })
+    expect(options.disallowedTools).toEqual(['Agent', 'Workflow', 'ListAgents', 'SendMessage', 'SubagentHandback'])
+    expect(options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code' })
+    expect(options.settingSources).toEqual(['user', 'project', 'local'])
+    expect(options.settings).toBeUndefined()
+    expect(options.skills).toBeUndefined()
+    expect(options.strictMcpConfig).toBeUndefined()
+    expect(options.canUseTool).toBeTypeOf('function')
     expect(options.permissionMode).toBe('plan')
-    expect(options.strictMcpConfig).toBe(true)
     expect(options.env?.['CLAUDE_CODE_ENTRYPOINT']).toBe(process.env['CLAUDE_CODE_ENTRYPOINT'] ?? 'cli')
     const server = options.mcpServers?.['dsh']
     expect(server).toMatchObject({ type: 'sdk', name: 'dsh' })
@@ -329,6 +347,211 @@ describe('Claude Code adapter', () => {
     expect(options.sessionId).toMatch(/^[0-9a-f-]{36}$/)
     expect(options.resume).toBeUndefined()
     expect(persistence.writes).toEqual([nativePersistence(options.sessionId!)])
+  })
+
+  it('routes native tool permissions through Hub interactions', async () => {
+    const runtime = new FakeRuntime()
+    const interactions = new FakeInteractions(() => ({ kind: 'permission', decision: 'allowed-once', actionId: 'allow', updatedInput: null }))
+    track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence(), { interactions })))
+    const canUseTool = runtime.options[0]?.canUseTool
+    if (canUseTool === undefined) throw new Error('missing canUseTool')
+    const result = await canUseTool('Bash', { command: 'ls' }, {
+      signal: new AbortController().signal,
+      toolUseID: 'tool-1',
+      requestId: 'request-1',
+      title: 'Claude wants to run ls',
+    })
+    expect(result).toEqual({ behavior: 'allow', updatedInput: { command: 'ls' }, decisionClassification: 'user_temporary' })
+    expect(interactions.requests).toEqual([{
+      kind: 'permission',
+      title: 'Claude wants to run ls',
+      description: '{"command":"ls"}',
+      actions: [
+        { id: 'allow', label: 'Allow', behavior: 'allow', variant: 'primary' },
+        { id: 'deny', label: 'Deny', behavior: 'deny', variant: 'danger' },
+      ],
+    }])
+  })
+
+  it('forwards Claude permission suggestions as an always-allow action with updatedPermissions', async () => {
+    const runtime = new FakeRuntime()
+    const interactions = new FakeInteractions(() => ({ kind: 'permission', decision: 'allowed-once', actionId: 'allow-always', updatedInput: null }))
+    track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence(), { interactions })))
+    const canUseTool = runtime.options[0]?.canUseTool
+    if (canUseTool === undefined) throw new Error('missing canUseTool')
+    const suggestions = [{
+      type: 'addRules' as const,
+      rules: [{ toolName: 'Bash', ruleContent: 'ls' }],
+      behavior: 'allow' as const,
+      destination: 'session' as const,
+    }]
+    const result = await canUseTool('Bash', { command: 'ls' }, {
+      signal: new AbortController().signal,
+      toolUseID: 'tool-1',
+      requestId: 'request-1',
+      title: 'Claude wants to run ls',
+      suggestions,
+    })
+    expect(result).toEqual({
+      behavior: 'allow',
+      updatedInput: { command: 'ls' },
+      updatedPermissions: suggestions,
+      decisionClassification: 'user_permanent',
+    })
+    expect(interactions.requests).toEqual([{
+      kind: 'permission',
+      title: 'Claude wants to run ls',
+      description: '{"command":"ls"}',
+      actions: [
+        { id: 'allow', label: 'Allow', behavior: 'allow', variant: 'primary' },
+        { id: 'allow-always', label: 'Always allow this session', behavior: 'allow', variant: 'secondary' },
+        { id: 'deny', label: 'Deny', behavior: 'deny', variant: 'danger' },
+      ],
+    }])
+  })
+
+  it('omits the always-allow action when Claude suppresses persistent rules', async () => {
+    const runtime = new FakeRuntime()
+    const interactions = new FakeInteractions(() => ({ kind: 'permission', decision: 'allowed-once', actionId: 'allow', updatedInput: null }))
+    track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence(), { interactions })))
+    const canUseTool = runtime.options[0]?.canUseTool
+    if (canUseTool === undefined) throw new Error('missing canUseTool')
+    const result = await canUseTool('Bash', { command: 'ls' }, {
+      signal: new AbortController().signal,
+      toolUseID: 'tool-1',
+      requestId: 'request-1',
+      title: 'Claude wants to run ls',
+      suppressAlwaysAllowRule: true,
+      suggestions: [{
+        type: 'addRules',
+        rules: [{ toolName: 'Bash', ruleContent: 'ls' }],
+        behavior: 'allow',
+        destination: 'projectSettings',
+      }],
+    })
+    expect(result).toEqual({
+      behavior: 'allow',
+      updatedInput: { command: 'ls' },
+      decisionClassification: 'user_temporary',
+    })
+    const request = interactions.requests[0]
+    expect(request?.kind).toBe('permission')
+    if (request?.kind !== 'permission') throw new Error('expected permission request')
+    expect(request.actions.map(action => action.id)).toEqual(['allow', 'deny'])
+  })
+
+  it('fails closed on denied or failed permissions', async () => {
+    const deniedRuntime = new FakeRuntime()
+    const deniedInteractions = new FakeInteractions(() => ({ kind: 'permission', decision: 'rejected', actionId: null, reason: 'nope' }))
+    track(await adapterFor(deniedRuntime).openSession(makeLaunch(new MemoryPersistence(), { interactions: deniedInteractions })))
+    const deniedTool = deniedRuntime.options[0]?.canUseTool
+    if (deniedTool === undefined) throw new Error('missing canUseTool')
+    const baseOptions = { signal: new AbortController().signal, toolUseID: 'tool-1', requestId: 'request-1' }
+    await expect(deniedTool('Read', { file_path: '/tmp/a' }, baseOptions))
+      .resolves.toEqual({ behavior: 'deny', message: 'nope' })
+    const failedRuntime = new FakeRuntime()
+    const failedInteractions = new FakeInteractions(() => { throw new Error('no answerer') })
+    track(await adapterFor(failedRuntime).openSession(makeLaunch(new MemoryPersistence(), { interactions: failedInteractions })))
+    const failedTool = failedRuntime.options[0]?.canUseTool
+    if (failedTool === undefined) throw new Error('missing canUseTool')
+    await expect(failedTool('Read', { file_path: '/tmp/a' }, baseOptions))
+      .resolves.toEqual({ behavior: 'deny', message: 'no answerer' })
+  })
+
+  it('maps AskUserQuestion to Hub questions and fills updated input answers', async () => {
+    const runtime = new FakeRuntime()
+    const interactions = new FakeInteractions(() => ({
+      kind: 'questions',
+      answers: [
+        { id: 'q1', selected: ['B'] },
+        { id: 'q2', selected: ['A', 'B'], custom: 'other' },
+      ],
+    }))
+    track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence(), { interactions })))
+    const canUseTool = runtime.options[0]?.canUseTool
+    if (canUseTool === undefined) throw new Error('missing canUseTool')
+    const input = {
+      questions: [
+        {
+          question: 'Pick one',
+          header: 'Pick',
+          options: [{ label: 'A', description: 'first' }, { label: 'B' }],
+        },
+        { question: 'Pick many', options: [{ label: 'A' }, { label: 'B' }], multiSelect: true },
+      ],
+    }
+    const result = await canUseTool('AskUserQuestion', input, {
+      signal: new AbortController().signal,
+      toolUseID: 'tool-2',
+      requestId: 'request-2',
+    })
+    expect(interactions.requests).toEqual([{
+      kind: 'questions',
+      questions: [
+        {
+          id: 'q1',
+          question: 'Pick one',
+          header: 'Pick',
+          options: [{ label: 'A', description: 'first' }, { label: 'B' }],
+        },
+        { id: 'q2', question: 'Pick many', options: [{ label: 'A' }, { label: 'B' }], multiSelect: true },
+      ],
+    }])
+    expect(result).toEqual({
+      behavior: 'allow',
+      updatedInput: { ...input, answers: { 'Pick one': 'B', 'Pick many': 'A, B, other' } },
+    })
+  })
+
+  it('maps ExitPlanMode to Hub plan decisions and leaves plan mode on approval', async () => {
+    const runtime = new FakeRuntime()
+    const interactions = new FakeInteractions(() => ({ kind: 'plan', approved: true }))
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence(), {
+      config: { mode: 'plan' },
+      interactions,
+    })))
+    const canUseTool = runtime.options[0]?.canUseTool
+    if (canUseTool === undefined) throw new Error('missing canUseTool')
+    const input = { plan: '# Plan\nDo it.' }
+    const result = await canUseTool('ExitPlanMode', input, {
+      signal: new AbortController().signal,
+      toolUseID: 'tool-3',
+      requestId: 'request-3',
+    })
+    expect(result).toEqual({ behavior: 'allow', updatedInput: input })
+    expect(interactions.requests).toEqual([{ kind: 'plan', plan: input.plan }])
+    expect(runtime.queries[0]!.permissionModes).toEqual(['acceptEdits'])
+    expect((await session.describe()).config.mode).toBe('acceptEdits')
+  })
+
+  it('denies a rejected plan without switching mode', async () => {
+    const runtime = new FakeRuntime()
+    const interactions = new FakeInteractions(() => ({ kind: 'plan', approved: false, feedback: 'add tests' }))
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence(), {
+      config: { mode: 'plan' },
+      interactions,
+    })))
+    const canUseTool = runtime.options[0]?.canUseTool
+    if (canUseTool === undefined) throw new Error('missing canUseTool')
+    const result = await canUseTool('ExitPlanMode', { plan: 'Do it.' }, {
+      signal: new AbortController().signal,
+      toolUseID: 'tool-4',
+      requestId: 'request-4',
+    })
+    expect(result).toEqual({ behavior: 'deny', message: 'add tests' })
+    expect(runtime.queries[0]!.permissionModes).toEqual([])
+    expect((await session.describe()).config.mode).toBe('plan')
+  })
+
+  it('marks resumed sessions to render the current preset append fresh', async () => {
+    const runtime = new FakeRuntime()
+    const store = new MemoryPersistence(nativePersistence('parent'))
+    track(await adapterFor(runtime).openSession(makeLaunch(store, { origin: { kind: 'resume' } })))
+    expect(runtime.options[0]?.systemPrompt).toEqual({
+      type: 'preset',
+      preset: 'claude_code',
+      snapshot: false,
+    })
   })
 
   it('selects the default alias without forcing setModel', async () => {

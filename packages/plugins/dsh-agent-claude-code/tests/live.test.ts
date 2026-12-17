@@ -83,6 +83,15 @@ describe.skipIf(!live)('live Claude Code plugin', () => {
     }))
     const events: SessionEvent[] = []
     ctx.on('session/event', (_session, event) => { events.push(event) })
+    // 没有浏览器 UI 时自动批准权限询问，让真实 CLI 工具调用能继续。
+    ctx.on('user-questions/request', (request) => {
+      const answers = request.questions.map(question => {
+        const option = question.options?.[0]
+        if (option === undefined) throw new Error('unexpected question in live test: ' + question.id)
+        return { id: question.id, selected: [option.label] }
+      })
+      return Promise.resolve({ answers })
+    })
     try {
     const catalog = await ctx.agentHub.describeCatalog({ adapterId: 'claude-code', target: { kind: 'new-checkout', cwd: root }, config: { mode: null } })
     expect(catalog.catalog.models.length).toBeGreaterThan(0)

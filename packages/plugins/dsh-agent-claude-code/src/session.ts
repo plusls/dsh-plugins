@@ -2,7 +2,6 @@
 
 import { randomUUID } from 'node:crypto'
 import type {
-  CanUseTool,
   EffortLevel,
   Options,
   PermissionMode,
@@ -26,7 +25,8 @@ import type {
 import type { ClaudeQuery, ClaudeRuntime } from './runtime.ts'
 import { isEffortLevel, isModeId, sessionCatalog } from './catalog.ts'
 import { asRecord } from './record.ts'
-import { LaunchToolBridge, TOOL_PREFIX, TOOL_SERVER_NAME } from './tools.ts'
+import { createCanUseTool } from './permissions.ts'
+import { LaunchToolBridge, TOOL_SERVER_NAME } from './tools.ts'
 import {
   containsToolCall,
   messageOfError,
@@ -39,6 +39,8 @@ import {
 } from './translate.ts'
 
 const PERSISTENCE_VERSION = 1
+// 外部 harness 自己执行与审批；只禁用原生子代理创建/控制入口，旧名由 SDK 别名映射。
+const DISALLOWED_CLAUDE_NATIVE_TOOLS = ['Agent', 'Workflow', 'ListAgents', 'SendMessage', 'SubagentHandback']
 
 export interface ClaudeSessionStart {
   readonly launch: HarnessLaunch
@@ -164,14 +166,6 @@ export function chooseModel(models: readonly HarnessModel[], requested: string |
 export function effortLevelOf(value: string): EffortLevel {
   if (!isEffortLevel(value)) throw new TypeError('unknown Claude Code reasoning effort ' + JSON.stringify(value))
   return value
-}
-
-const canUseTool: CanUseTool = async (toolName, input) => {
-  if (toolName.startsWith(TOOL_PREFIX)) return { behavior: 'allow', updatedInput: input }
-  return {
-    behavior: 'deny',
-    message: `Claude Code native tool ${toolName} is disabled in DSH; use the tools exposed through Agent Hub`,
-  }
 }
 
 export function sdkEnvironment(): NodeJS.ProcessEnv {
@@ -323,6 +317,13 @@ export class ClaudeCodeSession implements HarnessSession {
       inputQueue.close()
     }
     let query: ClaudeQuery | undefined
+    let session: ClaudeCodeSession | undefined
+    const canUseTool = createCanUseTool(launch, {
+      onPlanApproved: async () => {
+        if (session === undefined) throw new Error('Claude Code session is not initialized yet')
+        await session.planApproved()
+      },
+    })
     launch.signal.addEventListener('abort', abortInitializing, { once: true })
     try {
       await toolBridge.refresh()
@@ -331,15 +332,19 @@ export class ClaudeCodeSession implements HarnessSession {
         pathToClaudeCodeExecutable: executable,
         cwd: launch.cwd,
         env: sdkEnvironment(),
-        settingSources: ['user'],
-        settings: { disableAllHooks: true },
-        skills: [],
-        systemPrompt: launch.systemPrompt,
+        settingSources: ['user', 'project', 'local'],
+        // 外部 harness 保留 Claude Code 原生 preset，不追加 Hub 组装的完整 DSH system prompt；
+        // DSH 原语说明应由 Hub 统一提供共享 skill，工具说明来自 MCP 工具 schema。
+        systemPrompt: {
+          type: 'preset',
+          preset: 'claude_code',
+          ...(resume === undefined ? {} : { snapshot: false }),
+        },
         mcpServers: {
           [TOOL_SERVER_NAME]: { type: 'sdk', name: TOOL_SERVER_NAME, instance: toolBridge.server },
         },
-        strictMcpConfig: true,
-        tools: [],
+        tools: { type: 'preset', preset: 'claude_code' },
+        disallowedTools: [...DISALLOWED_CLAUDE_NATIVE_TOOLS],
         permissionMode: initialMode,
         includePartialMessages: true,
         canUseTool,
@@ -371,7 +376,7 @@ export class ClaudeCodeSession implements HarnessSession {
       if (reasoningEffort !== null) await query.applyFlagSettings({ effortLevel: effortLevelOf(reasoningEffort) })
       const config = buildConfig(selected.model, reasoningEffort, initialMode)
       if (writeHandle) await launch.persistence.write(nativePersistence(nativeSessionId))
-      const session = new ClaudeCodeSession({
+      session = new ClaudeCodeSession({
         launch,
         query,
         inputQueue,
@@ -464,6 +469,14 @@ export class ClaudeCodeSession implements HarnessSession {
     }
     this.configValue = buildConfig(model, nextEffort, this.configValue.mode)
     return await this.describe()
+  }
+
+  /** 计划在原生 ExitPlanMode 中被批准后离开 plan 模式，与 Claude Code 的默认流程一致。 */
+  async planApproved(): Promise<void> {
+    if (this.configValue.mode !== 'plan') return
+    await this.query.setPermissionMode('acceptEdits')
+    this.configValue = buildConfig(this.configValue.model, this.configValue.reasoningEffort, 'acceptEdits')
+    this.eventQueue.push({ type: 'config', config: this.configValue, catalog: this.catalog })
   }
 
   async configure(changes: HarnessConfigChanges): Promise<HarnessSessionInfo> {

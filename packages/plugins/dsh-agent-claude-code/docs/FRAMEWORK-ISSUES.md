@@ -2,26 +2,32 @@
 
 以下问题只记录，不在本插件里修改 `packages/plugins/dsh-agent-hub`。已在新 Hub 中修复的条目已移除，剩余条目按影响排序。
 
-## 1. Hub 存储协议升级缺少迁移，插件直接无法激活
+## 1. Auto review 在 Hub Session 中因缺少 request/header 失败，DSH 工具被拒绝
 
-最新 a2fc837 为 Checkout 增加必填 `titleSource`，同时把 storage domain 版本从 2 升到 3，并移除了原来允许的 `compatibleVersions: [1]`。storage-sqlite 对这种版本不匹配直接拒绝打开整个 unit，因此宿主重启或热重载后 Agent Hub 报 `kv unit 'agent_hub' is stamped version 2 on the medium, incompatible with descriptor version 3`，插件激活失败，依赖 agentHub 服务的 adapter 也全部 pending。用户唯一恢复办法是停止宿主、删除整个 SQLite 后重启，运行中删除文件也不会替换已打开的旧连接；Checkout、归档与关系数据全部丢失；本插件两次被迫删库都与此有关。建议为 domain 提供版本迁移，或至少把 `titleSource` 改为可选并保留兼容读取与实际迁移路径。
+`dsh-auto-review-default` 会把新建的普通会话默认设为 Auto review 权限预设，Hub Agent 也属于这类会话。Auto review 的 `snapshotAutoReview` 要求 `session.requestHeader()` 提供完整 provider/model 路由，而 Hub Session 由 adapter 驱动事件，只写 `model/selection` 与 `request/context`，没有 DSH 原生 agent-loop 写入的 `request/header` 事件，因此经 DSH tools pipeline 的工具调用（包括 PTC 内层调用）在审查阶段抛出 `auto-review: no complete request-header route is available`，工具本体不执行。除了路由，`snapshotAutoReview` 生成原生调用 schema 时也依赖 `header.tools`（`nativeAction(exec, header.tools, ...)`），Hub Session 同样没有这份工具清单。adapter 当前已恢复 Claude Code 原生工具形态，Claude Code 自己的工具不经过 DSH tools pipeline，不受这条问题影响；但经 MCP 桥进入 DSH 的工具仍会失败。对于外部 harness 会话，更合理的做法是默认不挂 Auto review（例如 `dsh-auto-review-default` 跳过 `hub-` Session，或 Hub 为外部 harness 会话选择非 auto 预设），由外部 harness 自己的权限机制审批。如果仍要在 Hub Session 上审查 DSH 工具，则需要 Auto review 用 `session.requestContext()` 取 provider/model、从工具执行上下文获取原生工具 schema，或让 Hub 写入与原生 agent-loop 等价的请求头与工具声明事件。
 
-修复点：`relations.ts` 的 hubDomainSpec 版本与 `schema/storage.ts` 的 checkoutRecordSchema。
+修复点：`packages/experimental/auto-review/src/index.ts` 的 `snapshotAutoReview`、DSH Session 事件来源、`packages/plugins/dsh-auto-review-default` 的 Agent 过滤条件。
 
-## 2. 权限交互缺少会话级放行和持久规则
+## 2. Hub 在 assistant step 切换期间拒绝工具请求，旧 tool-call 未完成导致 turn-end 失败
 
-Hub 的 permission response 只有 allowed-once、rejected、cancelled、unavailable，没有 Claude Code `PermissionResult` 的 `updatedPermissions`，也没有会话级 allow；原生权限 suggestions 无法表达成 Hub 交互结果。另外 HubInteractions 仍要求当前 turn 的 signal，后台权限请求会失败。本插件为把审批统一交给 DSH tools pipeline，让 canUseTool 只放行 MCP 工具、拒绝原生工具，但这说明 Hub 的 harness permission 交互与 tools pipeline 审批职责重叠。建议明确唯一审批链，并扩展权限响应支持持久规则。
+Hub Agent 把每条 harness assistant 事件视为一个 step：`commitAssistant` 收到下一条 assistant 事件时先 `await advanceStep(turn)`，其中 `prepareStep` 耗时约 70-120ms；在这期间 `turn.stepOpen` 为 false，`HubToolHost.executeTool` 在进入 `claimToolCall` 等待声明之前就调用 `currentTurn()`，当请求在窗口内到达时直接抛出 `harness tool call arrived outside an active step`（或 `outside an open step`）。Claude Code 在发出 tool_use 后会立即调用进程内 MCP 工具桥，因此请求很容易落在这个窗口；失败后 Claude Code 会重试并产生新的 tool_use id，旧 tool-call 在 turn.toolCalls 中从未 started/completed，adapter 发出 completed turn-end 时 Hub 便报 `adapter ended turn with unanswered DSH tool calls`（`HUB_EVENT_ERROR`）。adapter 侧已合并同一 Claude API message 的分块 assistant 事件，并对这两个发生在执行前的瞬态错误做有界重试；Hub 侧仍应在 `advanceStep` 期间保证工具调用可以被认领或等待 step 就绪，并避免失败工具声明留下永久未完成状态。
+
+修复点：`src/agent.ts` 的 `commitAssistant`/`advanceStep`/`currentTurn` 与 `src/tool-host.ts` 的 `executeTool` 前置检查顺序。
+
+## 3. Session record 协议与存储版本升级缺少通用迁移，旧记录无法读取
+
+Hub Session 的 plugin record 在 `protocolVersion: 1` 下经历过多次不兼容变化：新增 describeCatalog、turnId、附件读取、in-process 工具桥、revert origin 等需要 adapter 配合的字段，随后又从 strict `session record` 移除了 `checkoutId`，并把 Session→Checkout 归属迁到插件 SQLite 关系表。此前 839727e、93958df 创建的 Session record 带有 `checkoutId`，读取时会被 strict schema 拒绝，冷恢复、getSessionState、fork/revert 都失败，没有迁移路径或可识别版本号。SQLite storage domain 现在引入了 `migrations` 表并在 v4 声明兼容 v3，解决了从 v3 到 v4 的可空标题迁移；但更早的 v2→v3 变化（Checkout 新增必填 `titleSource`）没有声明兼容版本也没有迁移，当时只能删库重启。建议不兼容记录变更时提升 `HARNESS_PROTOCOL_VERSION` 或提供迁移，至少在解析旧 record 时返回可处理的迁移错误；同时为 storage domain 的历史不兼容版本保留链式迁移或明确版本误差策略。
+
+修复点：`schema/records.ts`、`records.ts` 的解析路径与协议版本管理，`relations.ts` 的 hubDomainSpec 版本与 migrations 覆盖范围。
+
+## 4. 权限交互缺少会话级放行和持久规则
+
+Hub 的 permission response 只有 allowed-once、rejected、cancelled、unavailable，没有 Claude Code `PermissionResult` 的 `updatedPermissions`，也没有会话级 allow；Claude Code `canUseTool` 回调给出的 `suggestions`（例如 always allow）无法表达成 Hub 交互结果。另外 HubInteractions 仍要求当前 turn 的 signal，后台权限请求会失败。adapter 现在的 `canUseTool` 通过 Hub permission、questions、plan 交互承接 Claude Code 权限请求，因此这些限制会同时影响 Claude Code 原生工具的审批体验。建议扩展权限交互响应支持持久规则与会话级放行，并允许 permission 请求在非当前 turn 的生命周期内处理。
 
 修复点：`schema/interactions.ts`、`interactions.ts`。
 
-## 3. Session record 协议版本未随不兼容变更升级
+## 5. Hub permission 交互在 Session approval policy 为 never 时直接拒绝 adapter 权限请求
 
-最新 Hub 在 `protocolVersion: 1` 下从 strict `session record` 移除了 `checkoutId`，并把 Session→Checkout 归属迁到插件 SQLite 的关系表；此前 839727e、93958df 创建的 Session record 带有 `checkoutId`，读取时会被 strict schema 拒绝，冷恢复、getSessionState、fork/revert 都失败，没有迁移路径或可识别版本号。该协议还新增过 describeCatalog、turnId、附件读取、in-process 工具桥、revert origin 等需要 adapter 配合的不兼容字段。建议不兼容记录变更时提升 `HARNESS_PROTOCOL_VERSION` 或提供迁移，至少在解析旧 record 时返回可处理的迁移错误。
+`HubInteractions.permission` 在执行前读取 Session 的 approval policy，并规定 policy 为 `never` 时直接返回 `rejected` 与理由 `approval policy never allows harness requests`，不进入 `ctx.userQuestions.ask`。当 Hub Session 使用 `danger-full-access` 预设或通过 approval policy 关闭 DSH 审批时，外部 harness 即使只想用 Hub 交互向用户询问一次工具权限也无法弹出询问，Claude Code 的 `canUseTool` 会拿到拒绝并因此阻断所有需要确认的工具。建议把 adapter 发起的 permission 交互与 DSH tools pipeline 的 approval policy 解耦，例如允许显式询问用户，或提供不经过 approval policy 的用户确认通道。
 
-修复点：`schema/records.ts`、`records.ts` 的解析路径与协议版本管理。
-
-## 4. Checkout 的 Workspace 归属与 DSH Workspace 成员规则不一致
-
-新 Hub 在登记 Checkout 时先调用 `WorkspaceRegistry.resolveByPath()`，失败后按路径前缀找最近的 Workspace 作为 `workspaceId`，但发布 Session 时只用 `resolveByPath(checkout.path)` 再调用 `attachSession()`；`resolveByPath` 只做精确路径匹配，DSH 的 `attachSession()` 也要求 Session cwd 与 Workspace path 完全相等。结果是 cwd 位于 Workspace 子目录的 Checkout 在 Hub 状态和前端的 Checkout.workspaceId 里归属该 Workspace，却不会成为 DSH Workspace 成员，只留下一条 warning。两条归属规则需要统一：要么嵌套路径也提供 DSH 成员方案，要么明确 workspaceId 只用于 Hub 分组并把文档语义与 warning 写清楚。用户在 Hub 侧栏的 worktree Checkout 行新建普通会话时，Hub 的 createCheckoutSession 调用 Host controller 直接创建 blank Session，只在这三个地方做精确匹配 attach；worktree 子目录匹配失败后，会话不属于任何 DSH Workspace，DSH Hero 页面的 WorkspaceChip 找不到所属 Workspace，就把工作区按钮显示为“选择工作区”并要求用户手动选择，尽管该会话 cwd 和 Hub 侧栏都已指向同一个 Checkout。startBlankAgent 与 publish 路径同样只做精确匹配。
-
-修复点：`service.ts` 的 checkout 登记路径匹配与 `session-lifecycle.ts` publish 的 workspace attach。
+修复点：`src/interactions.ts` 的 `permission()` 与 `src/schema/interactions.ts` 的权限请求语义。
