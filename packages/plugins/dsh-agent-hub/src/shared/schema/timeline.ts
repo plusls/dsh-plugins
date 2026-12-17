@@ -1,52 +1,69 @@
-/** Hub 时间线条目：Hub 标准条目与 adapter 私有条目共用外层 envelope。 */
+/** 统一 timeline 协议：工具调用、工具结果与 adapter 自定义事件共用 plugin:agent-hub/timeline record。 */
 
 import { z } from 'zod'
 import { TIMELINE_KIND_PATTERN } from '../contract.ts'
 import { jsonValueSchema, nonEmptyStringSchema, positiveIntegerSchema, timestampSchema } from './common.ts'
+import {
+  externalToolCallTimelineRecordSchema,
+  externalToolResultTimelineRecordSchema,
+  type ExternalToolCall,
+  type ExternalToolCallTimelineRecord,
+  type ExternalToolResult,
+  type ExternalToolResultTimelineRecord,
+} from './external-tools.ts'
 
-const externalHarnessToolCallSchema = z.strictObject({
-  owner: z.literal('hub'),
-  kind: z.literal('external-harness-tool-call'),
-  version: z.literal(1),
-  data: z.strictObject({
-    callId: nonEmptyStringSchema,
-    name: nonEmptyStringSchema,
-    status: z.enum(['running', 'completed', 'failed', 'cancelled']),
-    summary: z.string().optional(),
-  }),
-}).superRefine((entry, context) => {
-  if (entry.data.status !== 'running' && entry.data.summary === undefined) {
-    context.addIssue({ code: 'custom', path: ['data', 'summary'], message: 'finished external tool call needs a result summary' })
-  }
-})
-
-const pluginTimelineEntrySchema = z.strictObject({
-  owner: z.literal('plugin'),
-  /** 稳定身份；同一身份的新记录在投影中覆盖旧条目。 */
+/** adapter 自己的非工具事件；渲染器按 session 的 adapterType + kind + kindVersion 匹配。 */
+export const adapterCustomTimelineEntrySchema = z.strictObject({
+  type: z.literal('adapter_custom'),
   id: nonEmptyStringSchema,
   kind: z.string().regex(TIMELINE_KIND_PATTERN, 'invalid timeline kind'),
-  version: positiveIntegerSchema,
+  kindVersion: positiveIntegerSchema,
   data: jsonValueSchema,
 })
+export type AdapterCustomTimelineEntry = z.infer<typeof adapterCustomTimelineEntrySchema>
 
-export const timelineEntrySchema = z.discriminatedUnion('owner', [
-  externalHarnessToolCallSchema,
-  pluginTimelineEntrySchema,
-])
-export type HubTimelineEntry = z.infer<typeof externalHarnessToolCallSchema>
-export type PluginTimelineEntry = z.infer<typeof pluginTimelineEntrySchema>
-export type TimelineEntry = z.infer<typeof timelineEntrySchema>
-
-export const timelineRecordSchema = z.strictObject({
-  entry: timelineEntrySchema,
+export const adapterCustomTimelineRecordSchema = adapterCustomTimelineEntrySchema.extend({
+  timelineVersion: z.literal(1),
 })
+export type AdapterCustomTimelineRecord = z.infer<typeof adapterCustomTimelineRecordSchema>
+
+export const timelineRecordSchema = z.union([
+  externalToolCallTimelineRecordSchema,
+  externalToolResultTimelineRecordSchema,
+  adapterCustomTimelineRecordSchema,
+])
 export type TimelineRecord = z.infer<typeof timelineRecordSchema>
+export type {
+  ExternalToolCallTimelineRecord,
+  ExternalToolResultTimelineRecord,
+}
 
 export const timelineViewEntrySchema = z.strictObject({
   seq: z.number().int().nonnegative(),
   time: timestampSchema,
-  entry: timelineEntrySchema,
+  record: timelineRecordSchema,
 })
 export type TimelineViewEntry = z.infer<typeof timelineViewEntrySchema>
 
 export const timelineViewSchema = z.array(timelineViewEntrySchema)
+
+/** 工具调用与结果共享身份；adapter 非工具事件按自身 id 合并。 */
+export function timelineRecordKey(record: TimelineRecord): string {
+  return record.type === 'adapter_custom' ? 'adapter:\u0000' + record.id : 'tool:\u0000' + record.id
+}
+
+export function externalToolCallOfTimelineRecord(record: ExternalToolCallTimelineRecord): ExternalToolCall {
+  const { timelineVersion, type, ...call } = record
+  if (timelineVersion !== 1 || type !== 'external-tool-call') {
+    throw new TypeError('invalid external tool call timeline record')
+  }
+  return call
+}
+
+export function externalToolResultOfTimelineRecord(record: ExternalToolResultTimelineRecord): ExternalToolResult {
+  const { timelineVersion, type, ...result } = record
+  if (timelineVersion !== 1 || type !== 'external-tool-result') {
+    throw new TypeError('invalid external tool result timeline record')
+  }
+  return result
+}

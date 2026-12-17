@@ -1,28 +1,122 @@
-/** Hub 时间线条目的浏览器渲染注册表；只处理 plugin 提供条目，Hub 标准条目由内置组件渲染。 */
+/** 统一 timeline 主线节点数据类型与 adapter 渲染器注册表。 */
 
 import { useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
-import type { PluginTimelineEntry } from '../shared/contract.ts'
-import { ADAPTER_ID_PATTERN, TIMELINE_KIND_PATTERN } from '../shared/contract.ts'
+import { ADAPTER_ID_PATTERN, TIMELINE_KIND_PATTERN, type ExternalToolView } from '../shared/contract.ts'
+import type { JsonValue } from '../shared/schema/common.ts'
 
-export interface HarnessTimelineRenderProps {
-  readonly adapterId: string
+export const TIMELINE_NODE_KIND = 'agent-hub-timeline'
+
+export interface AdapterCustomNodeEvent {
+  readonly type: 'adapter_custom'
+  readonly id: string
+  readonly kind: string
+  readonly kindVersion: number
+  readonly data: JsonValue
+}
+
+export type TimelineNodeData =
+  | { readonly type: 'external-tool'; readonly view: ExternalToolView }
+  | AdapterCustomNodeEvent
+
+export interface HarnessExternalToolRenderProps {
+  readonly adapterType: string
   readonly sessionId: string
   readonly seq: number
-  readonly entry: PluginTimelineEntry
+  readonly view: ExternalToolView
+}
+
+export type HarnessExternalToolRenderer = (props: HarnessExternalToolRenderProps) => ReactNode
+
+export interface HarnessTimelineRenderProps {
+  readonly adapterType: string
+  readonly sessionId: string
+  readonly seq: number
+  readonly id: string
+  readonly kind: string
+  readonly kindVersion: number
+  readonly data: JsonValue
 }
 
 export type HarnessTimelineRenderer = (props: HarnessTimelineRenderProps) => ReactNode
 
-const renderers = new Map<string, HarnessTimelineRenderer>()
+const externalToolRenderers = new Map<string, HarnessExternalToolRenderer>()
+const timelineRenderers = new Map<string, HarnessTimelineRenderer>()
 const listeners = new Set<() => void>()
 
-function rendererKey(adapterId: string, kind: string, version: number): string {
-  return adapterId + '/' + kind + '/' + String(version)
+function rendererKey(adapterType: string, name: string, version: number): string {
+  return adapterType + '\u0000' + name + '\u0000' + String(version)
 }
 
 function notify(): void {
   for (const listener of listeners) listener()
+}
+
+function validateAdapterType(adapterType: string): void {
+  if (!ADAPTER_ID_PATTERN.test(adapterType)) {
+    throw new TypeError('invalid harness adapter type: ' + JSON.stringify(adapterType))
+  }
+}
+
+function validateVersion(version: number, label: string): void {
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new TypeError(label + ' must be a positive safe integer')
+  }
+}
+
+export function subscribeHarnessExternalToolRenderers(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+export function getHarnessExternalToolRenderer(
+  adapterType: string,
+  toolName: string,
+  version: number,
+): HarnessExternalToolRenderer | undefined {
+  return externalToolRenderers.get(rendererKey(adapterType, toolName, version))
+}
+
+export function useHarnessExternalToolRenderer(
+  adapterType: string | undefined,
+  toolName: string,
+  version: number,
+): HarnessExternalToolRenderer | undefined {
+  return useSyncExternalStore(
+    subscribeHarnessExternalToolRenderers,
+    () => adapterType === undefined ? undefined : getHarnessExternalToolRenderer(adapterType, toolName, version),
+  )
+}
+
+/**
+ * 注册 adapter 自定义外部工具渲染器；按 adapter 类型、原始工具名和 adapterCustomKindVersion 匹配。
+ * @returns 注销函数，可重复调用，只移除本次注册。
+ */
+export function registerHarnessExternalToolRenderer(
+  adapterType: string,
+  toolName: string,
+  version: number,
+  renderer: HarnessExternalToolRenderer,
+): () => void {
+  validateAdapterType(adapterType)
+  if (toolName.length === 0) throw new TypeError('harness external tool name must not be empty')
+  validateVersion(version, 'harness external tool version')
+  if (typeof renderer !== 'function') throw new TypeError('harness external tool renderer must be a function')
+  const key = rendererKey(adapterType, toolName, version)
+  if (externalToolRenderers.has(key)) {
+    throw new Error('harness external tool renderer already registered for '
+      + adapterType + '/' + toolName + '/' + String(version))
+  }
+  externalToolRenderers.set(key, renderer)
+  notify()
+  let active = true
+  return () => {
+    if (!active) return
+    active = false
+    if (externalToolRenderers.get(key) !== renderer) return
+    externalToolRenderers.delete(key)
+    notify()
+  }
 }
 
 export function subscribeHarnessTimelineRenderers(listener: () => void): () => void {
@@ -31,60 +125,53 @@ export function subscribeHarnessTimelineRenderers(listener: () => void): () => v
 }
 
 export function getHarnessTimelineRenderer(
-  adapterId: string,
+  adapterType: string,
   kind: string,
   version: number,
 ): HarnessTimelineRenderer | undefined {
-  return renderers.get(rendererKey(adapterId, kind, version))
+  return timelineRenderers.get(rendererKey(adapterType, kind, version))
 }
 
 export function useHarnessTimelineRenderer(
-  adapterId: string,
+  adapterType: string | undefined,
   kind: string,
   version: number,
 ): HarnessTimelineRenderer | undefined {
   return useSyncExternalStore(
     subscribeHarnessTimelineRenderers,
-    () => getHarnessTimelineRenderer(adapterId, kind, version),
+    () => adapterType === undefined ? undefined : getHarnessTimelineRenderer(adapterType, kind, version),
   )
 }
 
 /**
- * 注册 adapter 私有时间线条目的渲染器；同一 adapterId、kind、version 只能注册一次。
- * @param adapterId - adapter 实例 id，必须满足 ADAPTER_ID_PATTERN。
- * @param kind - 时间线条目 kind，必须满足 TIMELINE_KIND_PATTERN。
- * @param version - adapter 自定义条目版本，正整数。
- * @param renderer - 渲染函数，可以作为 React 组件使用。
+ * 注册 adapter_custom 非工具事件的渲染器；按 adapter 类型、kind 和 kindVersion 匹配。
  * @returns 注销函数，可重复调用，只移除本次注册。
  */
 export function registerHarnessTimelineRenderer(
-  adapterId: string,
+  adapterType: string,
   kind: string,
   version: number,
   renderer: HarnessTimelineRenderer,
 ): () => void {
-  if (!ADAPTER_ID_PATTERN.test(adapterId)) {
-    throw new TypeError('invalid harness adapter id: ' + JSON.stringify(adapterId))
-  }
+  validateAdapterType(adapterType)
   if (!TIMELINE_KIND_PATTERN.test(kind)) {
     throw new TypeError('invalid harness timeline kind: ' + JSON.stringify(kind))
   }
-  if (!Number.isSafeInteger(version) || version < 1) {
-    throw new TypeError('harness timeline version must be a positive safe integer')
-  }
+  validateVersion(version, 'harness timeline version')
   if (typeof renderer !== 'function') throw new TypeError('harness timeline renderer must be a function')
-  const key = rendererKey(adapterId, kind, version)
-  if (renderers.has(key)) {
-    throw new Error('harness timeline renderer already registered for ' + adapterId + '/' + kind + '/' + String(version))
+  const key = rendererKey(adapterType, kind, version)
+  if (timelineRenderers.has(key)) {
+    throw new Error('harness timeline renderer already registered for '
+      + adapterType + '/' + kind + '/' + String(version))
   }
-  renderers.set(key, renderer)
+  timelineRenderers.set(key, renderer)
   notify()
   let active = true
   return () => {
     if (!active) return
     active = false
-    if (renderers.get(key) !== renderer) return
-    renderers.delete(key)
+    if (timelineRenderers.get(key) !== renderer) return
+    timelineRenderers.delete(key)
     notify()
   }
 }

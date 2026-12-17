@@ -73,15 +73,37 @@ import type {
   HarnessTurnEndReason,
   ExternalToolCall,
   ExternalToolResult,
-  TimelineEntry,
+  AdapterCustomTimelineEntry,
+  TimelineRecord,
 } from '../../src/shared/contract.ts'
+
+export type HubTestTable =
+  | 'sessions'
+  | 'session_adapter_configs'
+  | 'session_adapter_resume_handles'
+  | 'checkouts'
+  | 'migrations'
+
+/** 直接读取 Hub SQLite domain 的记录，用于验证元数据确实脱离 Session 日志。 */
+export function hubTableRecords(root: string, table: HubTestTable): Map<string, unknown> {
+  const db = new DatabaseSync(join(root, 'agent-hub.sqlite'))
+  try {
+    const rows = db.prepare('SELECT key, value FROM u_agent_hub_' + table).all()
+    return new Map(rows.map(row => {
+      const key = row['key']
+      const value = row['value']
+      if (typeof key !== 'string' || typeof value !== 'string') throw new TypeError('unexpected hub table row')
+      return [key, JSON.parse(value) as unknown]
+    }))
+  } finally {
+    db.close()
+  }
+}
 
 export const SESSION_RECORD = 'plugin:agent-hub/session'
 export const CONFIG_RECORD = 'plugin:agent-hub/config'
 export const PERSISTENCE_RECORD = 'plugin:agent-hub/persistence'
 export const TIMELINE_RECORD = 'plugin:agent-hub/timeline'
-export const EXTERNAL_TOOL_CALL_RECORD = 'plugin:agent-hub/external-tool-call'
-export const EXTERNAL_TOOL_RESULT_RECORD = 'plugin:agent-hub/external-tool-result'
 
 export class EventQueue implements AsyncIterable<HarnessEvent>, AsyncIterator<HarnessEvent> {
   private readonly items: HarnessEvent[] = []
@@ -125,7 +147,7 @@ export class FakeTurn {
     this.owner.push({ type: 'assistant-delta', turnId: this.turnId, block, index, text })
   }
 
-  timeline(entry: TimelineEntry, extra: Omit<TurnTimeline, 'type' | 'turnId' | 'entry'> = {}): void {
+  timeline(entry: AdapterCustomTimelineEntry, extra: Omit<TurnTimeline, 'type' | 'turnId' | 'entry'> = {}): void {
     this.owner.push({ type: 'timeline', turnId: this.turnId, entry, ...extra })
   }
 
@@ -274,7 +296,7 @@ export class FakeSession implements HarnessSession {
 }
 
 export class FakeAdapter implements HarnessAdapter {
-  constructor(readonly id: string = 'fake') {}
+  constructor(readonly id: string = 'fake', readonly type: string = 'fake') {}
   protocolVersion: HarnessAdapterInfo['protocolVersion'] = HARNESS_PROTOCOL_VERSION
   statusValue: HarnessStatus = { available: true }
   capabilities: HarnessCapabilityRequest = {
@@ -620,7 +642,7 @@ export function pluginRecords(events: readonly SessionEvent[], type: string): St
 export interface TimelineRecordAt {
   readonly seq: number
   readonly time: number
-  readonly entry: TimelineEntry
+  readonly record: TimelineRecord
 }
 
 export function timelineRecordEvents(events: readonly SessionEvent[]): TimelineRecordAt[] {
@@ -628,7 +650,7 @@ export function timelineRecordEvents(events: readonly SessionEvent[]): TimelineR
     const record = pluginRecordOf(event)
     if (record?.type !== TIMELINE_RECORD) return []
     const data = timelineRecordSchema.parse(record.data)
-    return [{ seq: event.seq, time: event.time, entry: data.entry }]
+    return [{ seq: event.seq, time: event.time, record: data }]
   })
 }
 
@@ -670,24 +692,6 @@ export async function waitFor(condition: () => boolean, label: string): Promise<
   }
 }
 
-export function externalToolEntry(
-  status: 'running' | 'completed' | 'failed' | 'cancelled',
-  options: { readonly name?: string; readonly callId?: string; readonly summary?: string } = {},
-): TimelineEntry {
-  const summary = options.summary ?? (status === 'running' ? undefined : 'done')
-  return {
-    owner: 'hub',
-    kind: 'external-harness-tool-call',
-    version: 1,
-    data: {
-      callId: options.callId ?? 'call-1',
-      name: options.name ?? 'shell',
-      status,
-      ...summary === undefined ? {} : { summary },
-    },
-  }
-}
-
 export async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
   try {
     await promise
@@ -699,4 +703,4 @@ export async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
 
 
 export { AgentLoop, AgentRegistry, ApprovalService, CommandRuntime, Context, DSH_SHARED_SKILL_NAME, DatabaseSync, HARNESS_MCP_SERVER_NAME, HARNESS_MCP_TOOL_PREFIX, HARNESS_PROTOCOL_VERSION, HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_STATE_PATH, JsonlSessionPersistence, LlmRuntime, LocalAttachmentStore, NativeToolRegistry, PersistedSessionDataService, PtcToolRegistry, SessionProjectionRegistry, SessionSeq, SessionStore, SystemPrompt, TOOL_CLAIM_TIMEOUT_MS, ToolRuntime, UserQuestionService, access, brandString, checkoutRecordSchema, createUserMessage, defineTool, expandAssistantStream, harnessMcpToolName, hubActionSchema, hubAdapterViewSchema, hubCheckoutSessionCreatedSchema, hubStateSchema, join, mkdir, mkdtemp, negotiateCapabilities, pluginRecordOf, readFile, rm, timelineRecordSchema, tmpdir, validateInput }
-export type { AskUserQuestionRequest, AttachmentId, ContentBlock, HarnessAdapter, HarnessAdapterInfo, HarnessCapabilityRequest, HarnessCatalogInfo, HarnessCatalogRequest, HarnessCommand, HarnessConfigChanges, HarnessConfigControl, HarnessConfigState, HarnessEvent, HarnessHistoryMessage, HarnessInput, HarnessInputMode, HarnessInteractionResponse, HarnessLaunch, HarnessListSessionsRequest, HarnessMode, HarnessModel, HarnessPersistence, HarnessSendContext, HarnessSession, HarnessSessionInfo, HarnessSessionSummary, HarnessSkill, HarnessStatus, HarnessToolResult, HarnessTurnEndReason, ReasoningEffortId, RouteRegistration, SessionActivity, SessionEvent, SessionHeaderMeta, SessionId, TimelineEntry, ToolCallId, UserMessage, WorkspaceRegistryLike }
+export type { AskUserQuestionRequest, AttachmentId, ContentBlock, HarnessAdapter, HarnessAdapterInfo, HarnessCapabilityRequest, HarnessCatalogInfo, HarnessCatalogRequest, HarnessCommand, HarnessConfigChanges, HarnessConfigControl, HarnessConfigState, HarnessEvent, HarnessHistoryMessage, HarnessInput, HarnessInputMode, HarnessInteractionResponse, HarnessLaunch, HarnessListSessionsRequest, HarnessMode, HarnessModel, HarnessPersistence, HarnessSendContext, HarnessSession, HarnessSessionInfo, HarnessSessionSummary, HarnessSkill, HarnessStatus, HarnessToolResult, HarnessTurnEndReason, ReasoningEffortId, RouteRegistration, SessionActivity, SessionEvent, SessionHeaderMeta, SessionId, AdapterCustomTimelineEntry, TimelineRecord, ExternalToolCall, ExternalToolResult, ToolCallId, UserMessage, WorkspaceRegistryLike }

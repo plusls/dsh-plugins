@@ -191,6 +191,10 @@ export class AgentHubService extends Service implements AgentHubLike {
     this.restorePatches = installRegistryBridge(this.host.ctx, {
       resume: async options => await lifecycle.resumeFromRegistry(options),
       createFromData: async (data, options) => await lifecycle.createFromData(data, options),
+      isHubSession: sessionId => {
+        const record = relations.sessionRecord(sessionId)
+        return record !== undefined && record.adapter_id !== null
+      },
     })
     this.host.ctx.effect(() => () => { this.restorePatches?.() }, 'agentHub.registryPatches')
     const emitStateChanged = (): void => { this.host.ctx.emit('agent-hub/state-changed') }
@@ -237,7 +241,7 @@ export class AgentHubService extends Service implements AgentHubLike {
     })
     this.host.ctx.effect(() => async () => { await lifecycle.disposeAll() }, 'agentHub.lifecycle')
     await lifecycle.bootstrapCheckoutBindings()
-    registerArchiveHooks({ ctx: this.host.ctx, adapters: this.adapters, lifecycle })
+    registerArchiveHooks({ ctx: this.host.ctx, adapters: this.adapters, lifecycle, relations })
     registerHubTools(this.host.ctx, this)
     registerHubHttp(this.host.ctx, this)
   }
@@ -559,7 +563,7 @@ export class AgentHubService extends Service implements AgentHubLike {
     })
     await relations.putCheckout(record)
     try {
-      await relations.bindSessionCheckout(sessionId, record.id)
+      await relations.bindSessionCheckout(sessionId, record.id, session.header.createdAt)
     } catch (error: unknown) {
       await relations.removeCheckout(record.id).catch(() => undefined)
       throw error
@@ -587,7 +591,7 @@ export class AgentHubService extends Service implements AgentHubLike {
       ...record.title === null ? {} : { title: record.title },
       path: record.path,
       kind: record.kind,
-      ...record.workspaceId === undefined ? {} : { workspaceId: record.workspaceId },
+      workspaceId: record.workspaceId,
       archived: record.archived,
       createdAt: record.createdAt,
     }))
@@ -851,6 +855,7 @@ export class AgentHubService extends Service implements AgentHubLike {
     return {
       adapters: await this.adapters.views(),
       agents: this.listAgents(),
+      sessionAdapters: relations.listAdapterSessions(),
       relations: this.listRelations(),
       checkouts: this.listCheckouts().map(record => ({
         ...record,

@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import { contentBlocksSchema, isRecord, jsonValueSchema, nonEmptyStringSchema } from './common.ts'
 import { sessionInfoSchema } from './adapter.ts'
-import { timelineEntrySchema } from './timeline.ts'
+import { adapterCustomTimelineEntrySchema } from './timeline.ts'
 import { externalToolCallSchema, externalToolResultSchema } from './external-tools.ts'
 
 const errorSchema = z.strictObject({
@@ -52,7 +52,7 @@ const deltaEventSchema = z.strictObject({
 
 const timelineEventSchema = z.strictObject({
   type: z.literal('timeline'),
-  entry: timelineEntrySchema,
+  entry: adapterCustomTimelineEntrySchema,
   ...identityShape,
 })
 

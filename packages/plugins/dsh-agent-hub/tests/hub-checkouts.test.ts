@@ -1,7 +1,7 @@
 /** Hub 测试：agent hub Checkout 与工作区。 */
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { withCtx, DatabaseSync, FakeAdapter, FakeConnection, HARNESS_PROTOCOL_VERSION, HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_STATE_PATH, SESSION_RECORD, access, allowedNext, brandString, checkoutRecordSchema, cleanupRoots, completeTurn, createStoredSession, createUserMessage, hubCheckoutSessionCreatedSchema, hubStateSchema, join, liveAgent, mkdir, mount, nextTick, pluginRecords, rm, storedEvents, userMessage, waitFor, workspaceDir, type SessionId, type WorkspaceRegistryLike } from './support/hub-harness.ts'
+import { withCtx, DatabaseSync, FakeAdapter, FakeConnection, HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_STATE_PATH, access, allowedNext, brandString, checkoutRecordSchema, cleanupRoots, completeTurn, createStoredSession, createUserMessage, hubCheckoutSessionCreatedSchema, hubStateSchema, hubTableRecords, join, liveAgent, mkdir, mount, nextTick, pluginRecords, rm, storedEvents, userMessage, waitFor, workspaceDir, type SessionId, type WorkspaceRegistryLike } from './support/hub-harness.ts'
 
 afterEach(cleanupRoots)
 
@@ -21,11 +21,11 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       sessionId = summary.sessionId
       checkoutId = summary.checkoutId
       await liveAgent(first.ctx, sessionId).whenIdle()
-      const stored = await storedEvents(first.ctx, sessionId)
-      expect(pluginRecords(stored, SESSION_RECORD).at(-1)?.data).toEqual({
-        protocolVersion: HARNESS_PROTOCOL_VERSION,
-        adapterId: 'fake',
-        sessionId,
+      expect(hubTableRecords(root, 'sessions').get(sessionId)).toMatchObject({
+        adapter_type: 'fake',
+        adapter_id: 'fake',
+        origin: { kind: 'new' },
+        checkout_id: checkoutId,
       })
       const state = await first.ctx.agentHub.describe()
       const view = state.checkouts.find(checkout => checkout.id === checkoutId)
@@ -52,10 +52,11 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       ])
       expect(second.ctx.agentHub.listCheckouts()).toHaveLength(1)
       expect((await second.ctx.agentHub.getSessionState(sessionId)).checkoutId).toBe(checkoutId)
-      expect(pluginRecords(await storedEvents(second.ctx, sessionId), SESSION_RECORD).at(-1)?.data).toEqual({
-        protocolVersion: HARNESS_PROTOCOL_VERSION,
-        adapterId: 'fake',
-        sessionId,
+      expect(hubTableRecords(root, 'sessions').get(sessionId)).toMatchObject({
+        adapter_type: 'fake',
+        adapter_id: 'fake',
+        origin: { kind: 'new' },
+        checkout_id: checkoutId,
       })
     } finally {
       await second.ctx.fiber.dispose()
@@ -80,6 +81,13 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       const state = await second.ctx.agentHub.describe()
       expect(state.checkouts).toHaveLength(1)
       expect(state.checkouts[0]).toMatchObject({ path: moved, sessionIds: [String(sessionId)] })
+      expect(hubTableRecords(root, 'sessions').get(String(sessionId))).toMatchObject({
+        checkout_id: state.checkouts[0]?.id,
+        adapter_type: null,
+        adapter_id: null,
+        origin: null,
+        created_at: expect.any(Number),
+      })
     } finally {
       await second.ctx.fiber.dispose()
     }
@@ -152,28 +160,17 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     const first = await mount(root, adapter)
     let sessionId = ''
     let checkoutId = ''
+    let workspaceId = ''
     try {
       const checkout = await first.ctx.agentHub.registerCheckout({ path: cwd })
       checkoutId = checkout.id
+      workspaceId = checkout.workspaceId
       const summary = await first.ctx.agentHub.startAgent({ adapterId: 'fake', message: 'bound', checkoutId })
       sessionId = summary.sessionId
       await liveAgent(first.ctx, sessionId).whenIdle()
       liveAgent(first.ctx, sessionId).session.append('workspace-root/change', { cwd: moved })
     } finally {
       await first.ctx.fiber.dispose()
-    }
-    const legacyDb = new DatabaseSync(join(root, 'agent-hub.sqlite'))
-    try {
-      const row = legacyDb.prepare('SELECT value FROM u_agent_hub_checkouts WHERE key = ?').get(checkoutId) as
-        | { value?: unknown }
-        | undefined
-      if (typeof row?.value !== 'string') throw new Error('missing checkout record')
-      const record = checkoutRecordSchema.parse(JSON.parse(row.value))
-      delete record.workspaceId
-      legacyDb.prepare('UPDATE u_agent_hub_checkouts SET value = ? WHERE key = ?')
-        .run(JSON.stringify(record), checkoutId)
-    } finally {
-      legacyDb.close()
     }
     const workspaceRegistry: WorkspaceRegistryLike = {
       archivedSessionIds: [],
@@ -193,8 +190,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     try {
       const state = await second.ctx.agentHub.describe()
       expect(state.checkouts).toHaveLength(1)
-      expect(state.checkouts[0]).toMatchObject({ id: checkoutId, path: cwd, sessionIds: [sessionId] })
-      expect(state.checkouts[0]?.workspaceId).toBeUndefined()
+      expect(state.checkouts[0]).toMatchObject({ id: checkoutId, path: cwd, workspaceId, sessionIds: [sessionId] })
     } finally {
       await second.ctx.fiber.dispose()
     }
@@ -760,7 +756,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       const unit = verify.prepare('SELECT version FROM units WHERE name = ?').get('agent_hub') as
         | { version?: unknown }
         | undefined
-      expect(unit?.version).toBe(5)
+      expect(unit?.version).toBe(6)
       const rows = verify.prepare('SELECT key, value FROM u_agent_hub_checkouts ORDER BY key').all()
       const parsed = rows.map((row) => {
         const value = row['value']
@@ -774,6 +770,9 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       const migration = verify.prepare('SELECT value FROM u_agent_hub_migrations WHERE key = ?')
         .get('v5-drop-checkout-branches') as { value?: unknown } | undefined
       expect(typeof migration?.value).toBe('string')
+      const v6Migration = verify.prepare('SELECT value FROM u_agent_hub_migrations WHERE key = ?')
+        .get('v6-adapter-session-state') as { value?: unknown } | undefined
+      expect(typeof v6Migration?.value).toBe('string')
     } finally {
       verify.close()
     }
@@ -783,6 +782,58 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       expect(second.ctx.agentHub.listCheckouts()).toHaveLength(2)
     } finally {
       await second.ctx.fiber.dispose()
+    }
+  })
+
+  it('opens a v5 database with the retired checkout_sessions table present', async () => {
+    const root = await workspaceDir()
+    const dbPath = join(root, 'agent-hub.sqlite')
+    const seed = new DatabaseSync(dbPath)
+    try {
+      seed.exec(`
+        PRAGMA user_version = 1;
+        CREATE TABLE units (name TEXT PRIMARY KEY, version INTEGER NOT NULL) STRICT;
+        CREATE TABLE unit_globals (unit TEXT PRIMARY KEY REFERENCES units(name), value TEXT NOT NULL) STRICT;
+        CREATE TABLE u_agent_hub_checkouts (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+        CREATE TABLE u_agent_hub_checkout_sessions (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+      `)
+      seed.prepare('INSERT INTO units (name, version) VALUES (?, ?)').run('agent_hub', 5)
+      seed.prepare('INSERT INTO u_agent_hub_checkouts (key, value) VALUES (?, ?)').run('legacy-checkout', JSON.stringify({
+        id: 'legacy-checkout',
+        workspaceId: 'workspace-project',
+        path: '/legacy/project',
+        kind: 'local',
+        archived: false,
+        createdAt: 1,
+        title: null,
+      }))
+      seed.prepare('INSERT INTO u_agent_hub_checkout_sessions (key, value) VALUES (?, ?)').run('native-old', JSON.stringify({
+        checkoutId: 'legacy-checkout',
+        createdAt: 2,
+      }))
+    } finally {
+      seed.close()
+    }
+    const mounted = await mount(root)
+    try {
+      expect(mounted.ctx.agentHub.listCheckouts()).toHaveLength(1)
+    } finally {
+      await mounted.ctx.fiber.dispose()
+    }
+    const verify = new DatabaseSync(dbPath)
+    try {
+      const unit = verify.prepare('SELECT version FROM units WHERE name = ?').get('agent_hub') as
+        | { version?: unknown }
+        | undefined
+      expect(unit?.version).toBe(6)
+      const legacySession = verify.prepare('SELECT value FROM u_agent_hub_checkout_sessions WHERE key = ?')
+        .get('native-old') as { value?: unknown } | undefined
+      expect(typeof legacySession?.value).toBe('string')
+      const sessions = verify.prepare('SELECT name FROM sqlite_master WHERE type = ? AND name = ?')
+        .get('table', 'u_agent_hub_sessions') as { name?: unknown } | undefined
+      expect(sessions?.name).toBe('u_agent_hub_sessions')
+    } finally {
+      verify.close()
     }
   })
 

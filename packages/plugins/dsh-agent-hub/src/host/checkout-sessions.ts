@@ -12,6 +12,7 @@ import type { CheckoutRecord } from '../shared/schema/storage.ts'
 import { sessionDirectoryFrom } from './session-directory.ts'
 import {
   canonicalExistingDirectory,
+  sessionCreatedAt,
   type SessionLifecycleDeps,
 } from './session-lifecycle-support.ts'
 
@@ -32,9 +33,8 @@ export class CheckoutSessions {
     return this.deps.relations
   }
 
-  /** 解析 Checkout 记录里的工作区；旧记录缺失归属时由调用方回退路径匹配。 */
+  /** 解析 Checkout 记录里的工作区；注册表中找不到时回退路径匹配。 */
   checkoutWorkspace(checkout: CheckoutRecord): WorkspaceLike | undefined {
-    if (checkout.workspaceId === undefined) return undefined
     const registry = this.ctx.get('workspaceRegistry')
     return registry?.list().find(workspace => workspace.id === checkout.workspaceId)
   }
@@ -165,7 +165,7 @@ export class CheckoutSessions {
           }
         }
       }
-      await relations.bindSessionCheckout(String(actual), checkoutId)
+      await relations.bindSessionCheckout(String(actual), checkoutId, await sessionCreatedAt(this.ctx, actual))
       bound = true
       if (!useWorkspaceRequest) await this.attachSessionToCheckoutWorkspace(directory, actual)
       this.ctx.emit('agent-hub/state-changed')

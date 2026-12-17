@@ -146,7 +146,7 @@ export async function runCheckoutBootstrap(deps: CheckoutBootstrapDeps): Promise
       continue
     }
     try {
-      await deps.relations.bindSessionCheckout(sessionId, checkout.id)
+      await deps.relations.bindSessionCheckout(sessionId, checkout.id, header.createdAt)
     } catch (error: unknown) {
       await deps.relations.removeCheckout(checkout.id).catch(() => undefined)
       deps.ctx.logger.warn('agentHub: failed to bind checkout for session ' + sessionId + ': '

@@ -1,11 +1,29 @@
 /** Hub 测试：agent hub 会话生命周期。 */
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { withCtx, FakeAdapter, HARNESS_PROTOCOL_VERSION, PERSISTENCE_RECORD, SESSION_RECORD, SessionSeq, TIMELINE_RECORD, brandString, cleanupRoots, completeTurn, errorChain, eventText, inputText, liveAgent, mount, pluginRecords, recordEvents, storedEvents, userMessage, workspaceDir, type HarnessHistoryMessage, type HarnessListSessionsRequest, type HarnessPersistence, type HarnessSessionSummary, type SessionId } from './support/hub-harness.ts'
+import { withCtx, FakeAdapter, SessionSeq, TIMELINE_RECORD, brandString, cleanupRoots, completeTurn, errorChain, eventText, hubTableRecords, inputText, liveAgent, mount, pluginRecords, recordEvents, storedEvents, userMessage, workspaceDir, type HarnessHistoryMessage, type HarnessListSessionsRequest, type HarnessPersistence, type HarnessSessionSummary, type SessionId } from './support/hub-harness.ts'
 
 afterEach(cleanupRoots)
 
 describe('agent hub: agent hub 会话生命周期', () => {
+  it('exposes adapter type metadata from SQLite for timeline renderer lookup', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter('fake-id', 'fake-type')
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'ok')
+    }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const summary = await ctx.agentHub.startAgent({ message: 'metadata', adapterId: 'fake-id', cwd: root })
+      await liveAgent(ctx, summary.sessionId).whenIdle()
+      const state = await ctx.agentHub.describe()
+      expect(state.sessionAdapters).toContainEqual({
+        sessionId: summary.sessionId,
+        adapterType: 'fake-type',
+        adapterId: 'fake-id',
+      })
+    })
+  })
+
   it('forks a same-adapter peer with parent history, persistence and an initial message', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
@@ -55,15 +73,19 @@ describe('agent hub: agent hub 会话生命周期', () => {
       for (const expected of ['parent prompt', 'parent answer:parent prompt', 'second prompt', 'parent answer:second prompt', 'child prompt', 'child answer']) {
         expect(childEvents.some(event => eventText(event) === expected)).toBe(true)
       }
-      expect(pluginRecords(childEvents, SESSION_RECORD).at(-1)?.data).toEqual({
-        protocolVersion: HARNESS_PROTOCOL_VERSION,
-        adapterId: 'fake',
-        sessionId: child.sessionId,
+      expect(hubTableRecords(root, 'sessions').get(child.sessionId)).toMatchObject({
+        adapter_type: 'fake',
+        adapter_id: 'fake',
+        origin: { kind: 'fork', parentSessionId: parent.sessionId },
+        checkout_id: parent.checkoutId,
       })
       expect((await ctx.agentHub.getSessionState(child.sessionId)).checkoutId).toBe(parent.checkoutId)
       expect((await ctx.agentHub.describe()).checkouts.find(checkout => checkout.id === parent.checkoutId)?.sessionIds)
         .toEqual(expect.arrayContaining([parent.sessionId, child.sessionId]))
-      expect(pluginRecords(childEvents, PERSISTENCE_RECORD).at(-1)?.data).toEqual(childHandle)
+      expect(hubTableRecords(root, 'session_adapter_resume_handles').get(child.sessionId)).toEqual({
+        adapter_resume_protocol_version: childHandle.version,
+        data_json: childHandle.data,
+      })
       expect(await storedEvents(ctx, parent.sessionId)).toEqual(parentEvents)
       expect(ctx.agentHub.listRelations().births).toEqual([
         expect.objectContaining({ childSessionId: child.sessionId, creatorSessionId: parent.sessionId }),
@@ -231,10 +253,11 @@ describe('agent hub: agent hub 会话生命周期', () => {
       expect(adapter.launches[1]?.sessionId).toBe(childId)
       expect(adapter.launches[1]?.origin).toEqual({ kind: 'fork', parentSessionId: parent.sessionId })
       expect(adapter.persistenceReads).toEqual([undefined, parentHandle])
-      expect(pluginRecords(await storedEvents(ctx, childId), SESSION_RECORD).at(-1)?.data).toEqual({
-        protocolVersion: HARNESS_PROTOCOL_VERSION,
-        adapterId: 'fake',
-        sessionId: childId,
+      expect(hubTableRecords(root, 'sessions').get(childId)).toMatchObject({
+        adapter_type: 'fake',
+        adapter_id: 'fake',
+        origin: { kind: 'fork', parentSessionId: parent.sessionId },
+        checkout_id: checkout.id,
       })
       expect((await ctx.agentHub.describe()).checkouts.find(record => record.id === checkout.id)?.sessionIds)
         .toEqual(expect.arrayContaining([parent.sessionId, childId]))
@@ -252,7 +275,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     adapter.behavior = (session, _input, _mode, context) => {
       const turn = session.turn(context.turnId)
       turn.timeline(
-        { owner: 'plugin', id: 'checkpoint-item', kind: 'checkpoint-item', version: 1, data: { step: 1 } },
+        { type: 'adapter_custom', id: 'checkpoint-item', kind: 'checkpoint-item', kindVersion: 1, data: { step: 1 } },
         { revertToken: 'item-token' },
       )
       turn.assistant([{ type: 'text', text: 'original answer' }], { revertToken: 'assistant-token' })
@@ -275,10 +298,11 @@ describe('agent hub: agent hub 会话生命周期', () => {
         .rejects.toThrow(/no revert checkpoint at the requested event/)
       const latest = await ctx.agentHub.revertAgent(parent.sessionId)
       expect(latest.checkoutId).toBe(parent.checkoutId)
-      expect(pluginRecords(await storedEvents(ctx, latest.sessionId), SESSION_RECORD).at(-1)?.data).toEqual({
-        protocolVersion: HARNESS_PROTOCOL_VERSION,
-        adapterId: 'fake',
-        sessionId: latest.sessionId,
+      expect(hubTableRecords(root, 'sessions').get(latest.sessionId)).toMatchObject({
+        adapter_type: 'fake',
+        adapter_id: 'fake',
+        origin: { kind: 'revert', parentSessionId: parent.sessionId, token: 'assistant-token' },
+        checkout_id: parent.checkoutId,
       })
       expect((await ctx.agentHub.getSessionState(latest.sessionId)).checkoutId).toBe(parent.checkoutId)
       expect(adapter.launches.at(-1)?.origin).toEqual({
@@ -487,15 +511,22 @@ describe('agent hub: agent hub 会话生命周期', () => {
         messageSeqs: [],
         source: { kind: 'user' },
       })
-      expect(pluginRecords(events, SESSION_RECORD).at(-1)?.data).toEqual({
-        protocolVersion: HARNESS_PROTOCOL_VERSION,
-        adapterId: 'fake',
-        sessionId,
+      expect(hubTableRecords(root, 'sessions').get(sessionId)).toMatchObject({
+        adapter_type: 'fake',
+        adapter_id: 'fake',
+        origin: {
+          kind: 'import',
+          from: { adapter_import_protocol_version: persistence.version, data: persistence.data },
+        },
+        checkout_id: summary.checkoutId,
       })
       expect((await first.ctx.agentHub.getSessionState(sessionId)).checkoutId).toBe(summary.checkoutId)
       expect((await first.ctx.agentHub.describe()).checkouts.find(checkout => checkout.id === summary.checkoutId))
         .toMatchObject({ title: null, sessionIds: [sessionId] })
-      expect(pluginRecords(events, PERSISTENCE_RECORD).at(-1)?.data).toEqual(persistence)
+      expect(hubTableRecords(root, 'session_adapter_resume_handles').get(sessionId)).toEqual({
+        adapter_resume_protocol_version: persistence.version,
+        data_json: persistence.data,
+      })
       expect(adapter.launches).toHaveLength(1)
       const agent = liveAgent(first.ctx, sessionId)
       agent.followup(userMessage('after import'))
@@ -505,10 +536,10 @@ describe('agent hub: agent hub 会话生命周期', () => {
       expect(adapter.persistenceReads).toEqual([persistence])
       expect(await adapter.launches[0]?.persistence.read()).toEqual(persistence)
       const after = await storedEvents(first.ctx, sessionId)
-      expect(pluginRecords(after, SESSION_RECORD).at(-1)?.data).toEqual({
-        protocolVersion: HARNESS_PROTOCOL_VERSION,
-        adapterId: 'fake',
-        sessionId,
+      expect(hubTableRecords(root, 'sessions').get(sessionId)).toMatchObject({
+        adapter_type: 'fake',
+        adapter_id: 'fake',
+        origin: { kind: 'import' },
       })
       expect(after.filter(event => event.type === 'assistant/message').map(eventText)).toContain('live answer')
     } finally {

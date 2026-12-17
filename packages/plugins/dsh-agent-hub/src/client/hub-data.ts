@@ -31,22 +31,22 @@ export function isHubSessionId(sessionId: string): boolean {
 }
 
 export interface HubSessionAdapterInfo {
+  readonly adapterType: string
   readonly adapterId: string
   readonly adapterLabel: string
 }
 
-/** 从 Hub 状态解析外部会话的 adapter；未知 adapter 时返回 undefined。 */
+/** 从 Hub 状态缓存的 SQLite 会话元数据解析 adapter；未知会话时返回 undefined。 */
 export function hubSessionAdapter(hub: HubState | undefined, sessionId: string): HubSessionAdapterInfo | undefined {
   if (!isHubSessionId(sessionId) || hub === undefined) return undefined
-  const liveAdapterId = hub.agents.find(agent => agent.sessionId === sessionId)?.adapterId
-  const adapterId = liveAdapterId
-    ?? hub.adapters
-      .map(adapter => adapter.id)
-      .toSorted((left, right) => right.length - left.length)
-      .find(id => sessionId.startsWith(HUB_SESSION_PREFIX + id + '-'))
-  if (adapterId === undefined) return undefined
-  const adapter = hub.adapters.find(candidate => candidate.id === adapterId)
-  return { adapterId, adapterLabel: adapter?.displayName ?? adapterId }
+  const entry = hub.sessionAdapters.find(candidate => candidate.sessionId === sessionId)
+  if (entry === undefined) return undefined
+  const adapter = hub.adapters.find(candidate => candidate.id === entry.adapterId)
+  return {
+    adapterType: entry.adapterType,
+    adapterId: entry.adapterId,
+    adapterLabel: adapter?.displayName ?? entry.adapterId,
+  }
 }
 
 /** 外部 Hub 会话没有 live Hub Agent 时是冷会话；Hub 状态尚未加载时不判定为冷。 */
@@ -121,6 +121,11 @@ export function currentHubState(): HubState | undefined {
 /** 订阅 Hub 状态快照变化；供动态 slot 覆盖的同步使用。 */
 export function subscribeHubStateSnapshot(listener: () => void): () => void {
   return subscribeHubState(listener)
+}
+
+/** 订阅当前 Hub 状态；时间线自定义渲染器依赖其中的 sessionAdapters 元数据。 */
+export function useHubStateSnapshot(): HubState | undefined {
+  return useSyncExternalStore(subscribeHubState, () => hubSnapshot.hub, () => undefined)
 }
 
 export function checkoutOfSession(hub: HubState | undefined, sessionId: string): HubCheckoutView | undefined {
@@ -419,7 +424,7 @@ function sumCounts(groups: readonly CheckoutGroupView[]): GroupCounts {
   return { waitingCount, runningCount, unreadCount, failedCount }
 }
 
-/** Workspace 保持 HubState.workspaces 顺序；未知或缺失 workspaceId 的 Checkout 归入未分组。 */
+/** Workspace 保持 HubState.workspaces 顺序；未知 workspaceId 的 Checkout 归入未分组。 */
 function buildSidebarTreeWithArchived(
   hub: HubState,
   sessions: SessionListState,
@@ -433,9 +438,7 @@ function buildSidebarTreeWithArchived(
   for (const workspaceId of knownWorkspaces) checkoutsByWorkspace.set(workspaceId, [])
   const ungrouped: HubCheckoutView[] = []
   for (const checkout of hub.checkouts) {
-    const list = checkout.workspaceId === undefined
-      ? undefined
-      : checkoutsByWorkspace.get(checkout.workspaceId)
+    const list = checkoutsByWorkspace.get(checkout.workspaceId)
     if (list === undefined) ungrouped.push(checkout)
     else list.push(checkout)
   }

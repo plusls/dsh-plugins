@@ -17,12 +17,14 @@ import { harnessAttachments } from './attachments.ts'
 import {
   harnessProviderId,
   type HarnessAdapter,
+  type HarnessLaunchOrigin,
+  type HarnessPersistence,
   type HarnessToolCall,
   type HarnessToolServer,
 } from '../shared/contract.ts'
 import type { HubRelations } from './relations.ts'
 import type { HubAgentSummary } from '../shared/schema/hub.ts'
-import type { CheckoutRecord } from '../shared/schema/storage.ts'
+import type { CheckoutRecord, SessionOrigin } from '../shared/schema/storage.ts'
 import { applyHarnessFullAccessPermission } from './session-permissions.ts'
 import {
   configRecord,
@@ -40,6 +42,37 @@ export interface LiveAgentPublisherDeps {
   readonly relations: HubRelations
   readonly emitAgentsChanged: (sessionId: string) => void
   readonly attachSessionToCheckout: (checkout: CheckoutRecord, sessionId: SessionId) => Promise<void>
+}
+
+function storedSessionOrigin(
+  origin: HarnessLaunchOrigin,
+  initialPersistence: HarnessPersistence | undefined,
+): SessionOrigin {
+  switch (origin.kind) {
+    case 'create':
+      return { kind: 'new' }
+    case 'fork':
+      return { kind: 'fork', parentSessionId: origin.parentSessionId }
+    case 'revert':
+      return { kind: 'revert', parentSessionId: origin.parentSessionId, token: origin.token }
+    case 'import':
+      if (initialPersistence === undefined) {
+        throw new Error('import launch requires an adapter persistence handle')
+      }
+      return {
+        kind: 'import',
+        from: {
+          adapter_import_protocol_version: initialPersistence.version,
+          data: initialPersistence.data,
+        },
+      }
+    case 'resume':
+      throw new Error('new Hub Session cannot use resume launch origin')
+    default: {
+      const exhaustive: never = origin
+      throw new Error('unsupported launch origin: ' + JSON.stringify(exhaustive))
+    }
+  }
 }
 
 export class LiveAgentPublisher {
@@ -169,6 +202,9 @@ export class LiveAgentPublisher {
           return await agent.executeTool(request)
         },
       }
+      const sessionOrigin = params.mode === 'create'
+        ? storedSessionOrigin(params.origin, params.initialPersistence)
+        : undefined
       agent = new HubAgent({
         loopCtx: this.ctx,
         session,
@@ -180,6 +216,9 @@ export class LiveAgentPublisher {
         attachments: harnessAttachments(this.ctx.attachments),
         initialEvents: events,
         origin: params.origin,
+        relations: this.deps.relations,
+        checkoutId,
+        ...sessionOrigin === undefined ? {} : { sessionOrigin },
         ...params.requestedSelection === undefined ? {} : { requestedSelection: params.requestedSelection },
         ...params.initialConfig === undefined ? {} : { initialConfig: params.initialConfig },
         ...params.initialPersistence === undefined ? {} : { initialPersistence: params.initialPersistence },
@@ -213,7 +252,7 @@ export class LiveAgentPublisher {
         await this.ctx.agents.announce(hub, source, params.signal)
       })
       this.assertAdapterRegistered(adapter)
-      await this.deps.relations.bindSessionCheckout(String(sessionId), checkoutId)
+      await this.deps.relations.bindSessionCheckout(String(sessionId), checkoutId, session.header.createdAt)
       const handle: HubHandle = { agent: hub, dispose: teardown }
       this.live.set(sessionId, handle)
       this.liveAdapters.set(sessionId, adapter)
@@ -223,6 +262,12 @@ export class LiveAgentPublisher {
       return handle
     } catch (error: unknown) {
       await teardown().catch(() => undefined)
+      if (params.mode === 'create') {
+        await this.deps.relations.unbindSessionCheckout(String(sessionId)).catch((cleanupError: unknown) => {
+          this.ctx.logger.warn('agentHub: failed to clear session state for ' + String(sessionId) + ': '
+            + (cleanupError instanceof Error ? cleanupError.message : String(cleanupError)))
+        })
+      }
       throw error
     }
   }

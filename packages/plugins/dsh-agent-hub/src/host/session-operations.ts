@@ -24,8 +24,6 @@ import {
 import type { HubRelations } from './relations.ts'
 import {
   checkpointsOf,
-  configOf,
-  sessionRecordOf,
   timelineOf,
 } from './records.ts'
 import { isRecord } from '../shared/schema/common.ts'
@@ -257,8 +255,8 @@ export class SessionOperations {
         + (error instanceof Error ? error.message : String(error)))
       return undefined
     }
-    const record = sessionRecordOf(stored.events)
-    if (record === undefined || record.sessionId !== sessionId) return undefined
+    const record = this.deps.relations.sessionRecord(sessionId)
+    if (record === undefined || record.adapter_id === null) return undefined
     const selection = recordedSelection(stored.events)
     const header = stored.data.header
     const title = titleOfEvents(stored.events)
@@ -267,7 +265,7 @@ export class SessionOperations {
     return {
       sessionId,
       ...title === undefined ? {} : { title },
-      adapterId: record.adapterId,
+      adapterId: record.adapter_id,
       status: 'cold',
       checkoutId: checkout.id,
       cwd,
@@ -306,10 +304,11 @@ export class SessionOperations {
       const stored = await readStoredSession(this.ctx, id)
       events = stored.events
       header = stored.data.header
-      const record = sessionRecordOf(events)
-      if (record === undefined) throw new Error('session has no Agent Hub record: ' + sessionId)
-      if (record.sessionId !== sessionId) throw new Error('Agent Hub session record does not match its Session id')
-      adapterId = record.adapterId
+      const record = this.deps.relations.sessionRecord(sessionId)
+      if (record === undefined || record.adapter_id === null) {
+        throw new Error('session has no Agent Hub record: ' + sessionId)
+      }
+      adapterId = record.adapter_id
       status = 'cold'
     }
     const selection = recordedSelection(events) ?? (live === undefined ? undefined : live.model.current())
@@ -330,7 +329,7 @@ export class SessionOperations {
       ...createdBy === undefined ? {} : { createdBy },
       createdAt: header.createdAt,
       updatedAt: lastEventTime(events) ?? header.createdAt,
-      config: configView(configOf(events), selection),
+      config: configView(this.deps.relations.adapterConfigOf(sessionId), selection),
     }
   }
 
@@ -349,9 +348,10 @@ export class SessionOperations {
     }
     const id = brandString<SessionId>(sessionId)
     const { events } = await readStoredSession(this.ctx, id)
-    const record = sessionRecordOf(events)
-    if (record === undefined) throw new Error('session has no Agent Hub record: ' + sessionId)
-    if (record.sessionId !== sessionId) throw new Error('Agent Hub session record does not match its Session id')
+    const record = this.deps.relations.sessionRecord(sessionId)
+    if (record === undefined || record.adapter_id === null) {
+      throw new Error('session has no Agent Hub record: ' + sessionId)
+    }
     const entries = selectActivity(projectActivity(events), {
       limit,
       ...beforeSeq === undefined ? {} : { beforeSeq },
@@ -391,10 +391,10 @@ export class SessionOperations {
     if (!hasModelChange && !hasConfigureChange) {
       if (title === undefined) return await this.getSessionToolView(sessionId)
       if (this.deps.publisher.hubAgent(id) === undefined) {
-        const { events } = await readStoredSession(this.ctx, id)
-        const record = sessionRecordOf(events)
-        if (record === undefined) throw new Error('session has no Agent Hub record: ' + sessionId)
-        if (record.sessionId !== sessionId) throw new Error('Agent Hub session record does not match its Session id')
+        const record = this.deps.relations.sessionRecord(sessionId)
+        if (record === undefined || record.adapter_id === null) {
+          throw new Error('session has no Agent Hub record: ' + sessionId)
+        }
       }
       await this.setSessionTitle(sessionId, title)
       this.deps.emitAgentsChanged(sessionId)
@@ -556,11 +556,12 @@ export class SessionOperations {
     const id = brandString<SessionId>(sessionId)
     this.ensureHubSessionId(sessionId)
     const { events } = await readStoredSession(this.ctx, id)
-    const record = sessionRecordOf(events)
-    if (record === undefined) throw new Error('session has no Agent Hub record: ' + sessionId)
-    if (record.sessionId !== sessionId) throw new Error('Agent Hub session record does not match its Session id')
+    const record = this.deps.relations.sessionRecord(sessionId)
+    if (record === undefined || record.adapter_id === null) {
+      throw new Error('session has no Agent Hub record: ' + sessionId)
+    }
     const boundCheckout = requireSessionCheckout(this.deps.relations, sessionId)
-    const entry = this.deps.adapters.require(record.adapterId)
+    const entry = this.deps.adapters.require(record.adapter_id)
     const live = this.deps.publisher.hubAgent(id)
     if (live !== undefined) {
       const info = await live.refreshSessionInfo()
@@ -568,7 +569,7 @@ export class SessionOperations {
       if (current === undefined) throw new Error('session has no recorded model selection')
       return {
         sessionId,
-        adapterId: record.adapterId,
+        adapterId: record.adapter_id,
         checkoutId: boundCheckout.id,
         status: live.status,
         selection: {
@@ -586,14 +587,14 @@ export class SessionOperations {
     if (selection === undefined) throw new Error('session has no recorded model selection')
     return {
       sessionId,
-      adapterId: record.adapterId,
+      adapterId: record.adapter_id,
       checkoutId: boundCheckout.id,
       status: 'cold',
       selection: {
         model: selection.model,
         ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
       },
-      config: configView(configOf(events), selection),
+      config: configView(this.deps.relations.adapterConfigOf(sessionId), selection),
       capabilities: entry.info.capabilities,
       checkpoints: checkpointsOf(events).map(checkpoint => checkpoint.eventSeq),
       timeline: timelineOf(events),

@@ -34,6 +34,7 @@ function hubWith(archivedCheckout: boolean) {
   return hubStateSchema.parse({
     adapters: [],
     agents: [],
+    sessionAdapters: [],
     relations: { births: [], dependencies: [] },
     workspaces: [{ id: 'workspace', path: '/workspace', title: 'Workspace', sessionIds: [] }],
     checkouts: [
@@ -96,7 +97,7 @@ describe('buildSidebarTree', () => {
 
   it('omits workspaces without visible checkouts', () => {
     const hub = hubStateSchema.parse({
-      adapters: [], agents: [], relations: { births: [], dependencies: [] },
+      adapters: [], agents: [], sessionAdapters: [], relations: { births: [], dependencies: [] },
       workspaces: [
         { id: 'hidden', path: '/hidden', title: 'Hidden', sessionIds: [] },
         { id: 'shown', path: '/workspace', title: 'Workspace', sessionIds: [] },

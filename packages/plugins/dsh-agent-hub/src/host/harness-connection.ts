@@ -24,7 +24,7 @@ import {
   validateSessionInfo,
   type RegisteredAdapterInfo,
 } from './models.ts'
-import type { ConfigRecord } from './records.ts'
+import type { SessionAdapterConfig } from '../shared/schema/storage.ts'
 
 export interface HarnessRuntimeFailure {
   readonly message: string
@@ -45,10 +45,9 @@ export interface HarnessConnectionHost {
   readonly signal: AbortSignal
   warn: (message: string) => void
   isDisposed: () => boolean
-  readConfig: () => ConfigRecord
+  readConfig: () => SessionAdapterConfig
   readCwd: () => string | undefined
-  acceptSessionInfo: (info: HarnessSessionInfo) => void
-  launchConsumed: () => void
+  acceptSessionInfo: (info: HarnessSessionInfo) => Promise<void>
   handleEvent: (event: HarnessEvent) => Promise<void>
   /** 返回 true 表示失败已落到当前 turn；否则由 Connection 记录 runtimeFailure 并释放会话。 */
   handleEventValidationFailure: (failure: HarnessRuntimeFailure) => boolean
@@ -135,8 +134,7 @@ export class HarnessConnection {
         validateSession(harness, this.capabilities)
         const info = validateSessionInfo(await harness.describe())
         this.harness = harness
-        this.host.acceptSessionInfo(info)
-        this.host.launchConsumed()
+        await this.host.acceptSessionInfo(info)
         this.opened = true
         this.pump = this.consume(harness)
         return harness

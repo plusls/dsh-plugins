@@ -3,7 +3,7 @@
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { HarnessCatalogInfo, HarnessConfigControl, HarnessConfigState } from '../shared/contract.ts'
-import { externalToolsOf, timelineOf } from './records.ts'
+import { externalToolsOf } from './records.ts'
 import type { JsonValue } from '../shared/schema/common.ts'
 
 export const DEFAULT_QUERY_LIMIT = 50
@@ -44,7 +44,7 @@ export interface HubCheckoutToolView {
   readonly title?: string
   readonly path: string
   readonly kind: 'local' | 'worktree'
-  readonly workspaceId?: string
+  readonly workspaceId: string
   readonly archived: boolean
   readonly createdAt: number
 }
@@ -257,23 +257,10 @@ export function projectActivity(events: readonly SessionEvent[]): ActivityEntry[
       ...result?.summary === undefined ? {} : { summary: result.summary },
     })
   }
-  for (const view of timelineOf(events)) {
-    const entry = view.entry
-    if (entry.owner !== 'hub' || entry.kind !== 'external-harness-tool-call') continue
-    entries.push({
-      seq: view.seq,
-      time: view.time,
-      kind: 'tool',
-      name: entry.data.name,
-      status: entry.data.status,
-      ...entry.data.summary === undefined ? {} : { summary: entry.data.summary },
-    })
-  }
   for (const entry of externalToolsOf(events)) {
-    const outcome = entry.view.outcome
-    const summary = outcome === null || outcome.status === 'cancelled'
-      ? undefined
-      : compactActivitySummary(outcome.status === 'failed' ? outcome.error : outcome.output)
+    const outcome = entry.view.result?.outcome ?? null
+    const summarySource = outcome === null ? null : outcome.status === 'failed' ? outcome.error : outcome.output
+    const summary = summarySource === null ? undefined : compactActivitySummary(summarySource)
     entries.push({
       seq: entry.seq,
       time: entry.time,

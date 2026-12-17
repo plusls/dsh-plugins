@@ -4,11 +4,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { AgentHandle, AgentRegistry, CreateAgentFromDataOptions, ResumeAgentOptions } from '@deepseek-ai/dsh-agent'
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
 import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
-import { sessionRecordOf } from './records.ts'
 
 export interface RegistryRouter {
   resume: (options: ResumeAgentOptions) => Promise<AgentHandle>
   createFromData: (data: SessionData, options: CreateAgentFromDataOptions) => Promise<AgentHandle>
+  isHubSession: (sessionId: string) => boolean
 }
 
 function methodOf(registry: AgentRegistry, key: 'create' | 'resume' | 'createFromData'): unknown {
@@ -58,8 +58,7 @@ export function installRegistryBridge(ctx: Context, router: RegistryRouter): () 
     return await router.resume(options)
   }
   const createFromData: typeof registry.createFromData = async function (this: AgentRegistry, data, options) {
-    const events = await data.readEvents()
-    if (sessionRecordOf(events) === undefined) {
+    if (!router.isHubSession(String(data.header.id))) {
       return await originalCreateFromData.call(this, data, options)
     }
     return await router.createFromData(data, options)

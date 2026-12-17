@@ -17,7 +17,7 @@ import type {
   HarnessSessionSummary,
   HarnessStatus,
 } from '../shared/contract.ts'
-import { negotiateCapabilities } from '../shared/contract.ts'
+import { ADAPTER_ID_PATTERN, negotiateCapabilities } from '../shared/contract.ts'
 import { isRecord, parseSchema } from '../shared/schema/common.ts'
 import {
   activitiesSchema,
@@ -77,7 +77,10 @@ export async function validateAdapter(adapter: HarnessAdapter): Promise<Register
     if (typeof value !== 'function') throw new TypeError('adapter.' + method + ' must be a function')
   }
   const rawInfo = validateAdapterInfo(await adapter.describe())
-  if (!/^[a-z][a-z0-9-]*$/.test(adapter.id)) {
+  if (typeof adapter.type !== 'string' || !ADAPTER_ID_PATTERN.test(adapter.type)) {
+    throw new TypeError('invalid harness adapter type: ' + JSON.stringify(adapter.type))
+  }
+  if (!ADAPTER_ID_PATTERN.test(adapter.id)) {
     throw new TypeError('invalid harness adapter id: ' + JSON.stringify(adapter.id))
   }
   const status = validateStatus(await adapter.status())

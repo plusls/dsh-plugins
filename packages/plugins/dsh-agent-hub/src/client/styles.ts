@@ -188,10 +188,6 @@ export const SESSION_PANEL_STYLES = SHARED_STYLES + SESSION_MARK_STYLES + `
 .ahb-harnessSelect:disabled { opacity: 0.55; cursor: default; }
 .ahb-harnessHint { margin: 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }
 .ahb-harnessCheck { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
-.ahb-timelineList { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.ahb-timelineEntry { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.ahb-timelineHeader { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.ahb-timelineSummary { margin: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
 `
 
 /** Composer 控件：模型、权限与运行时 dropdown chip 的统一外观；菜单对齐原生 MenuSurface。 */
@@ -243,13 +239,25 @@ export const NEW_CHECKOUT_STYLES = SHARED_STYLES + `
 `
 
 /** 外部工具主线标准卡片样式；行结构由原生 DisclosureRow 提供。 */
+/** 外部工具主线标准卡片样式；布局与字号参考 DSH ui-tool 的 ToolRow 与 BashRow。 */
 export const EXTERNAL_TOOL_STYLES = `
-.ahb-extTool { min-width: 0; }
-.ahb-extToolTarget { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ahb-extToolBody { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 2px 24px; min-width: 0; }
-.ahb-extToolSection { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.ahb-extToolLabel { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
-.ahb-extToolStateFailed { color: var(--dsw-alias-state-error-primary); font-size: 11px; line-height: 16px; }
-.ahb-extToolStateMuted { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
-.ahb-extToolError { color: var(--dsw-alias-state-error-primary); }
+.ahb-extTool { display: flex; flex-direction: column; min-width: 0; }
+.ahb-extToolRow { display: flex; align-items: center; min-width: 0; }
+.ahb-extToolTitle { font-weight: 400; }
+.ahb-extToolSep { flex: none; width: 2px; height: 2px; border-radius: 1px; margin: 0 8px; background: var(--dsw-alias-label-caption); }
+.ahb-extToolSummary { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--dsh-content-font-size-secondary, 13px); line-height: calc(24px + var(--dsh-content-font-delta, 0px)); }
+.ahb-extToolErrorSummary { color: var(--dsw-alias-state-error-primary); }
+.ahb-extToolStoppedSummary { color: var(--dsw-alias-state-warn-label); }
+.ahb-extToolVisuallyHidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.ahb-extToolBody { display: flex; flex-direction: column; }
+.ahb-extToolTerminal { --dsl-terminal-font: var(--dsw-font-markdown-code-block-small); --dsl-terminal-line-height: 18px; --dsl-terminal-output-max-height: 224px; --dsl-terminal-command-whitespace: pre-wrap; margin: 4px 0 4px 4px; border: 0.5px solid var(--dsw-alias-border-l1); }
+.ahb-extToolDiff { margin: 4px 0 4px 4px; }
+.ahb-extToolIoCard { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; margin: 4px 0 4px 4px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-markdown-code-block); font: var(--dsw-font-markdown-code-block-small); }
+.ahb-extToolIoSection { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; padding: 12px 16px; max-height: 150px; overflow-y: auto; }
+.ahb-extToolIoSection::-webkit-scrollbar-thumb { border: 2px solid transparent; background-clip: padding-box; border-radius: var(--dsw-radius-sm); }
+.ahb-extToolIoSection::-webkit-scrollbar-track { margin: 6px 0; }
+.ahb-extToolIoLabel { position: sticky; top: 0; align-self: start; color: var(--dsw-alias-label-caption); }
+.ahb-extToolIoDivider { grid-column: 1 / -1; height: 0.5px; background: var(--dsw-alias-border-l2); }
+.ahb-extToolIoText { min-width: 0; white-space: pre-wrap; word-break: break-word; color: var(--dsw-alias-label-secondary); }
+.ahb-extToolIoText[data-error] { color: var(--dsw-alias-state-error-primary); }
 `

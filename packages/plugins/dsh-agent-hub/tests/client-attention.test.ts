@@ -69,6 +69,7 @@ function status(options: Partial<SessionStatus>): SessionStatus {
 const hub = hubStateSchema.parse({
   adapters: [],
   agents: [],
+  sessionAdapters: [],
   relations: { births: [], dependencies: [] },
   workspaces: [{ id: 'workspace', path: '/workspace', title: 'Workspace', sessionIds: [] }],
   checkouts: [
@@ -139,6 +140,10 @@ describe('sessionEntries', () => {
         },
       }],
       agents: [{ sessionId: 'hub-fake-live', adapterId: 'fake', checkoutId: 'checkout', status: 'idle' }],
+      sessionAdapters: [
+        { sessionId: 'hub-fake-live', adapterType: 'fake-type', adapterId: 'fake' },
+        { sessionId: 'hub-fake-cold', adapterType: 'fake-type', adapterId: 'fake' },
+      ],
       relations: { births: [], dependencies: [] },
       workspaces: [{ id: 'workspace', path: '/workspace', title: 'Workspace', sessionIds: [] }],
       checkouts: [{
@@ -158,7 +163,10 @@ describe('sessionEntries', () => {
     })
     expect(entries.find(entry => entry.id === 'native')).toMatchObject({ cold: false })
     expect(entries.find(entry => entry.id === 'native')).not.toHaveProperty('adapterLabel')
-    expect(hubSessionAdapter(hubWithAdapter, 'hub-fake-unknown')).toEqual({ adapterId: 'fake', adapterLabel: 'Fake Harness' })
+    expect(hubSessionAdapter(hubWithAdapter, 'hub-fake-cold')).toEqual({
+      adapterType: 'fake-type', adapterId: 'fake', adapterLabel: 'Fake Harness',
+    })
+    expect(hubSessionAdapter(hubWithAdapter, 'hub-fake-unknown')).toBeUndefined()
     expect(hubSessionCold(hubWithAdapter, 'hub-fake-live')).toBe(false)
     expect(hubSessionCold(hubWithAdapter, 'hub-fake-cold')).toBe(true)
     expect(hubSessionCold(hubWithAdapter, 'native')).toBe(false)

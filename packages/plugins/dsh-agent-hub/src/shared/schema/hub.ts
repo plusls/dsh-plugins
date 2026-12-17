@@ -21,7 +21,7 @@ import {
 } from './adapter.ts'
 import { nonEmptyStringSchema, positiveIntegerSchema } from './common.ts'
 import { checkoutRecordSchema, dependencyRecordSchema, type CheckoutRecord } from './storage.ts'
-import { timelineViewSchema, type TimelineEntry, type TimelineViewEntry } from './timeline.ts'
+import { timelineViewSchema, type TimelineRecord, type TimelineViewEntry } from './timeline.ts'
 
 export const hubAdapterViewSchema = z.strictObject({
   id: nonEmptyStringSchema,
@@ -81,6 +81,14 @@ export const hubAgentSummarySchema = z.strictObject({
 })
 export type HubAgentSummary = z.infer<typeof hubAgentSummarySchema>
 
+/** 从 Hub SQLite sessions 行读取的 adapter 身份，供客户端按 sessionId 定位渲染器。 */
+export const hubSessionAdapterSchema = z.strictObject({
+  sessionId: nonEmptyStringSchema,
+  adapterType: nonEmptyStringSchema,
+  adapterId: nonEmptyStringSchema,
+})
+export type HubSessionAdapter = z.infer<typeof hubSessionAdapterSchema>
+
 export const hubBirthViewSchema = z.strictObject({
   childSessionId: z.string(),
   creatorSessionId: z.string(),
@@ -99,6 +107,7 @@ export type HubWorkspaceView = z.infer<typeof hubWorkspaceViewSchema>
 export const hubStateSchema = z.strictObject({
   adapters: z.array(hubAdapterViewSchema),
   agents: z.array(hubAgentSummarySchema),
+  sessionAdapters: z.array(hubSessionAdapterSchema),
   relations: z.strictObject({
     births: z.array(hubBirthViewSchema),
     dependencies: z.array(dependencyRecordSchema),
@@ -290,7 +299,7 @@ export type {
   HarnessConfigControl,
   HarnessPersistence,
   HarnessSessionSummary,
-  TimelineEntry,
+  TimelineRecord,
   TimelineViewEntry,
   CheckoutRecord,
 }

@@ -1,85 +1,126 @@
-/** Hub 测试：外部 harness 工具调用的数据模型、事件记录与活动投影。 */
+/** Hub 测试：外部 harness 工具公共协议、统一 timeline 记录与活动投影。 */
 
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  EXTERNAL_TOOL_CALL_RECORD,
-  EXTERNAL_TOOL_RESULT_RECORD,
   FakeAdapter,
+  TIMELINE_RECORD,
   cleanupRoots,
   liveAgent,
   mount,
   pluginRecords,
   recordEvents,
   storedEvents,
+  timelineRecordEvents,
   withCtx,
   workspaceDir,
 } from './support/hub-harness.ts'
 import {
   externalToolCallSchema,
   externalToolOutcomeSchema,
+  externalToolResultSchema,
 } from '../src/shared/schema/external-tools.ts'
+import { timelineRecordSchema } from '../src/shared/schema/timeline.ts'
 import type { ExternalToolCall, ExternalToolResult } from '../src/shared/contract.ts'
 
 afterEach(cleanupRoots)
 
 const shellCall: ExternalToolCall = {
-  callId: 'call-1',
+  id: 'call-1',
+  kind: 'shell',
+  kindVersion: 1,
   name: 'Bash',
-  rawInput: { command: 'echo hi' },
-  title: null,
-  input: { kind: 'shell', command: 'echo hi', cwd: null, description: null },
+  data: { command: 'echo hi', cwd: null, description: null },
 }
 
 const completedResult: ExternalToolResult = {
-  callId: 'call-1',
+  id: 'call-1',
+  kind: 'shell',
+  kindVersion: 1,
   outcome: { status: 'completed', output: 'hi\n', error: null, truncated: false },
+  data: { exitCode: 0 },
 }
 
 describe('agent hub: external harness tools', () => {
-  it('validates strict public inputs and null semantics at the schema boundary', () => {
+  it('validates strict public inputs, fixed data and explicit null semantics', () => {
     expect(externalToolCallSchema.parse(shellCall)).toEqual(shellCall)
     expect(externalToolCallSchema.parse({
-      callId: 'call-2',
+      id: 'call-2',
+      kind: 'edit_replace',
+      kindVersion: 1,
       name: 'Edit',
-      rawInput: null,
-      title: 'Edit file',
-      input: { kind: 'edit', form: 'replace', path: '/tmp/a.txt', oldText: 'a', newText: 'b' },
-    })).toMatchObject({ input: { kind: 'edit', form: 'replace' } })
+      data: { path: '/tmp/a.txt', oldText: 'a', newText: '' },
+    })).toMatchObject({ kind: 'edit_replace', data: { newText: '' } })
     expect(externalToolCallSchema.parse({
-      callId: 'call-3',
+      id: 'call-3',
+      kind: 'edit_patch',
+      kindVersion: 1,
       name: 'apply_patch',
-      rawInput: null,
-      title: null,
-      input: { kind: 'edit', form: 'patch', patch: '*** Begin Patch', paths: [] },
-    })).toMatchObject({ input: { kind: 'edit', form: 'patch', paths: [] } })
+      data: { patch: '*** Begin Patch', paths: null },
+    })).toMatchObject({ kind: 'edit_patch', data: { paths: null } })
+    expect(externalToolCallSchema.parse({
+      id: 'call-4',
+      kind: 'write',
+      kindVersion: 1,
+      name: 'Write',
+      data: { path: '/tmp/empty.txt', content: '' },
+    })).toMatchObject({ data: { content: '' } })
+    expect(externalToolResultSchema.parse({
+      id: 'call-4',
+      kind: 'write',
+      kindVersion: 1,
+      outcome: { status: 'completed', output: '', error: null, truncated: false },
+      data: null,
+    })).toMatchObject({ data: null })
     expect(() => externalToolCallSchema.parse({
       ...shellCall,
-      input: { kind: 'shell', command: 'echo hi' },
+      data: { command: 'echo hi' },
     })).toThrow()
     expect(() => externalToolCallSchema.parse({
       ...shellCall,
-      input: { kind: 'other', input: null },
-    })).not.toThrow()
+      title: 'injected',
+    })).toThrow()
+    expect(() => externalToolCallSchema.parse({
+      ...shellCall,
+      rawInput: { command: 'echo hi' },
+    })).toThrow()
+    expect(externalToolCallSchema.parse({
+      id: 'custom-1',
+      kind: 'adapter_custom',
+      adapterCustomKindVersion: 1,
+      name: 'generate_image',
+      data: { prompt: 'a cat', nested: [1, null] },
+    })).toMatchObject({ kind: 'adapter_custom' })
+    expect(externalToolOutcomeSchema.parse({
+      status: 'completed', output: '', error: null, truncated: false,
+    })).toEqual({ status: 'completed', output: '', error: null, truncated: false })
     expect(externalToolOutcomeSchema.parse({
       status: 'failed', output: null, error: 'boom', truncated: false,
     })).toEqual({ status: 'failed', output: null, error: 'boom', truncated: false })
     expect(() => externalToolOutcomeSchema.parse({
       status: 'failed', output: null, error: null, truncated: false,
     })).toThrow()
-    expect(() => externalToolOutcomeSchema.parse({
+    expect(externalToolOutcomeSchema.parse({
       status: 'cancelled', output: 'raw', error: null, truncated: false,
+    })).toEqual({ status: 'cancelled', output: 'raw', error: null, truncated: false })
+    expect(() => timelineRecordSchema.parse({
+      timelineVersion: 1,
+      type: 'external-tool-result',
+      id: 'call-1',
+      kind: 'shell',
+      kindVersion: 1,
+      outcome: { status: 'completed', output: 'hi', error: null, truncated: false },
     })).toThrow()
   })
 
-  it('persists external tool call and result records without DSH tool surface events', async () => {
+  it('persists external tool call and result as unified timeline records without DSH tool surface events', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
     const runningCall: ExternalToolCall = {
-      callId: 'call-2',
+      id: 'call-2',
+      kind: 'adapter_custom',
+      adapterCustomKindVersion: 1,
       name: 'mystery_tool',
-      rawInput: { answer: 42 },
-      title: null,
-      input: { kind: 'other', input: { answer: 42 } },
+      data: { answer: 42 },
     }
     adapter.behavior = (session, _input, _mode, context) => {
       const turn = session.turn(context.turnId)
@@ -96,20 +137,22 @@ describe('agent hub: external harness tools', () => {
       expect(events.some(event => event.type === 'tool/call')).toBe(false)
       expect(events.some(event => event.type === 'tool/result')).toBe(false)
       const stored = await storedEvents(ctx, summary.sessionId)
-      expect(pluginRecords(stored, EXTERNAL_TOOL_CALL_RECORD).map(record => record.data)).toEqual([
-        { adapterId: 'fake', call: shellCall },
-        { adapterId: 'fake', call: runningCall },
-      ])
-      expect(pluginRecords(stored, EXTERNAL_TOOL_RESULT_RECORD).map(record => record.data)).toEqual([
-        { adapterId: 'fake', result: completedResult },
+      expect(timelineRecordEvents(stored).map(entry => entry.record)).toEqual([
+        { timelineVersion: 1, type: 'external-tool-call', ...shellCall },
+        { timelineVersion: 1, type: 'external-tool-result', ...completedResult },
+        { timelineVersion: 1, type: 'external-tool-call', ...runningCall },
         {
-          adapterId: 'fake',
-          result: {
-            callId: 'call-2',
-            outcome: { status: 'failed', output: null, error: 'external tool result was not reported', truncated: false },
-          },
+          timelineVersion: 1,
+          type: 'external-tool-result',
+          id: 'call-2',
+          kind: 'adapter_custom',
+          adapterCustomKindVersion: 1,
+          outcome: { status: 'failed', output: null, error: 'external tool result was not reported', truncated: false },
+          data: null,
         },
       ])
+      expect(pluginRecords(stored, 'plugin:agent-hub/external-tool-call')).toHaveLength(0)
+      expect(pluginRecords(stored, 'plugin:agent-hub/external-tool-result')).toHaveLength(0)
       const activity = await ctx.agentHub.getSessionActivity(summary.sessionId)
       const toolEntries = activity.entries.filter(entry => entry.kind === 'tool')
       expect(toolEntries).toEqual([
@@ -120,7 +163,7 @@ describe('agent hub: external harness tools', () => {
     })
   })
 
-  it('settles unfinished calls as cancelled when the turn is aborted', async () => {
+  it('settles unfinished shell calls with null exitCode when the turn is aborted', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
     adapter.behavior = (session, _input, _mode, context) => {
@@ -132,13 +175,16 @@ describe('agent hub: external harness tools', () => {
       const summary = await ctx.agentHub.startAgent({ message: 'abort', adapterId: 'fake', cwd: root })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const stored = await storedEvents(ctx, summary.sessionId)
-      expect(pluginRecords(stored, EXTERNAL_TOOL_RESULT_RECORD).map(record => record.data)).toEqual([
+      expect(timelineRecordEvents(stored).map(entry => entry.record)).toEqual([
+        { timelineVersion: 1, type: 'external-tool-call', ...shellCall },
         {
-          adapterId: 'fake',
-          result: {
-            callId: 'call-1',
-            outcome: { status: 'cancelled', output: null, error: null, truncated: false },
-          },
+          timelineVersion: 1,
+          type: 'external-tool-result',
+          id: 'call-1',
+          kind: 'shell',
+          kindVersion: 1,
+          outcome: { status: 'cancelled', output: null, error: null, truncated: false },
+          data: { exitCode: null },
         },
       ])
     })
@@ -164,7 +210,7 @@ describe('agent hub: external harness tools', () => {
         error: { message: expect.stringContaining('external tool events') },
       })
       const stored = await storedEvents(ctx, summary.sessionId)
-      expect(pluginRecords(stored, EXTERNAL_TOOL_CALL_RECORD)).toHaveLength(0)
+      expect(pluginRecords(stored, TIMELINE_RECORD)).toHaveLength(0)
     })
   })
 

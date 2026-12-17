@@ -9,7 +9,6 @@ import type {
 import {
   SESSION_FORMAT_VERSION,
   SessionSeq,
-  type SessionEvent,
   type SessionHeader,
   type SessionId,
 } from '@deepseek-ai/dsh-session'
@@ -27,6 +26,7 @@ import {
   type HarnessCatalogInfo,
   type HarnessConfigChanges,
   type HarnessConfigState,
+  type HarnessLaunchOrigin,
   type HarnessListSessionsRequest,
   type HarnessSessionSummary,
 } from '../shared/contract.ts'
@@ -38,7 +38,7 @@ import {
   validatePersistence,
   validateSessionSummaries,
 } from './models.ts'
-import { checkpointsOf, sessionRecordOf } from './records.ts'
+import { checkpointsOf } from './records.ts'
 import type { CheckoutRecord } from '../shared/schema/storage.ts'
 import type { HubAgent } from './agent.ts'
 import type { HubAgentSummary, HubSessionState } from '../shared/schema/hub.ts'
@@ -48,7 +48,6 @@ import { SessionOperations } from './session-operations.ts'
 import type { ActivityEntry, HubSendMessageResult, HubSessionToolView } from './tool-views.ts'
 import {
   canonicalExistingDirectory,
-  effectiveOrigin,
   hubAgentSummaryOf,
   latestTurnBoundary,
   newSessionId,
@@ -57,6 +56,7 @@ import {
   requireCapability,
   requireMessage,
   requireSessionCheckout,
+  sessionCreatedAt,
   requestedSelectionOf,
   validateOriginCapabilities,
   type DescribeHubCatalogOptions,
@@ -302,15 +302,16 @@ export class SessionLifecycle {
       throw new TypeError('runtime is fixed once a Session has started a turn')
     }
     const oldIsHub = options.sessionId.startsWith(HUB_SESSION_PREFIX)
-    const target = await this.replaceBlankTarget(oldId, checkout, oldIsHub, events, options, current)
+    const target = await this.replaceBlankTarget(oldId, checkout, oldIsHub, options, current)
     if (target === undefined) return { sessionId: options.sessionId }
+    const oldState = this.deps.relations.sessionStateSnapshot(options.sessionId)
     try {
       await this.deps.relations.unbindSessionCheckout(options.sessionId)
       await this.archiveReplacedSession(oldId)
     } catch (error: unknown) {
       const errors: unknown[] = [error]
       try {
-        await this.deps.relations.bindSessionCheckout(options.sessionId, checkout.id)
+        if (oldState !== undefined) await this.deps.relations.restoreSessionState(options.sessionId, oldState)
       } catch (bindingError: unknown) {
         errors.push(bindingError)
       }
@@ -334,7 +335,6 @@ export class SessionLifecycle {
     oldId: SessionId,
     checkout: CheckoutRecord,
     oldIsHub: boolean,
-    events: readonly SessionEvent[],
     options: ReplaceBlankRuntimeOptions,
     currentDirectory: string,
   ): Promise<{ readonly kind: 'native' | 'hub'; readonly sessionId: SessionId; readonly createdFresh: boolean } | undefined> {
@@ -347,8 +347,9 @@ export class SessionLifecycle {
         createdFresh: true,
       }
     }
-    const currentAdapterId = sessionRecordOf(events)?.adapterId ?? this.hubAgent(oldId)?.adapterId
-    if (currentAdapterId === undefined) throw new Error('Hub Session has no adapter record: ' + String(oldId))
+    const currentRecord = this.deps.relations.sessionRecord(String(oldId))
+    const currentAdapterId = currentRecord?.adapter_id ?? this.hubAgent(oldId)?.adapterId
+    if (currentAdapterId === undefined || currentAdapterId === null) throw new Error('Hub Session has no adapter record: ' + String(oldId))
     if (runtime.kind === 'native') {
       const created = await this.checkoutSessions.createNativeCheckoutSession(checkout.id, true, currentDirectory)
       return { kind: 'native', sessionId: created.sessionId, createdFresh: created.createdFresh }
@@ -450,11 +451,12 @@ export class SessionLifecycle {
     requireCapability(entry.info, 'fork', 'forking from a native session')
     const sourceId = brandString<SessionId>(options.callerSessionId)
     const { data: source, events } = await readStoredSession(this.ctx, sourceId, options.signal)
-    const record = sessionRecordOf(events)
-    if (record === undefined || record.sessionId !== String(sourceId)) {
+    const record = this.deps.relations.sessionRecord(String(sourceId))
+    if (record === undefined || record.adapter_id === null) {
       throw new Error('fork source is not an Agent Hub Session: ' + String(sourceId))
     }
-    if (record.adapterId !== entry.adapter.id) throw new Error('a fork must stay in the source harness adapter')
+    if (record.adapter_id !== entry.adapter.id) throw new Error('a fork must stay in the source harness adapter')
+    const parentHandle = this.deps.relations.resumeHandleOf(String(sourceId))
     const boundary = latestTurnBoundary(events)
     if (boundary === undefined) throw new Error('session has no completed turn to fork from')
     const checkout = await this.checkoutSessions.resolveCheckout(options, options.callerSessionId)
@@ -485,6 +487,7 @@ export class SessionLifecycle {
         config,
         requestedSelection: requestedSelectionOf(options),
         data,
+        ...parentHandle === undefined ? {} : { initialPersistence: parentHandle },
         ...title === undefined ? {} : { title },
         signal: options.signal,
       })
@@ -504,12 +507,13 @@ export class SessionLifecycle {
       throw new TypeError('atSeq must be a non-negative safe integer')
     }
     const { data: source, events } = await readStoredSession(this.ctx, sourceId)
-    const record = sessionRecordOf(events)
-    if (record === undefined || record.sessionId !== String(sourceId)) {
+    const record = this.deps.relations.sessionRecord(String(sourceId))
+    if (record === undefined || record.adapter_id === null) {
       throw new Error('fork source is not an Agent Hub Session: ' + String(sourceId))
     }
-    const entry = this.deps.adapters.entry(record.adapterId)
-    if (entry === undefined) throw new Error('harness adapter ' + JSON.stringify(record.adapterId) + ' is not registered')
+    const entry = this.deps.adapters.entry(record.adapter_id)
+    if (entry === undefined) throw new Error('harness adapter ' + JSON.stringify(record.adapter_id) + ' is not registered')
+    const parentHandle = this.deps.relations.resumeHandleOf(String(sourceId))
     requireCapability(entry.info, 'fork', 'forking from a native session')
     await this.deps.adapters.assertAvailable(entry)
     const boundary = request.atSeq ?? latestTurnBoundary(events)
@@ -544,6 +548,7 @@ export class SessionLifecycle {
         presetId,
         data,
         config: undefined,
+        ...parentHandle === undefined ? {} : { initialPersistence: parentHandle },
       })
       return { sessionId: childId }
     } catch (error: unknown) {
@@ -555,7 +560,7 @@ export class SessionLifecycle {
   async bindForkedSession(sourceSessionId: string, childSessionId: string): Promise<void> {
     const checkout = this.deps.relations.checkoutOfSession(sourceSessionId)
     if (checkout === undefined) return
-    await this.deps.relations.bindSessionCheckout(childSessionId, checkout.id)
+    await this.deps.relations.bindSessionCheckout(childSessionId, checkout.id, await sessionCreatedAt(this.ctx, brandString<SessionId>(childSessionId)))
     await this.checkoutSessions.attachSessionToCheckout(checkout, brandString<SessionId>(childSessionId))
     this.ctx.emit('agent-hub/state-changed')
   }
@@ -563,11 +568,11 @@ export class SessionLifecycle {
   async revertAgent(sessionId: string, options: RevertHubAgentOptions = {}): Promise<HubAgentSummary> {
     const id = brandString<SessionId>(sessionId)
     const { data: source, events } = await readStoredSession(this.ctx, id, options.signal)
-    const record = sessionRecordOf(events)
-    if (record === undefined || record.sessionId !== sessionId) {
+    const record = this.deps.relations.sessionRecord(sessionId)
+    if (record === undefined || record.adapter_id === null) {
       throw new Error('not an Agent Hub session: ' + sessionId)
     }
-    const entry = this.deps.adapters.require(record.adapterId)
+    const entry = this.deps.adapters.require(record.adapter_id)
     requireCapability(entry.info, 'revertConversation', 'conversation revert')
     await this.deps.adapters.assertAvailable(entry)
     const checkpoints = checkpointsOf(events)
@@ -579,7 +584,8 @@ export class SessionLifecycle {
     if (recordedSelection(events) === undefined) throw new Error('session has no recorded model selection')
     const checkout = await this.checkoutSessions.requireUsableCheckout(requireSessionCheckout(this.deps.relations, sessionId).id)
     const headerCwd = this.checkoutSessions.sessionHeaderCwdForCheckout(checkout)
-    const childId = newSessionId(record.adapterId)
+    const childId = newSessionId(record.adapter_id)
+    const parentHandle = this.deps.relations.resumeHandleOf(sessionId)
     const header = source.header
     const data = await source.fork(childId, {
       at: SessionSeq(checkpoint.eventSeq),
@@ -597,6 +603,7 @@ export class SessionLifecycle {
         presetId: header.agentPreset,
         config: undefined,
         data,
+        ...parentHandle === undefined ? {} : { initialPersistence: parentHandle },
         signal: options.signal,
       })
       return await this.publisher.completeStarted(handle.agent, { createdBy: options.createdBy })
@@ -682,13 +689,18 @@ export class SessionLifecycle {
     if (this.ctx.agents.get(sessionId) !== undefined) {
       throw new Error('Agent Hub Session ' + String(sessionId) + ' is already running')
     }
-    const { events } = await readStoredSession(this.ctx, sessionId, options.signal)
-    const record = sessionRecordOf(events)
-    if (record === undefined) throw new Error('session has no Agent Hub record: ' + String(sessionId))
-    if (record.sessionId !== String(sessionId)) throw new Error('Agent Hub session record does not match its Session id')
-    const entry = this.deps.adapters.require(record.adapterId)
+    const stored = await readStoredSession(this.ctx, sessionId, options.signal)
+    const events = stored.events
+    const record = this.deps.relations.sessionRecord(String(sessionId))
+    if (record === undefined || record.adapter_id === null || record.adapter_type === null) {
+      throw new Error('session has no Agent Hub record: ' + String(sessionId))
+    }
+    const entry = this.deps.adapters.require(record.adapter_id)
+    if (entry.adapter.type !== record.adapter_type) {
+      throw new Error('session adapter type does not match adapter ' + entry.adapter.id)
+    }
     await this.deps.adapters.assertAvailable(entry)
-    const origin = effectiveOrigin(record)
+    const origin: HarnessLaunchOrigin = { kind: 'resume' }
     validateOriginCapabilities(entry.info, origin)
     const selection = recordedSelection(events)
     if (selection === undefined) throw new Error('session has no recorded model selection')
@@ -712,14 +724,18 @@ export class SessionLifecycle {
 
   async createFromData(data: SessionData, options: CreateAgentFromDataOptions): Promise<AgentHandle> {
     const events = await data.readEvents()
-    const record = sessionRecordOf(events)
-    if (record === undefined) throw new Error('Agent Hub session data has no session record')
     const childId = String(data.header.id)
-    const entry = this.deps.adapters.require(record.adapterId)
+    const record = this.deps.relations.sessionRecord(childId)
+    if (record === undefined || record.adapter_id === null || record.adapter_type === null) {
+      throw new Error('Agent Hub session data has no session record')
+    }
+    const entry = this.deps.adapters.require(record.adapter_id)
+    if (entry.adapter.type !== record.adapter_type) {
+      throw new Error('session adapter type does not match adapter ' + entry.adapter.id)
+    }
     await this.deps.adapters.assertAvailable(entry)
     if (options.mode === 'restore') {
-      if (record.sessionId !== childId) throw new Error('restored Agent Hub data has no record for its own Session')
-      const origin = effectiveOrigin(record)
+      const origin: HarnessLaunchOrigin = { kind: 'resume' }
       validateOriginCapabilities(entry.info, origin)
       const selection = recordedSelection(events)
       if (selection === undefined) throw new Error('Agent Hub session has no recorded model selection')

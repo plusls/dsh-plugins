@@ -28,8 +28,7 @@ import {
   type HarnessProviderOptions,
 } from '../shared/contract.ts'
 import type { RegisteredAdapterInfo } from './models.ts'
-import type { ConfigRecord, SessionRecord } from './records.ts'
-import type { CheckoutRecord } from '../shared/schema/storage.ts'
+import type { CheckoutRecord, SessionAdapterConfig } from '../shared/schema/storage.ts'
 import type { HubRelations } from './relations.ts'
 import type { PendingCheckouts } from './pending-checkouts.ts'
 import type { HubReplaceBlankRuntimePayload } from '../shared/schema/hub.ts'
@@ -152,7 +151,7 @@ export interface PublishParams {
   readonly origin: HarnessLaunchOrigin
   readonly checkoutId: string
   readonly workingDirectory?: string
-  readonly initialConfig?: ConfigRecord
+  readonly initialConfig?: SessionAdapterConfig
   readonly initialPersistence?: HarnessPersistence
   readonly title?: string
   readonly setup?: AgentSetup
@@ -194,6 +193,13 @@ export function normalizeTitleOption(title: string | undefined): string | undefi
   return normalized
 }
 
+export async function sessionCreatedAt(ctx: Context, sessionId: SessionId): Promise<number> {
+  const live = ctx.sessions.get(sessionId)
+  if (live !== undefined) return live.header.createdAt
+  const data = await ctx.sessionData.open(sessionId, { mode: 'read' })
+  return data.header.createdAt
+}
+
 export function requireSessionCheckout(relations: HubRelations, sessionId: string): CheckoutRecord {
   const checkout = relations.checkoutOfSession(sessionId)
   if (checkout === undefined) throw new Error('session has no checkout binding: ' + sessionId)
@@ -231,24 +237,6 @@ export function optionsFor(providerId: string, base: AgentOptions | undefined): 
     ...base?.maxTokens === undefined ? {} : { maxTokens: base.maxTokens },
     provider: providerId,
   }
-}
-
-export function effectiveOrigin(record: SessionRecord): HarnessLaunchOrigin {
-  if (record.launch?.kind === 'fork') {
-    return {
-      kind: 'fork',
-      parentSessionId: record.launch.parentSessionId,
-    }
-  }
-  if (record.launch?.kind === 'revert') {
-    return {
-      kind: 'revert',
-      parentSessionId: record.launch.parentSessionId,
-      token: record.launch.token,
-    }
-  }
-  if (record.launch?.kind === 'import') return { kind: 'import' }
-  return { kind: 'resume' }
 }
 
 export function requireCapability(
@@ -327,7 +315,7 @@ export function pathWithinWorkspace(workspacePath: string, path: string): boolea
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
 }
 
-export function configRecord(config: HarnessLaunchConfig | undefined): ConfigRecord | undefined {
+export function configRecord(config: HarnessLaunchConfig | undefined): SessionAdapterConfig | undefined {
   if (config === undefined) return undefined
   return {
     providerOptions: config.providerOptions ?? {},
@@ -335,7 +323,7 @@ export function configRecord(config: HarnessLaunchConfig | undefined): ConfigRec
   }
 }
 
-export function configView(record: ConfigRecord, selection: ModelSelection): HarnessConfigState {
+export function configView(record: SessionAdapterConfig, selection: ModelSelection): HarnessConfigState {
   return {
     model: selection.model,
     ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },

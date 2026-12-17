@@ -11,6 +11,6 @@
   "exclude": [
     "tests/client-attention.test.ts",
     "tests/client-tree.test.ts",
-    "tests/timeline-renderers.test.ts"
+    "tests/external-tool-renderers.test.ts"
   ]
 }

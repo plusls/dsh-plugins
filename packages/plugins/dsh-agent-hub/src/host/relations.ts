@@ -1,40 +1,66 @@
-/** Agent 关系图与 Checkout 记录：只经 DSH storage domain 持久化无法从 Session 推导的事实。 */
+/** Agent 关系图、Checkout 与会话状态：只经 DSH storage domain 持久化无法从 Session 日志推导的事实。 */
 
 import { defineDomain, domainTable, type Domain, type KvTable } from '@deepseek-ai/dsh-storage-domain'
+import type { HarnessPersistence } from '../shared/contract.ts'
+import { persistenceSchema } from '../shared/schema/adapter.ts'
+import { parseSchema } from '../shared/schema/common.ts'
+import type { HubSessionAdapter } from '../shared/schema/hub.ts'
 import {
   birthRecordSchema,
   checkoutArchiveBatchSchema,
-  checkoutSessionRecordSchema,
   dependencyRecordSchema,
   migrationRecordSchema,
   storedCheckoutRecordSchema,
+  storedSessionAdapterConfigSchema,
+  storedSessionAdapterResumeHandleSchema,
+  storedSessionRecordSchema,
   type BirthRecord,
   type CheckoutArchiveBatch,
   type CheckoutRecord,
-  type CheckoutSessionRecord,
   type DependencyRecord,
   type MigrationRecord,
+  type SessionAdapterConfig,
+  type SessionOrigin,
+  type StoredSessionAdapterConfig,
+  type StoredSessionAdapterResumeHandle,
+  type StoredSessionRecord,
 } from '../shared/schema/storage.ts'
 import { HUB_MIGRATIONS } from './migrations.ts'
 
-export type { BirthRecord, CheckoutArchiveBatch, CheckoutRecord, CheckoutSessionRecord, DependencyRecord }
+export type {
+  BirthRecord,
+  CheckoutArchiveBatch,
+  CheckoutRecord,
+  DependencyRecord,
+  SessionAdapterConfig,
+  SessionOrigin,
+  StoredSessionRecord,
+}
 
 export const hubDomainSpec = defineDomain({
   name: 'agent_hub',
-  version: 5,
-  compatibleVersions: [4],
+  version: 6,
+  // 启动迁移需要打开上一版本（以及仍保留迁移路径的 v4）结构。
+  compatibleVersions: [4, 5],
   tables: {
     births: domainTable<string, BirthRecord>(birthRecordSchema),
     dependencies: domainTable<string, DependencyRecord>(dependencyRecordSchema),
     checkouts: domainTable<string, CheckoutRecord>(storedCheckoutRecordSchema),
     migrations: domainTable<string, MigrationRecord>(migrationRecordSchema),
-    // 表名走 SQLite key 规则，关系字段使用代码风格命名。
-    checkout_sessions: domainTable<string, CheckoutSessionRecord>(checkoutSessionRecordSchema),
     checkout_archive_batches: domainTable<string, CheckoutArchiveBatch>(checkoutArchiveBatchSchema),
+    sessions: domainTable<string, StoredSessionRecord>(storedSessionRecordSchema),
+    session_adapter_configs: domainTable<string, StoredSessionAdapterConfig>(storedSessionAdapterConfigSchema),
+    session_adapter_resume_handles: domainTable<string, StoredSessionAdapterResumeHandle>(storedSessionAdapterResumeHandleSchema),
   },
 })
 
 export type HubDomain = Domain<typeof hubDomainSpec>
+
+export interface SessionStateSnapshot {
+  readonly session: StoredSessionRecord
+  readonly config?: StoredSessionAdapterConfig
+  readonly resumeHandle?: StoredSessionAdapterResumeHandle
+}
 
 function dependencyKey(parentSessionId: string, childSessionId: string): string {
   return parentSessionId + '|' + childSessionId
@@ -46,8 +72,10 @@ export class HubRelations {
   private readonly dependencies: KvTable<string, DependencyRecord>
   private readonly checkouts: KvTable<string, CheckoutRecord>
   private readonly migrations: KvTable<string, MigrationRecord>
-  private readonly checkoutSessions: KvTable<string, CheckoutSessionRecord>
   private readonly checkoutArchiveBatches: KvTable<string, CheckoutArchiveBatch>
+  private readonly sessions: KvTable<string, StoredSessionRecord>
+  private readonly sessionAdapterConfigs: KvTable<string, StoredSessionAdapterConfig>
+  private readonly sessionAdapterResumeHandles: KvTable<string, StoredSessionAdapterResumeHandle>
 
   constructor(domain: HubDomain) {
     this.domain = domain
@@ -55,8 +83,10 @@ export class HubRelations {
     this.dependencies = domain.table('dependencies')
     this.checkouts = domain.table('checkouts')
     this.migrations = domain.table('migrations')
-    this.checkoutSessions = domain.table('checkout_sessions')
     this.checkoutArchiveBatches = domain.table('checkout_archive_batches')
+    this.sessions = domain.table('sessions')
+    this.sessionAdapterConfigs = domain.table('session_adapter_configs')
+    this.sessionAdapterResumeHandles = domain.table('session_adapter_resume_handles')
   }
 
   /** 运行尚未应用的域迁移；每个迁移成功后写迁移表，失败时下次启动会重试。 */
@@ -100,30 +130,128 @@ export class HubRelations {
     return [...this.dependencies.entries()].map(([, record]) => record)
   }
 
-  async bindSessionCheckout(sessionId: string, checkoutId: string): Promise<void> {
-    if (this.checkouts.get(checkoutId) === undefined) throw new Error('unknown checkout ' + checkoutId)
-    const existing = this.checkoutSessions.get(sessionId)
-    if (existing !== undefined) {
-      if (existing.checkoutId === checkoutId) return
-      throw new Error('session ' + sessionId + ' already belongs to checkout ' + existing.checkoutId)
+  sessionRecord(sessionId: string): StoredSessionRecord | undefined {
+    return this.sessions.get(sessionId)
+  }
+
+  /** 列出所有 adapter 会话的身份，包含冷会话；普通原生 DSH 会话不在其中。 */
+  listAdapterSessions(): HubSessionAdapter[] {
+    return [...this.sessions.entries()].flatMap(([sessionId, record]) =>
+      record.adapter_type === null || record.adapter_id === null
+        ? []
+        : [{ sessionId, adapterType: record.adapter_type, adapterId: record.adapter_id }])
+      .toSorted((left, right) => left.sessionId.localeCompare(right.sessionId))
+  }
+
+  async writeAdapterSession(
+    sessionId: string,
+    input: {
+      readonly checkoutId: string
+      readonly adapterType: string
+      readonly adapterId: string
+      readonly origin: SessionOrigin
+      readonly createdAt: number
+    },
+  ): Promise<void> {
+    const record = parseSchema(storedSessionRecordSchema, {
+      checkout_id: input.checkoutId,
+      adapter_type: input.adapterType,
+      adapter_id: input.adapterId,
+      origin: input.origin,
+      created_at: input.createdAt,
+    }, 'adapter session record')
+    await this.sessions.put(sessionId, record)
+  }
+
+  adapterConfigOf(sessionId: string): SessionAdapterConfig {
+    const record = this.sessionAdapterConfigs.get(sessionId)
+    if (record === undefined) return { providerOptions: {} }
+    return {
+      ...record.permission_mode === null ? {} : { mode: record.permission_mode },
+      providerOptions: record.options_json,
     }
-    await this.checkoutSessions.put(sessionId, { checkoutId, createdAt: Date.now() })
+  }
+
+  async writeAdapterConfig(sessionId: string, config: SessionAdapterConfig): Promise<void> {
+    const record = parseSchema(storedSessionAdapterConfigSchema, {
+      permission_mode: config.mode ?? null,
+      options_json: config.providerOptions,
+    }, 'session adapter config')
+    await this.sessionAdapterConfigs.put(sessionId, record)
+  }
+
+  resumeHandleOf(sessionId: string): HarnessPersistence | undefined {
+    const record = this.sessionAdapterResumeHandles.get(sessionId)
+    if (record === undefined) return undefined
+    return parseSchema(persistenceSchema, {
+      version: record.adapter_resume_protocol_version,
+      data: record.data_json,
+    }, 'stored adapter resume handle')
+  }
+
+  async writeResumeHandle(sessionId: string, value: HarnessPersistence): Promise<void> {
+    const parsed = parseSchema(persistenceSchema, value, 'adapter resume handle')
+    await this.sessionAdapterResumeHandles.put(sessionId, {
+      adapter_resume_protocol_version: parsed.version,
+      data_json: parsed.data,
+    })
+  }
+
+  sessionStateSnapshot(sessionId: string): SessionStateSnapshot | undefined {
+    const session = this.sessions.get(sessionId)
+    if (session === undefined) return undefined
+    const config = this.sessionAdapterConfigs.get(sessionId)
+    const resumeHandle = this.sessionAdapterResumeHandles.get(sessionId)
+    return {
+      session,
+      ...config === undefined ? {} : { config },
+      ...resumeHandle === undefined ? {} : { resumeHandle },
+    }
+  }
+
+  async restoreSessionState(sessionId: string, snapshot: SessionStateSnapshot): Promise<void> {
+    await this.sessions.put(sessionId, snapshot.session)
+    if (snapshot.config !== undefined) await this.sessionAdapterConfigs.put(sessionId, snapshot.config)
+    if (snapshot.resumeHandle !== undefined) await this.sessionAdapterResumeHandles.put(sessionId, snapshot.resumeHandle)
+  }
+
+  private async deleteSessionState(sessionId: string): Promise<void> {
+    await this.sessions.delete(sessionId)
+    await this.sessionAdapterConfigs.delete(sessionId)
+    await this.sessionAdapterResumeHandles.delete(sessionId)
+  }
+
+  async bindSessionCheckout(sessionId: string, checkoutId: string, createdAt: number): Promise<void> {
+    if (this.checkouts.get(checkoutId) === undefined) throw new Error('unknown checkout ' + checkoutId)
+    const existing = this.sessions.get(sessionId)
+    if (existing !== undefined) {
+      if (existing.checkout_id === checkoutId) return
+      throw new Error('session ' + sessionId + ' already belongs to checkout ' + existing.checkout_id)
+    }
+    const record = parseSchema(storedSessionRecordSchema, {
+      checkout_id: checkoutId,
+      adapter_type: null,
+      adapter_id: null,
+      origin: null,
+      created_at: createdAt,
+    }, 'session record')
+    await this.sessions.put(sessionId, record)
   }
 
   checkoutOfSession(sessionId: string): CheckoutRecord | undefined {
-    const binding = this.checkoutSessions.get(sessionId)
-    return binding === undefined ? undefined : this.checkouts.get(binding.checkoutId)
+    const record = this.sessions.get(sessionId)
+    return record === undefined ? undefined : this.checkouts.get(record.checkout_id)
   }
 
   sessionIdsOfCheckout(checkoutId: string): string[] {
-    return [...this.checkoutSessions.entries()]
-      .filter(([, binding]) => binding.checkoutId === checkoutId)
-      .toSorted(([leftId, left], [rightId, right]) => left.createdAt - right.createdAt || leftId.localeCompare(rightId))
+    return [...this.sessions.entries()]
+      .filter(([, record]) => record.checkout_id === checkoutId)
+      .toSorted(([leftId, left], [rightId, right]) => left.created_at - right.created_at || leftId.localeCompare(rightId))
       .map(([sessionId]) => sessionId)
   }
 
   async unbindSessionCheckout(sessionId: string): Promise<void> {
-    await this.checkoutSessions.delete(sessionId)
+    await this.deleteSessionState(sessionId)
   }
 
   listCheckouts(): CheckoutRecord[] {
@@ -141,8 +269,10 @@ export class HubRelations {
   }
 
   async removeCheckout(id: string): Promise<void> {
-    const bindings = [...this.checkoutSessions.entries()].filter(([, binding]) => binding.checkoutId === id)
-    for (const [sessionId] of bindings) await this.checkoutSessions.delete(sessionId)
+    const bound = [...this.sessions.entries()]
+      .filter(([, record]) => record.checkout_id === id)
+      .map(([sessionId]) => sessionId)
+    for (const sessionId of bound) await this.deleteSessionState(sessionId)
     await this.checkouts.delete(id)
     await this.checkoutArchiveBatches.delete(id)
   }

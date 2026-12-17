@@ -1,7 +1,7 @@
 /** Hub 测试：agent hub 适配器与模型。 */
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { withCtx, CONFIG_RECORD, FakeAdapter, FakeConnection, HUB_ACTION_PATH, PERSISTENCE_RECORD, SESSION_RECORD, brandString, cleanupRoots, completeTurn, eventText, hubActionSchema, hubAdapterViewSchema, hubStateSchema, imageMessage, inputText, join, lastTurnEnd, liveAgent, mount, pluginRecords, recordEvents, storedEvents, userMessage, waitFor, workspaceDir, type HarnessCatalogInfo, type HarnessEvent, type HarnessPersistence, type ReasoningEffortId, type SessionId } from './support/hub-harness.ts'
+import { withCtx, FakeAdapter, FakeConnection, HUB_ACTION_PATH, brandString, cleanupRoots, completeTurn, eventText, hubActionSchema, hubAdapterViewSchema, hubStateSchema, hubTableRecords, imageMessage, inputText, join, lastTurnEnd, liveAgent, mount, recordEvents, storedEvents, userMessage, waitFor, workspaceDir, type HarnessCatalogInfo, type HarnessEvent, type HarnessPersistence, type ReasoningEffortId, type SessionId } from './support/hub-harness.ts'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 
 afterEach(cleanupRoots)
@@ -13,6 +13,10 @@ describe('agent hub: agent hub 适配器与模型', () => {
       const badProtocol = new FakeAdapter()
       Reflect.set(badProtocol, 'protocolVersion', 2)
       await expect(ctx.agentHub.registerAdapter(badProtocol)).rejects.toThrow(/incompatible/)
+
+      const badType = new FakeAdapter()
+      Reflect.deleteProperty(badType, 'type')
+      await expect(ctx.agentHub.registerAdapter(badType)).rejects.toThrow(/invalid harness adapter type/)
 
       const unknownCapability = new FakeAdapter()
       Reflect.set(unknownCapability.capabilities, 'sneaky', true)
@@ -406,6 +410,23 @@ describe('agent hub: agent hub 适配器与模型', () => {
     }
   })
 
+  it('stores adapter type separately from the adapter instance id', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter('fake-b', 'fake')
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'ok')
+    }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const summary = await ctx.agentHub.startAgent({ message: 'typed', adapterId: 'fake-b', cwd: root })
+      await liveAgent(ctx, summary.sessionId).whenIdle()
+      expect(hubTableRecords(root, 'sessions').get(summary.sessionId)).toMatchObject({
+        adapter_type: 'fake',
+        adapter_id: 'fake-b',
+        checkout_id: summary.checkoutId,
+      })
+    })
+  })
+
   it('validates, configures and persists live config updates', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
@@ -446,10 +467,9 @@ describe('agent hub: agent hub 适配器与模型', () => {
       expect(catalogState.catalog?.modes.map(mode => mode.id)).toEqual(['plan', 'build'])
       expect(catalogState.catalog?.controls.map(control => control.key)).toEqual(['thinking', 'style'])
       const launchCount = adapter.launches.length
-      let stored = await storedEvents(ctx, summary.sessionId)
-      expect(pluginRecords(stored, CONFIG_RECORD).at(-1)?.data).toEqual({
-        mode: 'plan',
-        providerOptions: { thinking: true },
+      expect(hubTableRecords(root, 'session_adapter_configs').get(summary.sessionId)).toEqual({
+        permission_mode: 'plan',
+        options_json: { thinking: true },
       })
       const agent = liveAgent(ctx, summary.sessionId)
       await agent.whenIdle()
@@ -468,10 +488,9 @@ describe('agent hub: agent hub 适配器与模型', () => {
         mode: 'build',
         providerOptions: { thinking: false, style: 'long' },
       })
-      stored = await storedEvents(ctx, summary.sessionId)
-      expect(pluginRecords(stored, CONFIG_RECORD).at(-1)?.data).toEqual({
-        mode: 'build',
-        providerOptions: { thinking: false, style: 'long' },
+      expect(hubTableRecords(root, 'session_adapter_configs').get(summary.sessionId)).toEqual({
+        permission_mode: 'build',
+        options_json: { thinking: false, style: 'long' },
       })
       const state = await ctx.agentHub.getSessionState(summary.sessionId)
       expect(state.config).toMatchObject({
@@ -524,10 +543,9 @@ describe('agent hub: agent hub 适配器与模型', () => {
         mode: 'plan',
         providerOptions: { thinking: true },
       })
-      const stored = await storedEvents(ctx, summary.sessionId)
-      expect(pluginRecords(stored, CONFIG_RECORD).at(-1)?.data).toEqual({
-        mode: 'plan',
-        providerOptions: { thinking: true },
+      expect(hubTableRecords(root, 'session_adapter_configs').get(summary.sessionId)).toEqual({
+        permission_mode: 'plan',
+        options_json: { thinking: true },
       })
     })
   })
@@ -790,8 +808,10 @@ describe('agent hub: agent hub 适配器与模型', () => {
       expect(state.selection).toEqual({ model: 'old-model' })
       expect(state.catalog).toBeUndefined()
       expect(adapter.launches).toHaveLength(0)
-      const stored = await storedEvents(second.ctx, sessionId)
-      expect(pluginRecords(stored, SESSION_RECORD)).toHaveLength(1)
+      expect(hubTableRecords(root, 'sessions').get(sessionId)).toMatchObject({
+        adapter_type: 'fake',
+        adapter_id: 'fake',
+      })
     } finally {
       await second.ctx.fiber.dispose()
     }
@@ -931,7 +951,10 @@ describe('agent hub: agent hub 适配器与模型', () => {
       expect(lastTurnEnd(events).data.reason).toEqual({ kind: 'aborted', reason: { kind: 'disposed' } })
       const stored = await storedEvents(ctx, sessionId)
       expect(stored.some(event => eventText(event) === 'working')).toBe(true)
-      expect(pluginRecords(stored, PERSISTENCE_RECORD).at(-1)?.data).toEqual(persistence)
+      expect(hubTableRecords(root, 'session_adapter_resume_handles').get(sessionId)).toEqual({
+        adapter_resume_protocol_version: persistence.version,
+        data_json: persistence.data,
+      })
       await unregister()
       await unregister()
       expect(session.disposeCalls).toBe(1)

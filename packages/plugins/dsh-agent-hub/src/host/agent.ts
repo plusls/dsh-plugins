@@ -36,7 +36,9 @@ import {
   type RegisteredAdapterInfo,
 } from './models.ts'
 import { HubPersistence } from './persistence.ts'
-import { HubRecords, type ConfigRecord, type SessionRecord } from './records.ts'
+import { HubRecords } from './records.ts'
+import type { HubRelations } from './relations.ts'
+import type { SessionAdapterConfig, SessionOrigin } from '../shared/schema/storage.ts'
 import { liveSessionDirectory } from './session-directory.ts'
 import { HubToolClaims } from './tool-claims.ts'
 import { HubToolHost } from './tool-host.ts'
@@ -44,7 +46,6 @@ import { HubTurnStream } from './turn-stream.ts'
 import { HubTurnDriver } from './turn-driver.ts'
 import { HarnessConnection } from './harness-connection.ts'
 import {
-  HARNESS_PROTOCOL_VERSION,
   type HarnessAdapter,
   type HarnessAttachments,
   type HarnessCatalog,
@@ -76,7 +77,11 @@ export interface HubAgentInit {
   readonly adapter: HarnessAdapter
   readonly adapterInfo: RegisteredAdapterInfo
   readonly origin: HarnessLaunchOrigin
-  readonly initialConfig?: ConfigRecord
+  readonly relations: HubRelations
+  readonly checkoutId: string
+  /** 仅新建 Session 时提供；恢复已有 Session 时状态已在 SQLite 中。 */
+  readonly sessionOrigin?: SessionOrigin
+  readonly initialConfig?: SessionAdapterConfig
   readonly initialPersistence?: HarnessPersistence
   readonly providerId: string
   readonly tools: HarnessToolServer
@@ -102,8 +107,11 @@ export class HubAgent implements Agent {
   private readonly adapterInfo: RegisteredAdapterInfo
   private readonly records: HubRecords
   private readonly persistence: HubPersistence
+  private readonly relations: HubRelations
+  private readonly checkoutId: string
+  private readonly sessionOrigin: SessionOrigin | undefined
   private readonly origin: HarnessLaunchOrigin
-  private readonly initialConfig: ConfigRecord | undefined
+  private readonly initialConfig: SessionAdapterConfig | undefined
   private readonly initialPersistence: HarnessPersistence | undefined
   private sessionConfig: HarnessConfigState | undefined
   private sessionCatalog: HarnessCatalog | undefined
@@ -130,6 +138,9 @@ export class HubAgent implements Agent {
     this.session = init.session
     this.adapter = init.adapter
     this.adapterInfo = init.adapterInfo
+    this.relations = init.relations
+    this.checkoutId = init.checkoutId
+    this.sessionOrigin = init.sessionOrigin
     this.origin = init.origin
     this.initialConfig = init.initialConfig
     this.initialPersistence = init.initialPersistence
@@ -143,7 +154,7 @@ export class HubAgent implements Agent {
       selection => { this.validateModelSelection(selection) })
     this.inbox = new HubInbox(init.session, init.initialEvents, this.dispatch)
     this.records = new HubRecords(init.session, init.initialEvents)
-    this.persistence = new HubPersistence(this.records)
+    this.persistence = new HubPersistence(this.relations, String(this.id))
     this.tools = init.tools
     const interactions = new HubInteractions(this, this.ctx, () => this.turnDriver.activeSignal(), this.lifetime.signal)
     this.connection = new HarnessConnection({
@@ -159,10 +170,9 @@ export class HubAgent implements Agent {
       signal: this.lifetime.signal,
       warn: message => { this.ctx.logger.warn(message) },
       isDisposed: () => this.disposed,
-      readConfig: () => this.records.config(),
+      readConfig: () => this.adapterConfig(),
       readCwd: () => this.currentCwd(),
-      acceptSessionInfo: info => { this.acceptSessionInfo(info) },
-      launchConsumed: () => { this.markLaunchConsumed() },
+      acceptSessionInfo: async info => { await this.acceptSessionInfo(info) },
       handleEvent: async event => { await this.turnDriver.handleHarnessEvent(event) },
       handleEventValidationFailure: failure => this.turnDriver.handleEventValidationFailure(failure),
       handleDeliveryFailure: message => { this.turnDriver.handleDeliveryFailure(message) },
@@ -193,7 +203,7 @@ export class HubAgent implements Agent {
       applySessionSelection: async (selection, operation) => {
         await this.applySessionSelection(selection, operation)
       },
-      acceptSessionInfo: info => { this.acceptSessionInfo(info) },
+      acceptSessionInfo: async info => { await this.acceptSessionInfo(info) },
       applyHarnessWorkingDirectory: async cwd => { await this.applyHarnessWorkingDirectory(cwd) },
       takeCommandInput: messages => this.takeCommandInput(messages),
       refreshCommands: async () => { await this.refreshCommands() },
@@ -230,40 +240,24 @@ export class HubAgent implements Agent {
     return this.adapter.id
   }
 
-  private baseSessionRecord(): SessionRecord {
-    return {
-      protocolVersion: HARNESS_PROTOCOL_VERSION,
-      adapterId: this.adapter.id,
-      sessionId: String(this.id),
-    }
-  }
-
-  private sessionRecord(): SessionRecord {
-    const base = this.baseSessionRecord()
-    switch (this.origin.kind) {
-      case 'fork':
-        return { ...base, launch: { kind: 'fork', parentSessionId: this.origin.parentSessionId } }
-      case 'revert':
-        return {
-          ...base,
-          launch: { kind: 'revert', parentSessionId: this.origin.parentSessionId, token: this.origin.token },
-        }
-      case 'import':
-        return { ...base, launch: { kind: 'import' } }
-      case 'create':
-      case 'resume':
-        return base
-      default:
-        throw new Error('unsupported launch origin')
-    }
+  private adapterConfig(): SessionAdapterConfig {
+    return this.relations.adapterConfigOf(String(this.id))
   }
 
   async initializeSessionRecord(): Promise<void> {
-    this.records.writeSession(this.sessionRecord())
-    if (this.initialConfig !== undefined) this.records.writeConfig(this.initialConfig)
-    validateLaunchConfig(this.records.config())
+    if (this.sessionOrigin !== undefined) {
+      await this.relations.writeAdapterSession(String(this.id), {
+        checkoutId: this.checkoutId,
+        adapterType: this.adapter.type,
+        adapterId: this.adapter.id,
+        origin: this.sessionOrigin,
+        createdAt: this.session.header.createdAt,
+      })
+      await this.relations.writeAdapterConfig(String(this.id), this.initialConfig ?? { providerOptions: {} })
+    }
+    validateLaunchConfig(this.adapterConfig())
     if (this.initialPersistence !== undefined) {
-      await this.records.persistenceWrite(this.initialPersistence)
+      await this.relations.writeResumeHandle(String(this.id), this.initialPersistence)
     }
   }
 
@@ -296,7 +290,7 @@ export class HubAgent implements Agent {
     if (this.adapter.describeCatalog === undefined) {
       throw new Error('harness adapter does not implement describeCatalog')
     }
-    const record = this.records.config()
+    const record = this.adapterConfig()
     const config: HarnessLaunchConfig = {
       ...record.mode === undefined ? {} : { mode: record.mode },
       ...Object.keys(record.providerOptions).length === 0 ? {} : { providerOptions: record.providerOptions },
@@ -395,7 +389,7 @@ export class HubAgent implements Agent {
     this.connection.requireCapability('modelSwitch', operation)
     const info = await this.connection.setModel(selection.model, selection.reasoningEffort)
     this.assertSelectionMatchesConfig(selection, info.config)
-    this.acceptSessionInfo(info)
+    await this.acceptSessionInfo(info)
     this.appliedSelection = { ...selection }
   }
 
@@ -411,7 +405,7 @@ export class HubAgent implements Agent {
 
   async refreshSessionInfo(): Promise<HarnessSessionInfo> {
     const info = await this.connection.describe()
-    this.acceptSessionInfo(info)
+    await this.acceptSessionInfo(info)
     return info
   }
 
@@ -430,7 +424,7 @@ export class HubAgent implements Agent {
       ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(selection.reasoningEffort) },
     }
     this.assertSelectionMatchesConfig(next, info.config)
-    this.acceptSessionInfo(info)
+    await this.acceptSessionInfo(info)
     this.appliedSelection = { ...next }
     this.model.select(next)
     return info
@@ -445,28 +439,23 @@ export class HubAgent implements Agent {
     const current = await this.refreshSessionInfo()
     const normalized = validateConfigChanges(current.catalog, changes)
     const info = await this.connection.configure(normalized)
-    this.acceptSessionInfo(info)
+    await this.acceptSessionInfo(info)
     return info.config
   }
 
-  private markLaunchConsumed(): void {
-    if (this.origin.kind !== 'fork' && this.origin.kind !== 'revert' && this.origin.kind !== 'import') return
-    this.records.writeSession(this.baseSessionRecord())
-  }
-
-  private acceptSessionInfo(info: HarnessSessionInfo): void {
+  private async acceptSessionInfo(info: HarnessSessionInfo): Promise<void> {
     validateConfigAgainstCatalog(info.config, info.catalog)
     this.sessionConfig = info.config
     this.sessionCatalog = info.catalog
     this.appliedSelection = this.selectionFromConfig(info.config)
-    const next: ConfigRecord = {
+    const next: SessionAdapterConfig = {
       providerOptions: info.config.providerOptions,
       ...info.config.mode === undefined ? {} : { mode: info.config.mode },
     }
-    const current = this.records.config()
+    const current = this.adapterConfig()
     if (current.mode === next.mode
       && JSON.stringify(current.providerOptions) === JSON.stringify(next.providerOptions)) return
-    this.records.writeConfig(next)
+    await this.relations.writeAdapterConfig(String(this.id), next)
   }
 
   private selectionFromConfig(config: HarnessConfigState): ModelSelection {

@@ -1,6 +1,8 @@
 /** Hub 自有 SQLite domain 的记录 schema。 */
 
 import { z } from 'zod'
+import { jsonValueSchema, nonEmptyStringSchema, positiveIntegerSchema, timestampSchema } from './common.ts'
+import { providerOptionsSchema } from './adapter.ts'
 
 export const birthRecordSchema = z.strictObject({
   creatorSessionId: z.string(),
@@ -17,7 +19,7 @@ export type DependencyRecord = z.infer<typeof dependencyRecordSchema>
 
 const checkoutRecordFields = {
   id: z.string(),
-  workspaceId: z.string().optional(),
+  workspaceId: nonEmptyStringSchema,
   path: z.string(),
   kind: z.enum(['local', 'worktree']),
   archived: z.boolean(),
@@ -39,12 +41,12 @@ const legacyBranchCheckoutRecordSchema = z.strictObject({
   title: z.string().nullable(),
 })
 
-/** SQLite domain 存储 schema 兼容读取 v4 记录；迁移完成后只写 v5 结构。 */
+/** SQLite domain 存储 schema 兼容读取 v4 记录；迁移完成后只写当前结构。 */
 export const storedCheckoutRecordSchema: z.ZodType<CheckoutRecord> = z.union([
   checkoutRecordSchema,
   legacyBranchCheckoutRecordSchema.transform((record): CheckoutRecord => ({
     id: record.id,
-    ...record.workspaceId === undefined ? {} : { workspaceId: record.workspaceId },
+    workspaceId: record.workspaceId,
     path: record.path,
     kind: record.kind,
     archived: record.archived,
@@ -52,12 +54,6 @@ export const storedCheckoutRecordSchema: z.ZodType<CheckoutRecord> = z.union([
     title: record.title,
   })),
 ])
-
-export const checkoutSessionRecordSchema = z.strictObject({
-  checkoutId: z.string(),
-  createdAt: z.number(),
-})
-export type CheckoutSessionRecord = z.infer<typeof checkoutSessionRecordSchema>
 
 /** Checkout 归档时连带归档的成员 Session 批次；取消归档只恢复这一批。 */
 export const checkoutArchiveBatchSchema = z.strictObject({
@@ -70,3 +66,65 @@ export const migrationRecordSchema = z.strictObject({
   appliedAt: z.number(),
 })
 export type MigrationRecord = z.infer<typeof migrationRecordSchema>
+
+/** Session 的创建来源；import 的 from 内容由 adapter 解释，Hub 只保管。 */
+export const sessionOriginSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('new') }),
+  z.strictObject({ kind: z.literal('fork'), parentSessionId: nonEmptyStringSchema }),
+  z.strictObject({
+    kind: z.literal('revert'),
+    parentSessionId: nonEmptyStringSchema,
+    token: jsonValueSchema,
+  }),
+  z.strictObject({
+    kind: z.literal('import'),
+    from: z.strictObject({
+      adapter_import_protocol_version: positiveIntegerSchema,
+      data: jsonValueSchema,
+    }),
+  }),
+])
+export type SessionOrigin = z.infer<typeof sessionOriginSchema>
+
+/** 首个字段组适用于普通 DSH Session 的 Checkout 归属；后三个 adapter 字段为 null 表示非 adapter Session。 */
+const nativeStoredSessionRecordSchema = z.strictObject({
+  checkout_id: nonEmptyStringSchema,
+  created_at: timestampSchema,
+  adapter_type: z.null(),
+  adapter_id: z.null(),
+  origin: z.null(),
+})
+
+const adapterStoredSessionRecordSchema = z.strictObject({
+  checkout_id: nonEmptyStringSchema,
+  created_at: timestampSchema,
+  adapter_type: nonEmptyStringSchema,
+  adapter_id: nonEmptyStringSchema,
+  origin: sessionOriginSchema,
+})
+
+/** 表 key 是 sessionId；created_at 是 Session 自身创建时间（Unix 毫秒），不是绑定时间。 */
+export const storedSessionRecordSchema = z.union([
+  nativeStoredSessionRecordSchema,
+  adapterStoredSessionRecordSchema,
+])
+export type StoredSessionRecord = z.infer<typeof storedSessionRecordSchema>
+
+/** adapter Session 的配置：permission_mode 为 null 表示使用 adapter 默认值。 */
+export const storedSessionAdapterConfigSchema = z.strictObject({
+  permission_mode: nonEmptyStringSchema.nullable(),
+  options_json: providerOptionsSchema,
+})
+export type StoredSessionAdapterConfig = z.infer<typeof storedSessionAdapterConfigSchema>
+
+export interface SessionAdapterConfig {
+  readonly mode?: string
+  readonly providerOptions: z.infer<typeof providerOptionsSchema>
+}
+
+/** adapter 原生会话恢复句柄：data_json 结构由 adapter 自行解释。 */
+export const storedSessionAdapterResumeHandleSchema = z.strictObject({
+  adapter_resume_protocol_version: positiveIntegerSchema,
+  data_json: jsonValueSchema,
+})
+export type StoredSessionAdapterResumeHandle = z.infer<typeof storedSessionAdapterResumeHandleSchema>

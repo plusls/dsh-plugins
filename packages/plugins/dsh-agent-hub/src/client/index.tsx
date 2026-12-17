@@ -15,8 +15,8 @@ import { CheckoutArchiveOverlay, toggleCheckoutArchive } from './CheckoutArchive
 import { CheckoutRenameOverlay, requestCheckoutRename } from './CheckoutRenameDialog.tsx'
 import { AgentHubIcon, AgentHubPage } from './Panel.tsx'
 import { AgentHubSessionPanel } from './SessionPanel.tsx'
-import { ExternalToolNode } from './ExternalToolNode.tsx'
-import { externalToolNodeDefinition } from './external-tool-definition.ts'
+import { TimelineNode } from './TimelineNode.tsx'
+import { timelineNodeDefinition } from './timeline-definition.ts'
 import { AgentHubSidebar, type AgentHubSidebarInjected } from './AgentHubSidebar.tsx'
 import {
   AgentHubCheckoutProgress,
@@ -42,15 +42,18 @@ import {
   subscribeHubStateSnapshot,
 } from './hub-data.ts'
 import { en, zh } from './locales.ts'
-import { EXTERNAL_TOOL_NODE_KIND } from './external-tools.ts'
+import { TIMELINE_NODE_KIND } from './timeline.ts'
 
-export { registerHarnessTimelineRenderer } from './timeline.ts'
-export type { HarnessTimelineRenderer, HarnessTimelineRenderProps } from './timeline.ts'
-export { registerHarnessExternalToolRenderer } from './external-tools.ts'
+export {
+  registerHarnessExternalToolRenderer,
+  registerHarnessTimelineRenderer,
+} from './timeline.ts'
 export type {
   HarnessExternalToolRenderProps,
   HarnessExternalToolRenderer,
-} from './external-tools.ts'
+  HarnessTimelineRenderProps,
+  HarnessTimelineRenderer,
+} from './timeline.ts'
 
 export const inject = ['slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'contextMenus', 'uiSession', 'uiSession.sessionStatus', 'uiConversation']
 
@@ -104,12 +107,12 @@ export function apply(ctx: Context): void {
     order: 1,
     locale: NS,
   }, NewCheckoutFields))
-  ctx.effect(() => ctx.uiConversation.events.register(externalToolNodeDefinition), 'agentHub:externalToolDefinition')
+  ctx.effect(() => ctx.uiConversation.events.register(timelineNodeDefinition), 'agentHub:timelineDefinition')
   exposeSlot('conversation.chat.node', () => slots.register({
     name: 'conversation.chat.node',
-    key: EXTERNAL_TOOL_NODE_KIND,
-    locale: NS,
-  }, ExternalToolNode))
+    key: TIMELINE_NODE_KIND,
+    locale: 'conversation',
+  }, TimelineNode))
   exposeSlot('sidebar.panellist', () => slots.register({
     name: 'sidebar.panellist',
     id: PANEL_ID,

@@ -9,7 +9,6 @@ import {
   cleanupRoots,
   completeTurn,
   defaultWorkspaceRegistry,
-  externalToolEntry,
   inputText,
   liveAgent,
   mkdir,
@@ -615,8 +614,21 @@ describe('agent hub tools', () => {
     adapter.behavior = (session, input, mode, context) => {
       if (mode === 'steer') return
       const turn = session.turn(context.turnId)
-      turn.timeline(externalToolEntry('running', { callId: 'call-' + context.turnId, name: 'shell' }))
-      turn.timeline(externalToolEntry('completed', { callId: 'call-' + context.turnId, name: 'shell', summary: 'ran ' + input.type }))
+      const callId = 'call-' + context.turnId
+      turn.externalToolCall({
+        id: callId,
+        kind: 'shell',
+        kindVersion: 1,
+        name: 'shell',
+        data: { command: 'echo hi', cwd: null, description: null },
+      })
+      turn.externalToolResult({
+        id: callId,
+        kind: 'shell',
+        kindVersion: 1,
+        outcome: { status: 'completed', output: 'ran ' + input.type, error: null, truncated: false },
+        data: { exitCode: 0 },
+      })
       turn.assistant([
         { type: 'reasoning', text: 'hidden reasoning' },
         { type: 'text', text: 'Visible answer' },

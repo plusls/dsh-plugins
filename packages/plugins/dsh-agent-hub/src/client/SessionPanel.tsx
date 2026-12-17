@@ -1,21 +1,19 @@
 /** Session Panel 的 Agent Hub section：当前 Hub Session 的 adapter 状态、Harness 配置控件与时间线条目。 */
 
-import { createElement, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionPanelSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import { Button, Checkbox, IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { HUB_SESSION_PREFIX, timelineEntryId, type HubTimelineEntry, type PluginTimelineEntry } from '../shared/contract.ts'
+import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
 import {
   configureHubSession,
   fetchHubSession,
   HubHttpError,
   type HubConfigChanges,
   type HubConfigControl,
-  type HubTimelineView,
   type HubSessionState,
 } from './api.ts'
 import { ErrorBanner } from './ErrorBanner.tsx'
-import { useHarnessTimelineRenderer } from './timeline.ts'
 import { SESSION_PANEL_STYLES } from './styles.ts'
 
 export type HubSessionPanelProps =
@@ -29,60 +27,6 @@ function errorText(error: unknown): string {
 
 function statusLabel(t: TranslateNS<'agentHub'>, status: HubSessionState['status']): string {
   return status === 'running' ? t('running') : status === 'idle' ? t('idle') : t('cold')
-}
-
-interface TimelineRowProps {
-  readonly view: HubTimelineView
-  readonly sessionId: string
-  readonly adapterId: string
-  readonly t: TranslateNS<'agentHub'>
-}
-
-function statusText(t: TranslateNS<'agentHub'>, status: HubTimelineEntry['data']['status']): string {
-  switch (status) {
-    case 'running': return t('timelineStatusRunning')
-    case 'completed': return t('timelineStatusCompleted')
-    case 'failed': return t('timelineStatusFailed')
-    case 'cancelled': return t('timelineStatusCancelled')
-    default: return status
-  }
-}
-
-function HubStandardTimelineRow(props: { readonly entry: HubTimelineEntry; readonly t: TranslateNS<'agentHub'> }): ReactNode {
-  const { entry, t } = props
-  return (
-    <div className='ahb-timelineEntry'>
-      <div className='ahb-timelineHeader'>
-        <span>{entry.data.name}</span>
-        <span className='ahb-muted'>{statusText(t, entry.data.status)}</span>
-      </div>
-      {entry.data.summary === undefined
-        ? null
-        : <p className='ahb-muted ahb-timelineSummary' title={entry.data.summary}>{entry.data.summary}</p>}
-    </div>
-  )
-}
-
-function PluginTimelineRow(props: TimelineRowProps & { readonly entry: PluginTimelineEntry }): ReactNode {
-  const { view, entry, sessionId, adapterId, t } = props
-  const renderer = useHarnessTimelineRenderer(adapterId, entry.kind, entry.version)
-  return (
-    <div className='ahb-timelineEntry'>
-      <div className='ahb-timelineHeader'>
-        <span className='ahb-code'>{entry.kind}</span>
-        <span className='ahb-muted'>{t('version')}: {entry.version}</span>
-      </div>
-      {renderer === undefined
-        ? <pre className='ahb-pre'>{JSON.stringify(entry.data, null, 2)}</pre>
-        : createElement(renderer, { adapterId, sessionId, seq: view.seq, entry })}
-    </div>
-  )
-}
-
-function HarnessTimelineRow(props: TimelineRowProps): ReactNode {
-  const { view, t } = props
-  if (view.entry.owner === 'hub') return <HubStandardTimelineRow entry={view.entry} t={t} />
-  return <PluginTimelineRow {...props} entry={view.entry} />
 }
 
 interface ControlProps {
@@ -240,19 +184,6 @@ export function AgentHubSessionPanel(props: HubSessionPanelProps): ReactNode {
             ))}
           </div>
         )}
-      <div className='ahb-harnessSection'>
-        <div className='ahb-harnessFieldLabel'>{t('timeline')}</div>
-        {session.timeline.length === 0
-          ? <p className='ahb-harnessHint'>{t('noTimeline')}</p>
-          : (
-            <div className='ahb-timelineList'>
-              {session.timeline.map(view => (
-                <HarnessTimelineRow key={timelineEntryId(view.entry)} view={view} sessionId={sessionId}
-                  adapterId={session.adapterId} t={t} />
-              ))}
-            </div>
-          )}
-      </div>
     </div>
   )
 }

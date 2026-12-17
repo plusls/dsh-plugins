@@ -125,7 +125,7 @@ export interface HubTurnDriverHost {
   isDisposed: () => boolean
   validateSelectedRoute: (selection: { provider?: string; model: string; reasoningEffort?: string | undefined }) => void
   applySessionSelection: (selection: ModelSelection, operation: string) => Promise<void>
-  acceptSessionInfo: (info: HarnessSessionInfo) => void
+  acceptSessionInfo: (info: HarnessSessionInfo) => Promise<void>
   applyHarnessWorkingDirectory: (cwd: string) => Promise<void>
   takeCommandInput: (messages: readonly UserMessage[]) => HarnessInput
   refreshCommands: () => Promise<void>
@@ -519,7 +519,7 @@ export class HubTurnDriver {
     const turn = this.currentTurn
     if (event.type === 'config') {
       try {
-        this.host.acceptSessionInfo(validateSessionInfo({ config: event.config, catalog: event.catalog }))
+        await this.host.acceptSessionInfo(validateSessionInfo({ config: event.config, catalog: event.catalog }))
       } catch (error: unknown) {
         const failure: HarnessRuntimeFailure = { message: errorText(error), code: 'HUB_CONFIG_INVALID' }
         this.host.connection.setRuntimeFailure(failure)
@@ -576,24 +576,24 @@ export class HubTurnDriver {
           return
         case 'timeline': {
           this.host.connection.requireCapability('timeline', 'timeline entries')
-          const seq = this.host.records.writeTimeline(event.entry)
+          const record = { timelineVersion: 1 as const, ...event.entry }
+          const seq = this.host.records.writeTimeline(record)
           if (event.revertToken !== undefined) this.host.records.writeCheckpoint(event.revertToken, seq)
           this.host.ctx.emit('agent-hub/timeline', {
             sessionId: String(this.host.agent.id),
-            adapterId: this.host.adapterId,
             seq,
-            entry: event.entry,
+            record,
           })
           return
         }
         case 'external-tool-call': {
           this.host.connection.requireCapability('externalTools', 'external tool events')
-          this.host.records.writeExternalToolCall(this.host.adapterId, event.call)
+          this.host.records.writeExternalToolCall(event.call)
           return
         }
         case 'external-tool-result': {
           this.host.connection.requireCapability('externalTools', 'external tool events')
-          this.host.records.writeExternalToolResult(this.host.adapterId, event.result)
+          this.host.records.writeExternalToolResult(event.result)
           return
         }
         case 'assistant':

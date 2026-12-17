@@ -34,20 +34,19 @@ import type {
 } from './schema/adapter.ts'
 import type { HarnessEvent, HarnessTurnEndReason } from './schema/events.ts'
 import type {
-  HubTimelineEntry,
-  PluginTimelineEntry,
-  TimelineEntry,
+  AdapterCustomTimelineEntry,
+  AdapterCustomTimelineRecord,
+  ExternalToolCallTimelineRecord,
+  ExternalToolResultTimelineRecord,
+  TimelineRecord,
   TimelineViewEntry,
 } from './schema/timeline.ts'
 import type {
   ExternalToolCall,
-  ExternalToolCallRecord,
-  ExternalToolInput,
   ExternalToolOutcome,
   ExternalToolResult,
-  ExternalToolResultRecord,
-  ExternalToolTodoItem,
   ExternalToolView,
+  StandardToolKind,
 } from './schema/external-tools.ts'
 import type {
   HarnessFormField,
@@ -66,9 +65,8 @@ export const HARNESS_PROVIDER_PREFIX = 'agent-hub:'
 export const HUB_SESSION_PREFIX = 'hub-'
 export const ADAPTER_ID_PATTERN = /^[a-z][a-z0-9-]*$/
 export const TIMELINE_KIND_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-/** 外部工具调用与结果写入非 surface 的 Session 插件记录。 */
-export const EXTERNAL_TOOL_CALL_RECORD = 'plugin:agent-hub/external-tool-call'
-export const EXTERNAL_TOOL_RESULT_RECORD = 'plugin:agent-hub/external-tool-result'
+/** 统一 timeline 记录写入的非 surface Session 插件记录类型。 */
+export const TIMELINE_RECORD = 'plugin:agent-hub/timeline'
 
 /** 外部 harness 挂载 DSH 工具面时使用的固定 MCP server 名与工具名前缀。 */
 export const HARNESS_MCP_SERVER_NAME = 'dsh'
@@ -83,10 +81,6 @@ export function harnessProviderId(adapterId: string): string {
   return HARNESS_PROVIDER_PREFIX + adapterId
 }
 
-/** 读取投影使用的稳定条目身份；owner 前缀避免 Hub 与 plugin id 冲突。 */
-export function timelineEntryId(entry: TimelineEntry): string {
-  return entry.owner === 'hub' ? 'hub:\u0000' + entry.data.callId : 'plugin:\u0000' + entry.id
-}
 export const HARNESS_CAPABILITY_KEYS = [
   'steer',
   'modelSwitch',
@@ -278,6 +272,8 @@ export interface HarnessSession {
 }
 
 export interface HarnessAdapter {
+  /** adapter 实现类型，同一实现可以注册多个实例 id。 */
+  readonly type: string
   readonly id: string
   status: () => Promise<HarnessStatus>
   describe: () => Promise<HarnessAdapterInfo>
@@ -296,16 +292,17 @@ export interface AgentHubLike {
 
 export interface TimelineNotification {
   readonly sessionId: string
-  readonly adapterId: string
   readonly seq: number
-  readonly entry: TimelineEntry
+  readonly record: TimelineRecord
 }
 
 export type {
   ContentBlock,
-  HubTimelineEntry,
-  PluginTimelineEntry,
-  TimelineEntry,
+  AdapterCustomTimelineEntry,
+  AdapterCustomTimelineRecord,
+  ExternalToolCallTimelineRecord,
+  ExternalToolResultTimelineRecord,
+  TimelineRecord,
   TimelineViewEntry,
   HarnessActivity,
   HarnessAdapterInfo,
@@ -347,13 +344,10 @@ export type {
   HarnessStatus,
   HarnessTurnEndReason,
   ExternalToolCall,
-  ExternalToolCallRecord,
-  ExternalToolInput,
   ExternalToolOutcome,
   ExternalToolResult,
-  ExternalToolResultRecord,
-  ExternalToolTodoItem,
   ExternalToolView,
+  StandardToolKind,
 }
 
 declare module '@deepseek-ai/dsh-llm' {

@@ -1,7 +1,7 @@
 /** Hub 测试：agent hub 运行时与交互。 */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { withCtx, DSH_SHARED_SKILL_NAME, FakeAdapter, FakeSession, HARNESS_MCP_SERVER_NAME, HARNESS_MCP_TOOL_PREFIX, HARNESS_PROTOCOL_VERSION, PERSISTENCE_RECORD, SESSION_RECORD, TIMELINE_RECORD, TOOL_CLAIM_TIMEOUT_MS, askActivity, brandString, cleanupRoots, completeTurn, createUserMessage, eventText, expandAssistantStream, externalToolEntry, harnessMcpToolName, inputText, join, lastTurnEnd, liveAgent, messageContent, mount, negotiateCapabilities, nextTick, pluginRecords, readFile, recordEvents, registerEchoTool, rejectionOf, storedEvents, timelineRecordEvents, userMessage, validateInput, waitFor, workspaceDir, type AskUserQuestionRequest, type FakeSentInput, type HarnessInteractionResponse, type HarnessPersistence, type HarnessToolResult, type SessionId, type TimelineEntry, type ToolCallId, type WorkspaceRegistryLike } from './support/hub-harness.ts'
+import { withCtx, DSH_SHARED_SKILL_NAME, FakeAdapter, FakeSession, HARNESS_MCP_SERVER_NAME, HARNESS_MCP_TOOL_PREFIX, TIMELINE_RECORD, TOOL_CLAIM_TIMEOUT_MS, askActivity, brandString, cleanupRoots, completeTurn, createUserMessage, eventText, expandAssistantStream, harnessMcpToolName, inputText, join, lastTurnEnd, liveAgent, messageContent, mount, negotiateCapabilities, nextTick, hubTableRecords, pluginRecords, readFile, recordEvents, registerEchoTool, rejectionOf, storedEvents, timelineRecordEvents, userMessage, validateInput, waitFor, workspaceDir, type AskUserQuestionRequest, type FakeSentInput, type HarnessInteractionResponse, type HarnessPersistence, type HarnessToolResult, type SessionId, type AdapterCustomTimelineEntry, type ExternalToolCall, type ExternalToolResult, type ToolCallId, type WorkspaceRegistryLike } from './support/hub-harness.ts'
 
 afterEach(cleanupRoots)
 
@@ -39,11 +39,11 @@ describe('agent hub: agent hub 运行时与交互', () => {
       expect(sent.some(item => item.mode === 'followup')).toBe(true)
       expect(sent.every(item => item.context.turnId.length > 0)).toBe(true)
       expect(agent.status).toBe('idle')
-      const stored = await storedEvents(ctx, summary.sessionId)
-      expect(pluginRecords(stored, SESSION_RECORD).at(-1)?.data).toEqual({
-        protocolVersion: HARNESS_PROTOCOL_VERSION,
-        adapterId: 'fake',
-        sessionId: summary.sessionId,
+      expect(hubTableRecords(root, 'sessions').get(summary.sessionId)).toMatchObject({
+        adapter_type: 'fake',
+        adapter_id: 'fake',
+        origin: { kind: 'new' },
+        checkout_id: summary.checkoutId,
       })
       expect((await ctx.agentHub.getSessionState(summary.sessionId)).checkoutId).toBe(summary.checkoutId)
       expect((await ctx.agentHub.describe()).checkouts.find(checkout => checkout.id === summary.checkoutId)?.sessionIds)
@@ -625,7 +625,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       adapter.behavior = (session, _input, _mode, context) => {
         const turn = session.turn(context.turnId)
         if (item.kind === 'delta') turn.delta('text', 0, 'x')
-        else turn.timeline({ owner: 'plugin', id: 'plan-1', kind: 'plan-card', version: 1, data: { title: 'plan' } })
+        else turn.timeline({ type: 'adapter_custom', id: 'plan-1', kind: 'plan-card', kindVersion: 1, data: { title: 'plan' } })
       }
       const { ctx } = await mount(root, adapter)
       try {
@@ -649,9 +649,9 @@ describe('agent hub: agent hub 运行时与交互', () => {
     const adapter = new FakeAdapter()
     adapter.behavior = (session, _input, _mode, context) => {
       const turn = session.turn(context.turnId)
-      turn.timeline({ owner: 'plugin', id: 'plan-1', kind: 'plan-card', version: 1, data: { title: 'first' } })
+      turn.timeline({ type: 'adapter_custom', id: 'plan-1', kind: 'plan-card', kindVersion: 1, data: { title: 'first' } })
       turn.timeline(
-        { owner: 'plugin', id: 'plan-1', kind: 'plan-card', version: 1, data: { title: 'second' } },
+        { type: 'adapter_custom', id: 'plan-1', kind: 'plan-card', kindVersion: 1, data: { title: 'second' } },
         { revertToken: 'timeline-token' },
       )
       turn.assistant([{ type: 'text', text: 'ok' }], { revertToken: 'assistant-token' })
@@ -665,23 +665,22 @@ describe('agent hub: agent hub 运行时与交互', () => {
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const raw = timelineRecordEvents(events)
       expect(raw).toHaveLength(2)
-      expect(raw[0]?.entry).toEqual({ owner: 'plugin', id: 'plan-1', kind: 'plan-card', version: 1, data: { title: 'first' } })
-      expect(raw[1]?.entry).toEqual({ owner: 'plugin', id: 'plan-1', kind: 'plan-card', version: 1, data: { title: 'second' } })
+      expect(raw[0]?.record).toEqual({ timelineVersion: 1, type: 'adapter_custom', id: 'plan-1', kind: 'plan-card', kindVersion: 1, data: { title: 'first' } })
+      expect(raw[1]?.record).toEqual({ timelineVersion: 1, type: 'adapter_custom', id: 'plan-1', kind: 'plan-card', kindVersion: 1, data: { title: 'second' } })
       expect(notifications).toEqual(raw.map(record => ({
         sessionId: summary.sessionId,
-        adapterId: 'fake',
         seq: record.seq,
-        entry: record.entry,
+        record: record.record,
       })))
       const state = await ctx.agentHub.getSessionState(summary.sessionId)
-      expect(state.timeline).toEqual([{ seq: raw[1]?.seq, time: raw[1]?.time, entry: raw[1]?.entry }])
+      expect(state.timeline).toEqual([{ seq: raw[1]?.seq, time: raw[1]?.time, record: raw[1]?.record }])
       const assistant = events.find(event => event.type === 'assistant/message')
       if (assistant?.type !== 'assistant/message') throw new Error('missing assistant message')
       expect(state.checkpoints).toEqual([raw[1]?.seq, assistant.seq])
       const stored = await storedEvents(ctx, summary.sessionId)
       expect(pluginRecords(stored, TIMELINE_RECORD).map(record => record.data)).toEqual([
-        { entry: raw[0]?.entry },
-        { entry: raw[1]?.entry },
+        raw[0]?.record,
+        raw[1]?.record,
       ])
     })
   })
@@ -690,12 +689,31 @@ describe('agent hub: agent hub 运行时与交互', () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
     const terminals = ['completed', 'failed', 'cancelled'] as const
+    const calls: ExternalToolCall[] = terminals.map((_status, index) => ({
+      id: 'call-' + String(index + 1),
+      kind: 'shell',
+      kindVersion: 1,
+      name: 'shell',
+      data: { command: 'echo hi', cwd: null, description: null },
+    }))
+    const results: ExternalToolResult[] = terminals.map((status, index) => ({
+      id: 'call-' + String(index + 1),
+      kind: 'shell',
+      kindVersion: 1,
+      outcome: status === 'completed'
+        ? { status, output: 'done', error: null, truncated: false }
+        : status === 'failed'
+          ? { status, output: null, error: 'failed', truncated: false }
+          : { status, output: null, error: null, truncated: false },
+      data: { exitCode: status === 'completed' ? 0 : null },
+    }))
     adapter.behavior = (session, _input, _mode, context) => {
       const turn = session.turn(context.turnId)
-      for (const [index, status] of terminals.entries()) {
-        const callId = 'call-' + String(index + 1)
-        turn.timeline(externalToolEntry('running', { callId }))
-        turn.timeline(externalToolEntry(status, { callId }))
+      for (const [index, call] of calls.entries()) {
+        const result = results[index]
+        if (result === undefined) throw new Error('missing result')
+        turn.externalToolCall(call)
+        turn.externalToolResult(result)
       }
       turn.assistant([{ type: 'text', text: 'done' }])
       turn.end('completed')
@@ -710,42 +728,70 @@ describe('agent hub: agent hub 运行时与交互', () => {
       expect(raw).toHaveLength(6)
       expect(pluginRecords(await storedEvents(ctx, summary.sessionId), TIMELINE_RECORD)).toHaveLength(6)
       const state = await ctx.agentHub.getSessionState(summary.sessionId)
-      expect(state.timeline.map(entry => entry.entry)).toEqual(terminals.map((status, index) => ({
-        owner: 'hub',
-        kind: 'external-harness-tool-call',
-        version: 1,
-        data: { callId: 'call-' + String(index + 1), name: 'shell', status, summary: 'done' },
+      expect(state.timeline.map(entry => entry.record)).toEqual(results.map(result => ({
+        timelineVersion: 1,
+        type: 'external-tool-result',
+        ...result,
       })))
       expect(state.timeline.map(entry => entry.seq)).toEqual(raw.filter((_record, index) => index % 2 === 1).map(record => record.seq))
     })
   })
 
-  const terminalWithoutSummary = {
-    owner: 'hub',
-    kind: 'external-harness-tool-call',
-    version: 1,
-    data: { callId: 'call-1', name: 'shell', status: 'completed' },
-  } as TimelineEntry
-  const unknownStatus = externalToolEntry('running')
-  Reflect.set(unknownStatus, 'data', { callId: 'call-1', name: 'shell', status: 'paused' })
-  const invalidTimelineTransitions: readonly [string, TimelineEntry[], RegExp | undefined, number][] = [
-    ['initial status must be running', [externalToolEntry('completed')], /must start as running/, 0],
-    ['name cannot change', [externalToolEntry('running'), externalToolEntry('completed', { name: 'other' })], /name changed/, 1],
-    ['only one terminal update', [externalToolEntry('running'), externalToolEntry('completed'), externalToolEntry('failed')], /already finished/, 2],
-    ['update must be terminal', [externalToolEntry('running'), externalToolEntry('running')], /must be terminal/, 1],
-    ['terminal status needs a summary', [externalToolEntry('running'), terminalWithoutSummary], /result summary/, 1],
-    ['plugin kind cannot change', [
-      { owner: 'plugin', id: 'plan-1', kind: 'plan-card', version: 1, data: { title: 'first' } },
-      { owner: 'plugin', id: 'plan-1', kind: 'other-card', version: 1, data: { title: 'second' } },
+  type TimelineTestAction =
+    | { readonly type: 'call'; readonly call: ExternalToolCall }
+    | { readonly type: 'result'; readonly result: ExternalToolResult }
+    | { readonly type: 'timeline'; readonly entry: AdapterCustomTimelineEntry }
+  const shellCall: ExternalToolCall = {
+    id: 'call-1',
+    kind: 'shell',
+    kindVersion: 1,
+    name: 'shell',
+    data: { command: 'echo hi', cwd: null, description: null },
+  }
+  const shellResult: ExternalToolResult = {
+    id: 'call-1',
+    kind: 'shell',
+    kindVersion: 1,
+    outcome: { status: 'completed', output: 'hi', error: null, truncated: false },
+    data: { exitCode: 0 },
+  }
+  const invalidTimelineTransitions: readonly [string, TimelineTestAction[], RegExp, number][] = [
+    ['result before call', [{ type: 'result', result: shellResult }], /external tool result has no call/, 0],
+    ['duplicate call id', [
+      { type: 'call', call: shellCall },
+      { type: 'result', result: shellResult },
+      { type: 'call', call: shellCall },
+    ], /duplicate external tool call id/, 2],
+    ['duplicate result', [
+      { type: 'call', call: shellCall },
+      { type: 'result', result: shellResult },
+      { type: 'result', result: shellResult },
+    ], /external tool already finished/, 2],
+    ['result kind cannot change', [
+      { type: 'call', call: shellCall },
+      { type: 'result', result: {
+        id: 'call-1',
+        kind: 'read',
+        kindVersion: 1,
+        outcome: { status: 'completed', output: '', error: null, truncated: false },
+        data: null,
+      } },
+    ], /kind or version does not match/, 2],
+    ['adapter event kind cannot change', [
+      { type: 'timeline', entry: { type: 'adapter_custom', id: 'plan-1', kind: 'plan-card', kindVersion: 1, data: { title: 'first' } } },
+      { type: 'timeline', entry: { type: 'adapter_custom', id: 'plan-1', kind: 'other-card', kindVersion: 1, data: { title: 'second' } } },
     ], /kind or version changed/, 1],
-    ['unknown status', [unknownStatus], undefined, 0],
   ]
-  it.each(invalidTimelineTransitions)('rejects an invalid timeline update as a turn error: %s', async (_label, entries, message, kept) => {
+  it.each(invalidTimelineTransitions)('rejects an invalid timeline update as a turn error: %s', async (_label, actions, message, kept) => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
     adapter.behavior = (session, _input, _mode, context) => {
       const turn = session.turn(context.turnId)
-      for (const entry of entries) turn.timeline(entry)
+      for (const action of actions) {
+        if (action.type === 'call') turn.externalToolCall(action.call)
+        else if (action.type === 'result') turn.externalToolResult(action.result)
+        else turn.timeline(action.entry)
+      }
       completeTurn(session, context, 'ok')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
@@ -756,7 +802,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
         kind: 'error',
         error: {
           code: 'HUB_EVENT_ERROR',
-          ...message === undefined ? {} : { message: expect.stringMatching(message) },
+          message: expect.stringMatching(message),
         },
       })
       expect(pluginRecords(await storedEvents(ctx, summary.sessionId), TIMELINE_RECORD)).toHaveLength(kept)
@@ -1373,7 +1419,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
         && String(snapshot.header.id).startsWith('hub-fake-'))
       expect(failedSessions).toHaveLength(1)
       failedSessionId = String(failedSessions[0]?.header.id)
-      await expect(first.ctx.agentHub.getSessionState(failedSessionId)).rejects.toThrow(/no checkout binding/)
+      await expect(first.ctx.agentHub.getSessionState(failedSessionId)).rejects.toThrow(/no Agent Hub record/)
       await first.ctx.agentHub.setCheckoutArchived(one.id, true)
       await expect(first.ctx.agentHub.startAgent({ adapterId: 'fake', checkoutId: one.id, message: 'archived' }))
         .rejects.toThrow(/archived/)
@@ -1418,9 +1464,11 @@ describe('agent hub: agent hub 运行时与交互', () => {
       expect(adapter.persistenceReads).toEqual([undefined])
       expect(await adapter.launches[0]?.persistence.read()).toEqual(handle)
       await expect(adapter.launches[0]!.persistence.write({ version: 1, data: Number.NaN }))
-        .rejects.toThrow(/malformed plugin:agent-hub/)
-      const stored = await storedEvents(first.ctx, sessionId)
-      expect(pluginRecords(stored, PERSISTENCE_RECORD).at(-1)?.data).toEqual(handle)
+        .rejects.toThrow(/adapter resume handle/)
+      expect(hubTableRecords(root, 'session_adapter_resume_handles').get(sessionId)).toEqual({
+        adapter_resume_protocol_version: handle.version,
+        data_json: handle.data,
+      })
     } finally {
       await first.ctx.fiber.dispose()
     }
@@ -1568,7 +1616,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       session.push({
         type: 'timeline',
         turnId: firstTurnId,
-        entry: { owner: 'plugin', id: 'stale-entry', kind: 'plan-card', version: 1, data: { title: 'stale' } },
+        entry: { type: 'adapter_custom', id: 'stale-entry', kind: 'plan-card', kindVersion: 1, data: { title: 'stale' } },
       })
       session.push({ type: 'assistant', turnId: firstTurnId, content: [{ type: 'text', text: 'stale' }] })
       session.push({ type: 'turn-end', turnId: firstTurnId, reason: 'completed' })
