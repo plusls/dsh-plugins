@@ -17,16 +17,17 @@ import type {
 import { HARNESS_PROTOCOL_VERSION } from '@plusls/dsh-agent-hub'
 import { discoverClaudeExecutable, type DiscoveredClaude } from './discovery.ts'
 import { isEffortLevel, sessionCatalog } from './catalog.ts'
+import { instanceEnvironment, type ClaudeInstance } from './instances.ts'
+import { supportsNativeSessionDiscovery } from './instance-id.ts'
 import { asRecord } from './record.ts'
 import { createClaudeRuntime, type ClaudeRuntime } from './runtime.ts'
-import { ClaudeCodeSession, buildConfig, chooseModel, nativePersistence, readNativeSessionId, resolveMode, sdkEnvironment } from './session.ts'
+import { ClaudeCodeSession, buildConfig, chooseModel, nativePersistence, readNativeSessionId, resolveMode } from './session.ts'
 import { messageOfError } from './translate.ts'
 
 const DISCOVERY_CACHE_MS = 10_000
 
 export interface ClaudeCodeAdapterOptions {
-  /** 显式 claude 可执行文件；未指定时自动发现。 */
-  readonly executable?: string
+  readonly instance: ClaudeInstance
   readonly runtime?: ClaudeRuntime
   readonly warn?: (message: string) => void
   readonly discover?: () => Promise<DiscoveredClaude>
@@ -70,29 +71,45 @@ async function* pendingInput(signal: AbortSignal): AsyncIterable<SDKUserMessage>
 
 export class ClaudeCodeAdapter implements HarnessAdapter {
   readonly type = 'claude-code'
-  readonly id = 'claude-code'
+  readonly id: string
+  private instance: ClaudeInstance
   private readonly runtime: ClaudeRuntime
   private readonly warn: (message: string) => void
-  private readonly discoverImpl: () => Promise<DiscoveredClaude>
-  private cached: { readonly expiresAt: number; readonly promise: Promise<DiscoveredClaude> } | undefined
+  private readonly customDiscover: (() => Promise<DiscoveredClaude>) | undefined
+  private generation = 0
+  private cached: { readonly expiresAt: number; readonly generation: number; readonly promise: Promise<DiscoveredClaude> } | undefined
 
-  constructor(options: ClaudeCodeAdapterOptions = {}) {
+  constructor(options: ClaudeCodeAdapterOptions) {
+    this.id = options.instance.id
+    this.instance = options.instance
     this.runtime = options.runtime ?? createClaudeRuntime()
     this.warn = options.warn ?? (() => undefined)
-    this.discoverImpl = options.discover ?? (() => discoverClaudeExecutable(
-      options.executable === undefined ? {} : { explicit: options.executable },
-    ))
+    this.customDiscover = options.discover
+  }
+
+  /** 已注册的 adapter 在配置热更新时原地替换实例配置，无需重新注册。 */
+  updateInstance(instance: ClaudeInstance): void {
+    if (instance.id !== this.id) {
+      throw new TypeError('cannot change Claude Code adapter id from ' + JSON.stringify(this.id) + ' to ' + JSON.stringify(instance.id))
+    }
+    this.instance = instance
+    this.generation++
+    this.cached = undefined
   }
 
   async status(): Promise<HarnessStatus> {
+    const instance = this.instance
     try {
-      const discovered = await this.discover()
+      const discovered = await this.discover(instance)
       return {
         available: true,
         warnings: [],
         info: [
           { label: '可执行文件', value: discovered.executable, description: null },
           { label: '版本', value: discovered.version, description: null },
+          { label: '配置目录', value: instance.configDir ?? instanceEnvironment(instance)['CLAUDE_CONFIG_DIR'] ?? 'Claude Code 默认', description: null },
+          { label: '默认模型', value: instance.defaultModel ?? '模型目录默认', description: null },
+          { label: '默认权限模式', value: instance.defaultMode, description: null },
         ],
       }
     } catch (error: unknown) {
@@ -107,9 +124,10 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   }
 
   async describe(): Promise<HarnessAdapterInfo> {
+    const nativeSessionDiscovery = supportsNativeSessionDiscovery(this.instance)
     return {
       protocolVersion: HARNESS_PROTOCOL_VERSION,
-      displayName: 'Claude Code',
+      displayName: this.instance.displayName,
       capabilities: {
         steer: true,
         modelSwitch: true,
@@ -122,8 +140,8 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         externalTools: true,
         commands: false,
         skills: false,
-        listSessions: true,
-        history: true,
+        listSessions: nativeSessionDiscovery,
+        history: nativeSessionDiscovery,
         configure: true,
         archive: false,
         describeCatalog: true,
@@ -133,11 +151,12 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   }
 
   async describeCatalog(request: HarnessCatalogRequest, signal: AbortSignal): Promise<HarnessCatalogInfo> {
+    const instance = this.instance
     if (request.config.providerOptions !== undefined && Object.keys(request.config.providerOptions).length > 0) {
       throw new TypeError('Claude Code adapter does not support provider options')
     }
-    const mode = resolveMode(request.config.mode)
-    const discovered = await this.discover()
+    const mode = resolveMode(request.config.mode, instance.defaultMode)
+    const discovered = await this.discover(instance)
     signal.throwIfAborted()
     const controller = new AbortController()
     const onAbort = (): void => { controller.abort(signal.reason) }
@@ -148,7 +167,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         abortController: controller,
         pathToClaudeCodeExecutable: discovered.executable,
         cwd: request.cwd,
-        env: sdkEnvironment(),
+        env: instanceEnvironment(instance),
         settingSources: ['user'],
         settings: { disableAllHooks: true },
         skills: [],
@@ -161,8 +180,8 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       query = this.runtime.query({ prompt: pendingInput(controller.signal), options })
       const initialization = await query.initializationResult()
       const initRecord = asRecord(initialization)
-      const catalog = sessionCatalog(initRecord?.['models'])
-      const selected = chooseModel(catalog.models, request.model)
+      const catalog = sessionCatalog(initRecord?.['models'], instance.defaultReasoningEffort)
+      const selected = chooseModel(catalog.models, request.model ?? instance.defaultModel ?? undefined)
       const chosen = catalog.models.find(model => model.id === selected.model)
       if (chosen === undefined) throw new Error('Claude Code model ' + JSON.stringify(selected.model) + ' is missing from the catalog')
       let reasoningEffort: string | null
@@ -172,6 +191,9 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           throw new TypeError('unknown Claude Code reasoning effort ' + JSON.stringify(request.reasoningEffort) + ' for model ' + JSON.stringify(selected.model))
         }
         reasoningEffort = request.reasoningEffort
+      } else if (instance.defaultReasoningEffort !== null
+        && chosen.reasoningEfforts.some(effort => effort.id === instance.defaultReasoningEffort)) {
+        reasoningEffort = instance.defaultReasoningEffort
       } else {
         reasoningEffort = chosen.defaultReasoningEffort
       }
@@ -191,12 +213,14 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   }
 
   async openSession(launch: HarnessLaunch): Promise<HarnessSession> {
-    const discovered = await this.discover()
+    const instance = this.instance
+    const discovered = await this.discover(instance)
     return await ClaudeCodeSession.open({
       launch,
       runtime: this.runtime,
       executable: discovered.executable,
       version: discovered.version,
+      instance,
       warn: this.warn,
     })
   }
@@ -243,11 +267,18 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     return history
   }
 
-  private discover(): Promise<DiscoveredClaude> {
+  private discover(instance: ClaudeInstance): Promise<DiscoveredClaude> {
     const now = Date.now()
-    if (this.cached !== undefined && now < this.cached.expiresAt) return this.cached.promise
-    const promise = this.discoverImpl()
-    this.cached = { expiresAt: now + DISCOVERY_CACHE_MS, promise }
+    if (this.cached !== undefined && this.cached.generation === this.generation && now < this.cached.expiresAt) {
+      return this.cached.promise
+    }
+    const promise = this.customDiscover === undefined
+      ? discoverClaudeExecutable({
+        ...(instance.executable === null ? {} : { explicit: instance.executable }),
+        env: instanceEnvironment(instance),
+      })
+      : this.customDiscover()
+    this.cached = { expiresAt: now + DISCOVERY_CACHE_MS, generation: this.generation, promise }
     return promise
   }
 }

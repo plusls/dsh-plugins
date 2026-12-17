@@ -9,7 +9,6 @@ import type {
   HookInput,
   HookJSONOutput,
   Options,
-  PermissionMode,
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 import {
@@ -32,7 +31,8 @@ import {
   type HarnessSharedSkill,
 } from '@plusls/dsh-agent-hub'
 import type { ClaudeQuery, ClaudeRuntime } from './runtime.ts'
-import { isEffortLevel, isModeId, sessionCatalog } from './catalog.ts'
+import { isEffortLevel, isModeId, sessionCatalog, type ClaudeModeId } from './catalog.ts'
+import { instanceEnvironment, type ClaudeInstance } from './instances.ts'
 import { asRecord } from './record.ts'
 import { createCanUseTool } from './permissions.ts'
 import { LaunchToolBridge, TOOL_SERVER_NAME } from './tools.ts'
@@ -88,6 +88,7 @@ export interface ClaudeSessionStart {
   readonly runtime: ClaudeRuntime
   readonly executable: string
   readonly version: string
+  readonly instance: ClaudeInstance
   readonly warn: (message: string) => void
 }
 
@@ -182,18 +183,22 @@ export function readNativeSessionId(state: HarnessPersistence | null | undefined
   return sessionId
 }
 
-export function resolveMode(value: string | null | undefined): PermissionMode {
-  if (value === undefined || value === null) return 'default'
+export function resolveMode(value: string | null | undefined, fallback: ClaudeModeId): ClaudeModeId {
+  if (value === undefined || value === null) return fallback
   if (!isModeId(value)) throw new TypeError('unknown Claude Code mode ' + JSON.stringify(value))
   return value
 }
 
-export function buildConfig(model: string, reasoningEffort: string | null | undefined, mode: string | null | undefined): HarnessConfigState {
+export interface ClaudeConfigState extends HarnessConfigState {
+  readonly mode: ClaudeModeId
+}
+
+export function buildConfig(model: string, reasoningEffort: string | null, mode: ClaudeModeId): ClaudeConfigState {
   return {
     model,
     providerOptions: {},
-    reasoningEffort: reasoningEffort ?? null,
-    mode: mode ?? 'default',
+    reasoningEffort,
+    mode,
   }
 }
 
@@ -214,15 +219,6 @@ export function chooseModel(models: readonly HarnessModel[], requested: string |
 export function effortLevelOf(value: string): EffortLevel {
   if (!isEffortLevel(value)) throw new TypeError('unknown Claude Code reasoning effort ' + JSON.stringify(value))
   return value
-}
-
-export function sdkEnvironment(): NodeJS.ProcessEnv {
-  // 本地网关通常只接受 Claude Code CLI 入口；我们驱动的就是 CLI 本身。
-  return {
-    ...process.env,
-    CLAUDE_CODE_ENTRYPOINT: process.env['CLAUDE_CODE_ENTRYPOINT'] ?? 'cli',
-    CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS: process.env['CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS'] ?? 'cli',
-  }
 }
 
 type UserContent = Exclude<SDKUserMessage['message']['content'], string>
@@ -268,8 +264,9 @@ export class ClaudeCodeSession implements HarnessSession {
   private readonly toolBridge: LaunchToolBridge
   private readonly catalog: HarnessSessionInfo['catalog']
   private readonly nativeSessionId: string
+  private readonly defaultMode: ClaudeModeId
   private readonly lifetimeAbort = (): void => { void this.dispose() }
-  private configValue: HarnessConfigState
+  private configValue: ClaudeConfigState
   private activeTurn: ActiveTurn | undefined
   private readonly disposeSharedSkill: () => Promise<void>
   private reportedCwd: string
@@ -287,7 +284,8 @@ export class ClaudeCodeSession implements HarnessSession {
     readonly toolBridge: LaunchToolBridge
     readonly nativeSessionId: string
     readonly catalog: HarnessSessionInfo['catalog']
-    readonly config: HarnessConfigState
+    readonly config: ClaudeConfigState
+    readonly defaultMode: ClaudeModeId
     readonly disposeSharedSkill: () => Promise<void>
   }) {
     this.launch = init.launch
@@ -301,6 +299,7 @@ export class ClaudeCodeSession implements HarnessSession {
     this.nativeSessionId = init.nativeSessionId
     this.catalog = init.catalog
     this.configValue = init.config
+    this.defaultMode = init.defaultMode
     this.disposeSharedSkill = init.disposeSharedSkill
     this.reportedCwd = init.launch.cwd
     this.pumpDone = this.runPump()
@@ -310,11 +309,11 @@ export class ClaudeCodeSession implements HarnessSession {
 
   /** 打开一个原生 Claude Code 会话，读取目录并应用 launch 的选择。 */
   static async open(init: ClaudeSessionStart): Promise<ClaudeCodeSession> {
-    const { launch, runtime, executable, version, warn } = init
+    const { launch, runtime, executable, version, instance, warn } = init
     if (launch.config.providerOptions !== undefined && Object.keys(launch.config.providerOptions).length > 0) {
       throw new TypeError('Claude Code adapter does not support provider options')
     }
-    const initialMode = resolveMode(launch.config.mode)
+    const initialMode = resolveMode(launch.config.mode, instance.defaultMode)
     const stored = await launch.persistence.read()
     const origin = launch.origin
     let nativeSessionId: string
@@ -388,7 +387,7 @@ export class ClaudeCodeSession implements HarnessSession {
         abortController: controller,
         pathToClaudeCodeExecutable: executable,
         cwd: launch.cwd,
-        env: sdkEnvironment(),
+        env: instanceEnvironment(instance),
         settingSources: ['user', 'project', 'local'],
         // 外部 harness 保留 Claude Code 原生 preset，不追加 Hub 组装的完整 DSH system prompt；
         // DSH 原语说明应由 Hub 统一提供共享 skill，工具说明来自 MCP 工具 schema。
@@ -427,18 +426,21 @@ export class ClaudeCodeSession implements HarnessSession {
       query = runtime.query({ prompt: inputQueue, options })
       const initialization = await query.initializationResult()
       const initRecord = asRecord(initialization)
-      const catalog = sessionCatalog(initRecord?.['models'])
-      const selected = chooseModel(catalog.models, launch.model)
+      const catalog = sessionCatalog(initRecord?.['models'], instance.defaultReasoningEffort)
+      const selected = chooseModel(catalog.models, launch.model ?? instance.defaultModel ?? undefined)
       if (selected.force) await query.setModel(selected.model)
       const chosen = catalog.models.find(model => model.id === selected.model)
       if (chosen === undefined) throw new Error('Claude Code model ' + JSON.stringify(selected.model) + ' is missing from the catalog')
       let reasoningEffort: string | null
       if (launch.reasoningEffort !== undefined) {
-        const supported = chosen.reasoningEfforts.some(effort => effort.id === launch.reasoningEffort)
-        if (!supported) {
+        if (!isEffortLevel(launch.reasoningEffort)
+          || !chosen.reasoningEfforts.some(effort => effort.id === launch.reasoningEffort)) {
           throw new TypeError('unknown Claude Code reasoning effort ' + JSON.stringify(launch.reasoningEffort) + ' for model ' + JSON.stringify(selected.model))
         }
         reasoningEffort = launch.reasoningEffort
+      } else if (instance.defaultReasoningEffort !== null
+        && chosen.reasoningEfforts.some(effort => effort.id === instance.defaultReasoningEffort)) {
+        reasoningEffort = instance.defaultReasoningEffort
       } else {
         reasoningEffort = chosen.defaultReasoningEffort
       }
@@ -456,6 +458,7 @@ export class ClaudeCodeSession implements HarnessSession {
         nativeSessionId,
         catalog,
         config,
+        defaultMode: instance.defaultMode,
         disposeSharedSkill: () => sharedSkill.dispose(),
       })
       mountedSkill = undefined
@@ -568,7 +571,9 @@ export class ClaudeCodeSession implements HarnessSession {
       throw new TypeError('Claude Code adapter does not support provider options')
     }
     if (changes.mode !== undefined) {
-      const next = resolveMode(changes.mode)
+      const next = changes.mode === null
+        ? this.defaultMode
+        : resolveMode(changes.mode, this.defaultMode)
       await this.query.setPermissionMode(next)
       this.configValue = buildConfig(this.configValue.model, this.configValue.reasoningEffort, next)
     }

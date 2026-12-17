@@ -31,7 +31,7 @@ const MAX_DIAGNOSTIC_CANDIDATES = 24
 /** 低于该版本没有 initialize MCP 配置投递能力；配置里带 token，不能改用 argv 传。 */
 const MINIMUM_VERSION: readonly [number, number, number] = [2, 1, 326]
 
-function expandHome(value: string, home: string): string {
+export function expandHomePath(value: string, home: string = homedir()): string {
   if (value === '~') return home
   if (value.startsWith('~/') || value.startsWith('~\\')) return join(home, value.slice(2))
   return value
@@ -120,7 +120,7 @@ export async function discoverClaudeExecutable(options: DiscoveryOptions = {}): 
   const home = options.home ?? homedir()
   const platform = options.platform ?? process.platform
   if (options.explicit !== undefined && options.explicit.trim().length > 0) {
-    const configured = expandHome(options.explicit.trim(), home)
+    const configured = expandHomePath(options.explicit.trim(), home)
     const file = isAbsolute(configured) ? configured : resolve(configured)
     if (!(await isExecutable(file, platform))) {
       throw new ClaudeCodeDiscoveryError(`Configured Claude Code executable is not an executable file: ${file}`)

@@ -27,6 +27,7 @@ import {
 import { validateAdapter, validateSession } from '../../dsh-agent-hub/src/host/models.ts'
 import { ClaudeCodeAdapter } from '../src/adapter.ts'
 import { PROVIDER_OPTIONS_SCHEMA } from '../src/catalog.ts'
+import type { ClaudeInstance } from '../src/instances.ts'
 import type { ClaudeFlagSettings, ClaudeHistoryEntry, ClaudeQuery, ClaudeRuntime, ClaudeSessionSummary } from '../src/runtime.ts'
 import { nativePersistence } from '../src/session.ts'
 
@@ -244,8 +245,26 @@ function track<T extends HarnessSession>(session: T): T {
   return session
 }
 
-function adapterFor(runtime: FakeRuntime, discover = async () => ({ executable: '/fake/claude', version: '2.1.336' })): ClaudeCodeAdapter {
-  return new ClaudeCodeAdapter({ runtime, discover, warn: () => undefined })
+function instanceOf(overrides: Partial<ClaudeInstance> = {}): ClaudeInstance {
+  return {
+    id: 'claude-code',
+    displayName: 'Claude Code',
+    executable: null,
+    configDir: null,
+    env: {},
+    defaultModel: null,
+    defaultMode: 'default',
+    defaultReasoningEffort: null,
+    ...overrides,
+  }
+}
+
+function adapterFor(
+  runtime: FakeRuntime,
+  discover = async () => ({ executable: '/fake/claude', version: '2.1.336' }),
+  instance: ClaudeInstance = instanceOf(),
+): ClaudeCodeAdapter {
+  return new ClaudeCodeAdapter({ instance, runtime, discover, warn: () => undefined })
 }
 
 async function waitFor(check: () => boolean, label: string): Promise<void> {
@@ -311,6 +330,7 @@ describe('Claude Code adapter', () => {
 
   it('reports discovery failure through status', async () => {
     const adapter = new ClaudeCodeAdapter({
+      instance: instanceOf(),
       runtime: new FakeRuntime(),
       discover: async () => { throw new Error('no claude') },
     })
@@ -326,6 +346,9 @@ describe('Claude Code adapter', () => {
       info: [
         { label: '可执行文件', value: '/fake/claude', description: null },
         { label: '版本', value: '2.1.336', description: null },
+        { label: '配置目录', value: 'Claude Code 默认', description: null },
+        { label: '默认模型', value: '模型目录默认', description: null },
+        { label: '默认权限模式', value: 'default', description: null },
       ],
     })
   })
@@ -366,6 +389,123 @@ describe('Claude Code adapter', () => {
     expect(options.sessionId).toMatch(/^[0-9a-f-]{36}$/)
     expect(options.resume).toBeUndefined()
     expect(persistence.writes).toEqual([nativePersistence(options.sessionId!)])
+  })
+
+  it('uses instance defaults and environment for catalog and session', async () => {
+    const runtime = new FakeRuntime()
+    const instance = instanceOf({
+      id: 'claude-ds',
+      displayName: 'Claude (DS)',
+      executable: '/opt/claude',
+      configDir: '/tmp/claude-ds',
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1234' },
+      defaultModel: 'sonnet',
+      defaultMode: 'auto',
+      defaultReasoningEffort: 'low',
+    })
+    const adapter = adapterFor(runtime, undefined, instance)
+    expect(adapter.id).toBe('claude-ds')
+    expect(adapter.type).toBe('claude-code')
+    expect((await adapter.describe()).displayName).toBe('Claude (DS)')
+    await expect(adapter.status()).resolves.toEqual({
+      available: true,
+      warnings: [],
+      info: [
+        { label: '可执行文件', value: '/fake/claude', description: null },
+        { label: '版本', value: '2.1.336', description: null },
+        { label: '配置目录', value: '/tmp/claude-ds', description: null },
+        { label: '默认模型', value: 'sonnet', description: null },
+        { label: '默认权限模式', value: 'auto', description: null },
+      ],
+    })
+    const catalog = await adapter.describeCatalog({ cwd: '/tmp', config: { mode: null } }, new AbortController().signal)
+    expect(catalog.config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'auto', providerOptions: {} })
+    const catalogOptions = runtime.options[0]!
+    expect(catalogOptions.env?.['CLAUDE_CONFIG_DIR']).toBe('/tmp/claude-ds')
+    expect(catalogOptions.env?.['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:1234')
+    expect(catalogOptions.permissionMode).toBe('auto')
+    const session = track(await adapter.openSession(makeLaunch(new MemoryPersistence())))
+    expect((await session.describe()).config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'auto', providerOptions: {} })
+    const sessionOptions = runtime.options[1]!
+    expect(sessionOptions.env?.['CLAUDE_CONFIG_DIR']).toBe('/tmp/claude-ds')
+    expect(sessionOptions.env?.['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:1234')
+    expect(sessionOptions.permissionMode).toBe('auto')
+    expect(runtime.queries[1]!.setModelCalls).toEqual(['sonnet'])
+    expect(runtime.queries[1]!.flagCalls).toEqual([{ effortLevel: 'low' }])
+    const configure = session.configure?.bind(session)
+    if (configure === undefined) throw new Error('missing configure')
+    await configure({ mode: 'plan' })
+    expect(runtime.queries[1]!.permissionModes).toEqual(['plan'])
+    await configure({ mode: null })
+    expect(runtime.queries[1]!.permissionModes).toEqual(['plan', 'auto'])
+    expect((await session.describe()).config.mode).toBe('auto')
+  })
+
+  it('updates instance defaults in place without changing the adapter id', async () => {
+    const runtime = new FakeRuntime()
+    const adapter = adapterFor(runtime)
+    adapter.updateInstance(instanceOf({
+      displayName: 'Renamed',
+      configDir: '/tmp/new',
+      env: { ANTHROPIC_BASE_URL: 'http://new' },
+      defaultModel: 'sonnet',
+      defaultMode: 'plan',
+    }))
+    expect((await adapter.describe()).displayName).toBe('Renamed')
+    const catalog = await adapter.describeCatalog({ cwd: '/tmp', config: { mode: null } }, new AbortController().signal)
+    expect(catalog.config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'plan', providerOptions: {} })
+    expect(runtime.options[0]!.env?.['CLAUDE_CONFIG_DIR']).toBe('/tmp/new')
+    expect(runtime.options[0]!.env?.['ANTHROPIC_BASE_URL']).toBe('http://new')
+    expect(() => { adapter.updateInstance(instanceOf({ id: 'other' })) }).toThrow(/adapter id/)
+  })
+
+  it('applies the instance default reasoning effort only to models that support it', async () => {
+    const runtime = new FakeRuntime()
+    runtime.init = {
+      models: [
+        { value: 'default', displayName: 'Default' },
+        { value: 'haiku', displayName: 'Haiku' },
+        { value: 'sonnet', displayName: 'Sonnet', supportedEffortLevels: ['low', 'high'] },
+      ],
+    }
+    const adapter = adapterFor(runtime, undefined, instanceOf({
+      defaultModel: 'sonnet',
+      defaultReasoningEffort: 'low',
+    }))
+    const supported = await adapter.describeCatalog({ cwd: '/tmp', model: 'sonnet', config: { mode: null } }, new AbortController().signal)
+    expect(supported.config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
+    const unsupported = await adapter.describeCatalog({ cwd: '/tmp', model: 'haiku', config: { mode: null } }, new AbortController().signal)
+    expect(unsupported.config).toEqual({ model: 'haiku', reasoningEffort: null, mode: 'default', providerOptions: {} })
+    const session = track(await adapter.openSession(makeLaunch(new MemoryPersistence(), { model: 'haiku' })))
+    expect((await session.describe()).config).toEqual({ model: 'haiku', reasoningEffort: null, mode: 'default', providerOptions: {} })
+    await expect(adapter.describeCatalog({ cwd: '/tmp', model: 'haiku', reasoningEffort: 'low', config: { mode: null } }, new AbortController().signal))
+      .rejects.toThrow(/unknown Claude Code reasoning effort/)
+  })
+
+  it('disables native session discovery for instances with custom config directories', async () => {
+    const configured = adapterFor(new FakeRuntime(), undefined, instanceOf({ configDir: '/tmp/claude-ds' }))
+    expect((await configured.describe()).capabilities).toMatchObject({ listSessions: false, history: false })
+    const envConfigured = adapterFor(new FakeRuntime(), undefined, instanceOf({ env: { CLAUDE_CONFIG_DIR: '/tmp/claude-ds' } }))
+    expect((await envConfigured.describe()).capabilities).toMatchObject({ listSessions: false, history: false })
+    expect((await adapterFor(new FakeRuntime()).describe()).capabilities).toMatchObject({ listSessions: true, history: true })
+  })
+
+  it('keeps one instance snapshot across an in-flight discovery', async () => {
+    const runtime = new FakeRuntime()
+    let release: (() => void) | undefined
+    const adapter = adapterFor(
+      runtime,
+      () => new Promise(resolve => { release = () => { resolve({ executable: '/old/claude', version: '2.1.336' }) } }),
+      instanceOf({ configDir: '/old-dir', env: { CUSTOM: 'old' }, defaultMode: 'plan' }),
+    )
+    const catalogPromise = adapter.describeCatalog({ cwd: '/tmp', config: { mode: null } }, new AbortController().signal)
+    adapter.updateInstance(instanceOf({ configDir: '/new-dir', env: { CUSTOM: 'new' }, defaultMode: 'auto' }))
+    if (release === undefined) throw new Error('discovery did not start')
+    release()
+    const catalog = await catalogPromise
+    expect(catalog.config.mode).toBe('plan')
+    expect(runtime.options[0]!.env?.['CLAUDE_CONFIG_DIR']).toBe('/old-dir')
+    expect(runtime.options[0]!.env?.['CUSTOM']).toBe('old')
   })
 
   it('routes native tool permissions through Hub interactions', async () => {

@@ -10,15 +10,16 @@ export function isEffortLevel(value: string): value is EffortLevelName {
   return (EFFORT_LEVELS as readonly string[]).includes(value)
 }
 
-export const MODE_DEFINITIONS: readonly { readonly id: PermissionMode; readonly name: string; readonly description: string }[] = [
+export const MODE_DEFINITIONS = [
   { id: 'default', name: 'Default', description: 'Claude Code 默认权限行为' },
   { id: 'acceptEdits', name: 'Accept edits', description: '自动接受编辑类操作' },
   { id: 'plan', name: 'Plan', description: '只规划，不执行' },
   { id: 'dontAsk', name: "Don't ask", description: '不询问，未预授权则拒绝' },
   { id: 'auto', name: 'Auto', description: '由 Claude Code 自动分类决定' },
-]
+] as const satisfies readonly { readonly id: PermissionMode; readonly name: string; readonly description: string }[]
+export type ClaudeModeId = (typeof MODE_DEFINITIONS)[number]['id']
 
-export function isModeId(value: string): value is PermissionMode {
+export function isModeId(value: string): value is ClaudeModeId {
   return MODE_DEFINITIONS.some(mode => mode.id === value)
 }
 
@@ -80,6 +81,13 @@ export const PROVIDER_OPTIONS_SCHEMA: ProviderOptionsSchema = {
   additionalProperties: false,
 }
 
-export function sessionCatalog(rawModels: unknown): HarnessCatalog {
-  return { models: buildModelCatalog(rawModels), modes: modeCatalog(), providerOptionsSchema: PROVIDER_OPTIONS_SCHEMA }
+export function sessionCatalog(rawModels: unknown, preferredEffort: EffortLevelName | null = null): HarnessCatalog {
+  const models = buildModelCatalog(rawModels).map(model => {
+    if (model.reasoningEfforts.length === 0) return model
+    const preferred = preferredEffort !== null && model.reasoningEfforts.some(effort => effort.id === preferredEffort)
+      ? preferredEffort
+      : model.defaultReasoningEffort
+    return { ...model, defaultReasoningEffort: preferred }
+  })
+  return { models, modes: modeCatalog(), providerOptionsSchema: PROVIDER_OPTIONS_SCHEMA }
 }

@@ -68,7 +68,19 @@ describe.skipIf(!live)('live Claude Code plugin', () => {
       },
     })
     await ctx.plugin(AgentHubPlugin, { path: join(root, 'agent-hub.sqlite') })
-    await ctx.plugin(ClaudeCodePlugin, {})
+    await ctx.plugin(ClaudeCodePlugin, {
+      instances: {
+        'claude-code': {
+          displayName: 'Claude Code',
+          executable: null,
+          configDir: null,
+          env: {},
+          defaultModel: null,
+          defaultMode: 'default',
+          defaultReasoningEffort: null,
+        },
+      },
+    })
     ctx.tools.register(defineTool({
       name: 'smoke_echo',
       description: "Echo the given text. Use this tool when the user asks to test DSH tool bridging.",
