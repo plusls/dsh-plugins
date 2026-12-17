@@ -4,9 +4,9 @@ import { useState, type ReactNode } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { InputState } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
-import { replaceBlankRuntime, type HubAdapterView } from './api.ts'
+import { flushPendingCheckoutTitleSync, replaceBlankRuntime, type HubAdapterView } from './api.ts'
 import { ComposerSelect } from './ComposerSelect.tsx'
-import { isHubSessionId, useHubData } from './hub-data.ts'
+import { hubSessionAdapter, isHubSessionId, pendingCheckoutOfSession, useHubData } from './hub-data.ts'
 import { COMPOSER_STYLES } from './styles.ts'
 
 const NATIVE_RUNTIME = 'native'
@@ -36,8 +36,10 @@ export function RuntimeSelect(props: RuntimeSelectProps): ReactNode {
   const summary = data.sessions.byId[sessionId]
   const hub = isHubSessionId(sessionId)
   const checkout = data.hub?.checkouts.find(candidate => candidate.sessionIds.includes(sessionId))
+  const pending = pendingCheckoutOfSession(data.hub, sessionId)
   const hubAdapterId = hub
-    ? data.hub?.agents.find(agent => agent.sessionId === sessionId)?.adapterId
+    ? hubSessionAdapter(data.hub, sessionId)?.adapterId
+      ?? data.hub?.agents.find(agent => agent.sessionId === sessionId)?.adapterId
       ?? data.hub?.adapters.find(adapter => sessionId.startsWith(HUB_SESSION_PREFIX + adapter.id + '-'))?.id
     : undefined
   const [busy, setBusy] = useState(false)
@@ -63,7 +65,7 @@ export function RuntimeSelect(props: RuntimeSelectProps): ReactNode {
       </div>
     )
   }
-  if (!hub && checkout === undefined) return null
+  if (!hub && checkout === undefined && pending === undefined) return null
   if (!hub && available.length === 0) return null
 
   const change = async (next: string): Promise<void> => {
@@ -76,6 +78,7 @@ export function RuntimeSelect(props: RuntimeSelectProps): ReactNode {
     setPendingValue(next)
     setError(undefined)
     try {
+      await flushPendingCheckoutTitleSync(sessionId)
       const created = await replaceBlankRuntime({
         sessionId,
         runtime: next === NATIVE_RUNTIME

@@ -1,7 +1,11 @@
-/** 原生 blank Session 的待创建 Checkout 状态；持久值同时写在会话日志的 plugin record 里。 */
+/** 待创建 Checkout 的纯内存状态；首条消息创建 Checkout 前不回写会话日志或 SQLite。 */
 
-import type { PendingCheckoutRecord } from '../shared/schema/records.ts'
 import type { HubPendingCheckoutView } from '../shared/schema/hub.ts'
+
+export interface PendingCheckoutRecord {
+  readonly workspaceId: string
+  readonly title: string | null
+}
 
 export class PendingCheckouts {
   private readonly records = new Map<string, PendingCheckoutRecord>()

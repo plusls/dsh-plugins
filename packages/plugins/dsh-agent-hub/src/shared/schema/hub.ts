@@ -123,7 +123,7 @@ export type HubTimelineView = TimelineViewEntry
 export const hubSessionStateSchema = z.strictObject({
   sessionId: nonEmptyStringSchema,
   adapterId: nonEmptyStringSchema,
-  checkoutId: nonEmptyStringSchema,
+  checkoutId: nonEmptyStringSchema.optional(),
   status: z.enum(['idle', 'running', 'cold']),
   selection: z.strictObject({
     model: nonEmptyStringSchema,

@@ -12,10 +12,10 @@ import type {
   ModelSelection,
 } from '@deepseek-ai/dsh-agent'
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
-import type { SessionEvent, SessionHeaderMeta, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeaderMeta, SessionId } from '@deepseek-ai/dsh-session'
 import type { Context } from '@deepseek-ai/cordis'
 import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
-import type { HubAgent } from './agent.ts'
+import type { HubAgent, HubCheckoutBinding } from './agent.ts'
 import type { AdapterEntry, AdapterRegistry } from './adapter-registry.ts'
 import {
   HUB_SESSION_PREFIX,
@@ -121,6 +121,7 @@ export interface SessionLifecycleDeps {
   readonly adapters: AdapterRegistry
   readonly relations: HubRelations
   readonly pendingCheckouts: PendingCheckouts
+  readonly ensureCheckout: (sessionId: string, session: Session) => Promise<void>
   readonly createCheckout: (options: {
     readonly path: string
     readonly title?: string | null
@@ -149,7 +150,7 @@ export interface PublishParams {
   readonly baseOptions?: AgentOptions
   readonly meta?: SessionHeaderMeta
   readonly origin: HarnessLaunchOrigin
-  readonly checkoutId: string
+  readonly binding: HubCheckoutBinding
   readonly workingDirectory?: string
   readonly initialConfig?: SessionAdapterConfig
   readonly initialPersistence?: HarnessPersistence
@@ -162,7 +163,7 @@ export type HubHandle = AgentHandle & { readonly agent: HubAgent }
 
 export interface PublishCreatedInput {
   readonly entry: AdapterEntry
-  readonly checkoutId: string
+  readonly binding: HubCheckoutBinding
   readonly sessionId: SessionId
   readonly cwd: string
   readonly workingDirectory?: string | undefined

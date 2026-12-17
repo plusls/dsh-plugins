@@ -40,7 +40,7 @@ function compactJson(value: unknown): string {
   return serialized.length <= 160 ? serialized : serialized.slice(0, 157) + '...'
 }
 
-function unreachable(value: never): never {
+export function unreachable(value: never): never {
   throw new Error('unreachable external tool value: ' + JSON.stringify(value))
 }
 

@@ -197,6 +197,10 @@ export class HubRelations {
     })
   }
 
+  async deleteResumeHandle(sessionId: string): Promise<boolean> {
+    return await this.sessionAdapterResumeHandles.delete(sessionId)
+  }
+
   sessionStateSnapshot(sessionId: string): SessionStateSnapshot | undefined {
     const session = this.sessions.get(sessionId)
     if (session === undefined) return undefined

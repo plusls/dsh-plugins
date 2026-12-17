@@ -25,6 +25,7 @@ import {
   type RegisteredAdapterInfo,
 } from './models.ts'
 import type { SessionAdapterConfig } from '../shared/schema/storage.ts'
+import { errorText } from '../shared/error-text.ts'
 
 export interface HarnessRuntimeFailure {
   readonly message: string
@@ -55,20 +56,20 @@ export interface HarnessConnectionHost {
   handleSessionEnded: () => void
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
 export class HarnessConnection {
   private harness: HarnessSession | undefined
   private opening: Promise<HarnessSession> | undefined
   private pump: Promise<void> | undefined
   private opened = false
+  private openedCwd: string | undefined
+  private origin: HarnessLaunchOrigin
   private disposal: { readonly session: HarnessSession; readonly promise: Promise<void> } | undefined
   private runtimeFailure: HarnessRuntimeFailure | undefined
   private deliveryTail: Promise<void> = Promise.resolve()
 
-  constructor(private readonly host: HarnessConnectionHost) {}
+  constructor(private readonly host: HarnessConnectionHost) {
+    this.origin = host.origin
+  }
 
   get capabilities(): HarnessCapabilities {
     return this.host.adapterInfo.capabilities
@@ -83,6 +84,27 @@ export class HarnessConnection {
 
   current(): HarnessSession | undefined {
     return this.harness
+  }
+
+  /** 当前已打开 HarnessSession 启动时的目录；尚未打开时返回 undefined。 */
+  openedDirectory(): string | undefined {
+    return this.harness === undefined ? undefined : this.openedCwd
+  }
+
+  /** 目录变更前释放旧空壳，并让下一次打开回到 create 新建语义。 */
+  async reopenForReconnect(): Promise<void> {
+    const harness = this.harness
+    if (harness !== undefined) {
+      this.harness = undefined
+      await this.disposeSession(harness)
+      await this.pump?.catch(() => undefined)
+      this.pump = undefined
+    }
+    this.opened = false
+    this.openedCwd = undefined
+    this.origin = { kind: 'create' }
+    this.runtimeFailure = undefined
+    this.opening = undefined
   }
 
   setRuntimeFailure(failure: HarnessRuntimeFailure): void {
@@ -104,7 +126,7 @@ export class HarnessConnection {
     }
     if (this.harness !== undefined) return this.harness
     if (this.opening !== undefined) return await this.opening
-    const origin: HarnessLaunchOrigin = this.opened ? { kind: 'resume' } : this.host.origin
+    const origin: HarnessLaunchOrigin = this.opened ? { kind: 'resume' } : this.origin
     if (origin.kind === 'resume') this.requireCapability('resume', 'resuming a native session')
     if (origin.kind === 'import') this.requireCapability('resume', 'importing a native session')
     if (origin.kind === 'fork') this.requireCapability('fork', 'forking from a native session')
@@ -112,9 +134,10 @@ export class HarnessConnection {
     const recordsConfig = this.host.readConfig()
     validateLaunchConfig(recordsConfig)
     const opening = (async (): Promise<HarnessSession> => {
+      const cwd = this.host.readCwd() ?? process.cwd()
       const harness = await this.host.adapter.openSession({
         sessionId: this.host.sessionId,
-        cwd: this.host.readCwd() ?? process.cwd(),
+        cwd,
         ...launchSelection?.model === undefined ? {} : { model: launchSelection.model },
         ...launchSelection?.reasoningEffort === undefined ? {} : { reasoningEffort: launchSelection.reasoningEffort },
         config: {
@@ -136,6 +159,7 @@ export class HarnessConnection {
         this.harness = harness
         await this.host.acceptSessionInfo(info)
         this.opened = true
+        this.openedCwd = cwd
         this.pump = this.consume(harness)
         return harness
       } catch (error: unknown) {

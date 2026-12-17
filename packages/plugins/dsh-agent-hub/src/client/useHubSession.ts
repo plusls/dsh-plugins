@@ -2,10 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { fetchHubSession, type HubSessionState } from './api.ts'
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
+import { errorText } from '../shared/error-text.ts'
 
 export interface HubSessionStateView {
   readonly session: HubSessionState | undefined

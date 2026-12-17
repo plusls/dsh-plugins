@@ -5,6 +5,7 @@ import { HARNESS_PROTOCOL_VERSION } from '../contract.ts'
 import {
   contentBlocksSchema,
   historyContentBlocksSchema,
+  isJsonValue,
   jsonValueSchema,
   nonEmptyStringSchema,
   positiveIntegerSchema,
@@ -299,14 +300,6 @@ export type HarnessHistoryMessage = z.infer<typeof historyMessageSchema>
  * DSH UserMessage source 在 Hub 边界保留为 JSON 对象：kind 标识来源，
  * 其余字段由 DSH 或插件按各自来源类型扩展（例如 form、sections、changes）。
  */
-function isJsonValue(value: unknown): boolean {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true
-  if (typeof value === 'number') return Number.isFinite(value)
-  if (Array.isArray(value)) return value.every(isJsonValue)
-  if (typeof value !== 'object') return false
-  return Object.values(value).every(isJsonValue)
-}
-
 export const messageSourceSchema = z.object({
   kind: nonEmptyStringSchema,
 }).catchall(z.unknown()).superRefine((source, context) => {

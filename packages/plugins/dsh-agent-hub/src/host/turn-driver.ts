@@ -44,6 +44,7 @@ import type {
   HarnessSessionInfo,
   HarnessToolCall,
 } from '../shared/contract.ts'
+import { errorText } from '../shared/error-text.ts'
 
 interface PhaseIdle {
   readonly kind: 'idle'
@@ -93,10 +94,6 @@ interface RuntimeContextUpdate {
   readonly message: HarnessMessage
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
 function abortCause(cause: unknown): AgentCancelCause {
   if (typeof cause === 'object' && cause !== null && 'kind' in cause) {
     const kind = cause.kind
@@ -127,6 +124,8 @@ export interface HubTurnDriverHost {
   applySessionSelection: (selection: ModelSelection, operation: string) => Promise<void>
   acceptSessionInfo: (info: HarnessSessionInfo) => Promise<void>
   applyHarnessWorkingDirectory: (cwd: string) => Promise<void>
+  /** 在首轮写入 user/message 后完成建组入库，并在目录变化时准备重连；返回是否重置了外部连接。 */
+  prepareFirstTurnHarness: (signal: AbortSignal) => Promise<boolean>
   takeCommandInput: (messages: readonly UserMessage[]) => HarnessInput
   refreshCommands: () => Promise<void>
 }
@@ -137,6 +136,7 @@ export class HubTurnDriver {
   private statusValue: AgentStatus = 'idle'
   private currentTurn: ActiveTurn | undefined
   private lastTurn: number
+  private deliveredTurn: boolean
   private readonly targetModes = new Map<string, HarnessInputMode>()
   private deliveredContext: string | undefined
   private lastContextText: string | undefined
@@ -147,6 +147,7 @@ export class HubTurnDriver {
   constructor(private readonly host: HubTurnDriverHost) {
     this.lastTurn = host.initialEvents.reduce((last, event) =>
       event.type === 'turn/start' ? Math.max(last, event.data.turn) : last, 0)
+    this.deliveredTurn = host.initialEvents.some(event => event.type === 'turn/start')
   }
 
   get status(): AgentStatus {
@@ -405,12 +406,17 @@ export class HubTurnDriver {
         this.noteRoute(prepared.selection)
         const input = this.host.takeCommandInput(accepted)
         validateInput(input, this.host.connection.capabilities)
+        const reconnected = !this.deliveredTurn
+          ? await this.host.prepareFirstTurnHarness(signal)
+          : false
         await this.host.connection.ensure(plan.prompt, prepared.selection)
+        if (reconnected) await this.host.refreshCommands()
         this.host.validateSelectedRoute(prepared.selection)
         await this.host.applySessionSelection(prepared.selection, 'switching the model')
         this.dispatchRuntimeUpdates(plan)
         signal.throwIfAborted()
         active.inputDelivered = true
+        this.deliveredTurn = true
         this.host.connection.deliver(input, 'followup', active.turnId, true)
         this.flushQueuedSteering()
         return await active.completion
@@ -447,7 +453,9 @@ export class HubTurnDriver {
       ...current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort },
     }
     this.host.validateSelectedRoute(selection)
-    await this.host.applySessionSelection(selection, 'switching the model')
+    if (this.host.connection.current() !== undefined) {
+      await this.host.applySessionSelection(selection, 'switching the model')
+    }
     this.host.validateSelectedRoute(selection)
     const toolStep = ToolStep.capture(this.host.ctx.tools, this.host.agent)
     const assembly = await this.host.ctx.systemPrompt.assemble({

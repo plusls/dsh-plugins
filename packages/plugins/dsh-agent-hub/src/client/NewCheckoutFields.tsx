@@ -4,13 +4,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { InputZone } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { Checkbox, Input } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { finalizeHubPendingCheckout } from './api.ts'
+import { syncPendingCheckoutTitle } from './api.ts'
 import { pendingCheckoutOfSession, useHubData } from './hub-data.ts'
 import { NEW_CHECKOUT_STYLES } from './styles.ts'
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
+import { errorText } from '../shared/error-text.ts'
 
 export type NewCheckoutFieldsProps =
   & PropsRuntime<'conversation.input.dock'>
@@ -54,10 +51,18 @@ export function NewCheckoutFields(props: NewCheckoutFieldsProps): ReactNode {
     if (pending === undefined) return
     if (previous !== 'plain' || input.phase === 'plain') return
     setError(undefined)
-    void finalizeHubPendingCheckout(sessionId, followTitle ? null : title).catch((caught: unknown) => {
+    void syncPendingCheckoutTitle(sessionId, followTitle ? null : title).catch((caught: unknown) => {
       setError(t('actionFailed') + ': ' + errorText(caught))
     })
   }, [input.phase, pending, sessionId, followTitle, title, t])
+
+  const syncTitle = (nextFollow: boolean, nextTitle: string): void => {
+    if (pending === undefined) return
+    setError(undefined)
+    void syncPendingCheckoutTitle(sessionId, nextFollow ? null : nextTitle).catch((caught: unknown) => {
+      setError(t('actionFailed') + ': ' + errorText(caught))
+    })
+  }
 
   if (pending === undefined || data.sessions.byId[sessionId]?.blank !== true) return null
   return (
@@ -69,14 +74,22 @@ export function NewCheckoutFields(props: NewCheckoutFieldsProps): ReactNode {
           <span className='ahb-newCheckoutHint'>{t('newCheckoutHint')}</span>
         </div>
         <div className='ahb-newCheckoutRow'>
-          <Checkbox checked={followTitle} onChange={setFollowTitle} label={t('followSessionTitle')}
+          <Checkbox checked={followTitle}
+            onChange={(next) => {
+              setFollowTitle(next)
+              syncTitle(next, title)
+            }} label={t('followSessionTitle')}
             className='ahb-newCheckoutCheck' />
           {followTitle
             ? null
             : (
               <Input className='ahb-newCheckoutInput' type='text' value={title}
                 placeholder={t('checkoutTitle')} aria-label={t('checkoutTitle')}
-                onChange={(event) => { setTitle(event.currentTarget.value) }} />
+                onChange={(event) => {
+                  const next = event.currentTarget.value
+                  setTitle(next)
+                  syncTitle(followTitle, next)
+                }} />
             )}
         </div>
         {error === undefined ? null : <div className='ahb-error' role='alert'>{error}</div>}

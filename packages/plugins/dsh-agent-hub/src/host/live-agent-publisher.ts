@@ -23,7 +23,7 @@ import {
   type HarnessToolServer,
 } from '../shared/contract.ts'
 import type { HubRelations } from './relations.ts'
-import type { HubAgentSummary } from '../shared/schema/hub.ts'
+import type { HubAgentSummary, HubSessionAdapter } from '../shared/schema/hub.ts'
 import type { CheckoutRecord, SessionOrigin } from '../shared/schema/storage.ts'
 import { applyHarnessFullAccessPermission } from './session-permissions.ts'
 import {
@@ -40,6 +40,7 @@ export interface LiveAgentPublisherDeps {
   readonly ctx: Context
   readonly adapters: AdapterRegistry
   readonly relations: HubRelations
+  readonly ensureCheckout: (sessionId: string, session: Session) => Promise<void>
   readonly emitAgentsChanged: (sessionId: string) => void
   readonly attachSessionToCheckout: (checkout: CheckoutRecord, sessionId: SessionId) => Promise<void>
 }
@@ -122,7 +123,7 @@ export class LiveAgentPublisher {
       adapter: entry.adapter,
       adapterInfo: entry.info,
       providerId: harnessProviderId(entry.adapter.id),
-      checkoutId: input.checkoutId,
+      binding: input.binding,
       ...input.workingDirectory === undefined ? {} : { workingDirectory: input.workingDirectory },
       ...input.requestedSelection === undefined ? {} : { requestedSelection: input.requestedSelection },
       ...input.data === undefined ? { meta } : { data: input.data },
@@ -148,7 +149,7 @@ export class LiveAgentPublisher {
   }
 
   async publish(params: PublishParams): Promise<HubHandle> {
-    const { sessionId, adapter, adapterInfo, providerId, checkoutId } = params
+    const { sessionId, adapter, adapterInfo, providerId, binding } = params
     params.signal?.throwIfAborted()
     this.assertAdapterRegistered(adapter)
     let data: SessionData | undefined
@@ -217,7 +218,8 @@ export class LiveAgentPublisher {
         initialEvents: events,
         origin: params.origin,
         relations: this.deps.relations,
-        checkoutId,
+        binding,
+        ensureCheckout: this.deps.ensureCheckout,
         ...sessionOrigin === undefined ? {} : { sessionOrigin },
         ...params.requestedSelection === undefined ? {} : { requestedSelection: params.requestedSelection },
         ...params.initialConfig === undefined ? {} : { initialConfig: params.initialConfig },
@@ -252,17 +254,21 @@ export class LiveAgentPublisher {
         await this.ctx.agents.announce(hub, source, params.signal)
       })
       this.assertAdapterRegistered(adapter)
-      await this.deps.relations.bindSessionCheckout(String(sessionId), checkoutId, session.header.createdAt)
+      if (binding.kind === 'checkout') {
+        await this.deps.relations.bindSessionCheckout(String(sessionId), binding.checkoutId, session.header.createdAt)
+      }
       const handle: HubHandle = { agent: hub, dispose: teardown }
       this.live.set(sessionId, handle)
       this.liveAdapters.set(sessionId, adapter)
-      const checkoutRecord = this.deps.relations.checkout(checkoutId)
-      if (checkoutRecord !== undefined) await this.deps.attachSessionToCheckout(checkoutRecord, sessionId)
+      if (binding.kind === 'checkout') {
+        const checkoutRecord = this.deps.relations.checkout(binding.checkoutId)
+        if (checkoutRecord !== undefined) await this.deps.attachSessionToCheckout(checkoutRecord, sessionId)
+      }
       this.deps.emitAgentsChanged(String(sessionId))
       return handle
     } catch (error: unknown) {
       await teardown().catch(() => undefined)
-      if (params.mode === 'create') {
+      if (params.mode === 'create' && binding.kind === 'checkout') {
         await this.deps.relations.unbindSessionCheckout(String(sessionId)).catch((cleanupError: unknown) => {
           this.ctx.logger.warn('agentHub: failed to clear session state for ' + String(sessionId) + ': '
             + (cleanupError instanceof Error ? cleanupError.message : String(cleanupError)))
@@ -270,6 +276,14 @@ export class LiveAgentPublisher {
       }
       throw error
     }
+  }
+
+  /** 尚未落 SQLite 的内存待建 HubAgent 身份，供状态查询合并。 */
+  listUnboundAdapterSessions(): HubSessionAdapter[] {
+    return [...this.live.entries()].flatMap(([sessionId, handle]) =>
+      handle.agent.isPendingCheckout()
+        ? [{ sessionId: String(sessionId), adapterType: handle.agent.adapterType, adapterId: handle.agent.adapterId }]
+        : [])
   }
 
   /** 注销 adapter：释放其名下 live Agent，保留 Session 数据供重新注册后恢复。 */

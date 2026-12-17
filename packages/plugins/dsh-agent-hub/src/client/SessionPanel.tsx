@@ -15,15 +15,12 @@ import {
 } from './api.ts'
 import { ErrorBanner } from './ErrorBanner.tsx'
 import { SESSION_PANEL_STYLES } from './styles.ts'
+import { errorText } from '../shared/error-text.ts'
 
 export type HubSessionPanelProps =
   & PropsRuntime<'conversation.session.panel.section'>
   & SessionPanelSectionOwnerProps
   & PropsLocale<'agentHub'>
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
 
 function statusLabel(t: TranslateNS<'agentHub'>, status: HubSessionState['status']): string {
   return status === 'running' ? t('running') : status === 'idle' ? t('idle') : t('cold')

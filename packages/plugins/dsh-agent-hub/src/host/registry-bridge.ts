@@ -4,21 +4,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { AgentHandle, AgentRegistry, CreateAgentFromDataOptions, ResumeAgentOptions } from '@deepseek-ai/dsh-agent'
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
 import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
+import { methodOf, replaceInstanceMethod } from './prototype-method.ts'
 
 export interface RegistryRouter {
   resume: (options: ResumeAgentOptions) => Promise<AgentHandle>
   createFromData: (data: SessionData, options: CreateAgentFromDataOptions) => Promise<AgentHandle>
   isHubSession: (sessionId: string) => boolean
-}
-
-function methodOf(registry: AgentRegistry, key: 'create' | 'resume' | 'createFromData'): unknown {
-  let cursor: object | null = registry
-  while (cursor !== null) {
-    const descriptor = Object.getOwnPropertyDescriptor(cursor, key)
-    if (descriptor !== undefined) return descriptor.value
-    cursor = Object.getPrototypeOf(cursor)
-  }
-  return undefined
 }
 
 function isCreate(value: unknown): value is AgentRegistry['create'] {
@@ -63,12 +54,12 @@ export function installRegistryBridge(ctx: Context, router: RegistryRouter): () 
     }
     return await router.createFromData(data, options)
   }
-  registry.create = create
-  registry.resume = resume
-  registry.createFromData = createFromData
+  const restoreCreate = replaceInstanceMethod(registry, 'create', create)
+  const restoreResume = replaceInstanceMethod(registry, 'resume', resume)
+  const restoreCreateFromData = replaceInstanceMethod(registry, 'createFromData', createFromData)
   return () => {
-    if (registry.create === create) registry.create = originalCreate
-    if (registry.resume === resume) registry.resume = originalResume
-    if (registry.createFromData === createFromData) registry.createFromData = originalCreateFromData
+    restoreCreate()
+    restoreResume()
+    restoreCreateFromData()
   }
 }

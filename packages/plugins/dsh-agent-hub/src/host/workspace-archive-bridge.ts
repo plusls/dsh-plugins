@@ -2,6 +2,7 @@
 
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { WorkspaceRegistryLike } from './ambient.ts'
+import { methodOf, replaceInstanceMethod } from './prototype-method.ts'
 
 export interface ArchiveSessionOptionsLike {
   readonly stopActivity?: boolean
@@ -17,16 +18,6 @@ export interface WorkspaceArchiveBridgeHooks {
 export interface WorkspaceArchiveBridge {
   archiveSessionDirect: (sessionId: SessionId, options?: ArchiveSessionOptionsLike) => Promise<void>
   restore: () => void
-}
-
-function methodOf(registry: WorkspaceRegistryLike, key: 'archiveSession'): unknown {
-  let cursor: object | null = registry
-  while (cursor !== null) {
-    const descriptor = Object.getOwnPropertyDescriptor(cursor, key)
-    if (descriptor !== undefined) return descriptor.value
-    cursor = Object.getPrototypeOf(cursor)
-  }
-  return undefined
 }
 
 function isArchiveMethod(value: unknown): value is WorkspaceRegistryLike['archiveSession'] {
@@ -57,11 +48,9 @@ export function installWorkspaceArchiveBridge(
       bypass -= 1
     }
   }
-  registry.archiveSession = wrapped
+  const restore = replaceInstanceMethod(registry, 'archiveSession', wrapped)
   return {
     archiveSessionDirect: direct,
-    restore() {
-      if (registry.archiveSession === wrapped) registry.archiveSession = originalArchive
-    },
+    restore,
   }
 }

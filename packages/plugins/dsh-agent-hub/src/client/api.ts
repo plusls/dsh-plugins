@@ -214,6 +214,25 @@ export async function finalizeHubPendingCheckout(sessionId: string, title: strin
   )
 }
 
+const pendingCheckoutTitleSyncs = new Map<string, Promise<void>>()
+
+/** 串行同步待建标题，保证切换运行时前能等待最后一次修改落到内存状态。 */
+export function syncPendingCheckoutTitle(sessionId: string, title: string | null): Promise<void> {
+  const previous = pendingCheckoutTitleSyncs.get(sessionId) ?? Promise.resolve()
+  const next = previous.catch(() => undefined).then(() => finalizeHubPendingCheckout(sessionId, title))
+  pendingCheckoutTitleSyncs.set(sessionId, next)
+  const clear = (): void => {
+    if (pendingCheckoutTitleSyncs.get(sessionId) === next) pendingCheckoutTitleSyncs.delete(sessionId)
+  }
+  void next.then(clear, clear)
+  return next
+}
+
+export async function flushPendingCheckoutTitleSync(sessionId: string): Promise<void> {
+  const pending = pendingCheckoutTitleSyncs.get(sessionId)
+  if (pending !== undefined) await pending
+}
+
 export async function renameHubCheckout(id: string, title: string | null): Promise<CheckoutRecord> {
   return await postAction({ type: 'renameCheckout', id, title }, checkoutRecordSchema, 'Agent Hub checkout rename')
 }
@@ -238,4 +257,3 @@ export async function setHubCheckoutArchived(
     ...options.stopActivity === true ? { stopActivity: true } : {},
   }, checkoutRecordSchema, 'Agent Hub checkout archive')
 }
-

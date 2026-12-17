@@ -15,6 +15,7 @@ import {
 import { CheckoutPicker, checkoutSelectionPayload, EMPTY_CHECKOUT_SELECTION, type CheckoutSelection } from './CheckoutPicker.tsx'
 import { checkoutDisplayTitle, useHubData } from './hub-data.ts'
 import { PANEL_STYLES, SESSION_MARK_STYLES } from './styles.ts'
+import { errorText } from '../shared/error-text.ts'
 
 export type AgentHubPageProps = PropsRuntime<'main'> & PropsLocale<'agentHub'>
 
@@ -30,10 +31,6 @@ export function AgentHubIcon(): ReactNode {
       <path d='M7 7l3 3m4 0l3-3M7 17l3-3m4 0l3 3' stroke='currentColor' strokeWidth='1.2' />
     </svg>
   )
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 interface NativeSessionImportProps {

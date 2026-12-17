@@ -4,7 +4,7 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { HarnessCatalogInfo, HarnessConfigControl, HarnessConfigState } from '../shared/contract.ts'
 import { externalToolsOf } from './records.ts'
-import type { JsonValue } from '../shared/schema/common.ts'
+import { isJsonValue, type JsonValue } from '../shared/schema/common.ts'
 
 export const DEFAULT_QUERY_LIMIT = 50
 export const MAX_QUERY_LIMIT = 200
@@ -72,14 +72,6 @@ export function decodeCursorJson(value: string): JsonValue {
   }
   if (!isJsonValue(parsed)) throw new TypeError('invalid cursor')
   return parsed
-}
-
-function isJsonValue(value: unknown): value is JsonValue {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true
-  if (typeof value === 'number') return Number.isFinite(value)
-  if (Array.isArray(value)) return value.every(isJsonValue)
-  if (typeof value !== 'object') return false
-  return Object.values(value).every(isJsonValue)
 }
 
 export function normalizeLimit(value: number | undefined, fallback: number, max: number): number {

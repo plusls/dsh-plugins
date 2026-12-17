@@ -7,6 +7,7 @@ import type { TurnEndReason, UserMessage } from '@deepseek-ai/dsh-session'
 import { HarnessCatalog, type CatalogSnapshot } from './catalogs.ts'
 import type { HarnessCapabilities, HarnessInput, HarnessSession } from '../shared/contract.ts'
 import { harnessMessage, validateCatalogSnapshot } from './models.ts'
+import { errorText } from '../shared/error-text.ts'
 
 type CommandInput = Extract<HarnessInput, { type: 'command' }>
 
@@ -19,10 +20,6 @@ export interface CommandHostInit {
   cancel: (cause: AgentCancelCause) => void
   whenIdle: () => Promise<void>
   lastTurnReason: () => TurnEndReason | undefined
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 export class HubCommandHost {

@@ -5,7 +5,7 @@ import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-se
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import { sessionWorktreeFacts, type SessionWorktreeFacts } from './checkout-facts.ts'
-import { pendingCheckoutOf, type PendingCheckoutRecord } from './records.ts'
+import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
 import type { CheckoutRecord } from '../shared/schema/storage.ts'
 import { sessionDirectoryFrom } from './session-directory.ts'
 import {
@@ -15,12 +15,10 @@ import {
   type SessionLifecycleDeps,
 } from './session-lifecycle-support.ts'
 import type { HubRelations } from './relations.ts'
-import type { PendingCheckouts } from './pending-checkouts.ts'
 
 export interface CheckoutBootstrapDeps {
   readonly ctx: Context
   readonly relations: HubRelations
-  readonly pendingCheckouts: PendingCheckouts
   readonly createCheckout: SessionLifecycleDeps['createCheckout']
 }
 
@@ -30,7 +28,6 @@ export interface CheckoutBootstrapDeps {
  */
 async function sessionFacts(ctx: Context, header: SessionHeader): Promise<{
   readonly cwd: string
-  readonly pending?: PendingCheckoutRecord
   readonly started: boolean
   readonly worktree: SessionWorktreeFacts
 } | undefined> {
@@ -51,10 +48,8 @@ async function sessionFacts(ctx: Context, header: SessionHeader): Promise<{
   }
   const cwd = sessionDirectoryFrom(ctx.get('workingDirectory'), header, events, live)
   if (cwd === undefined) return undefined
-  const pending = pendingCheckoutOf(events)
   return {
     cwd,
-    ...pending === undefined ? {} : { pending },
     started: events.some(event => event.type === 'turn/start'),
     worktree: sessionWorktreeFacts(events),
   }
@@ -84,11 +79,22 @@ export async function runCheckoutBootstrap(deps: CheckoutBootstrapDeps): Promise
     // 每次处理都读取当前 Workspace 注册表与归档状态，避免启动早期快照过期或为空。
     const registry = deps.ctx.get('workspaceRegistry')
     const archivedSessionIds = new Set((registry?.archivedSessionIds ?? []).map(String))
-    // 未开始任何 turn 的空白主会话（无论是否归档）不创建空 Checkout；未归档待创建会话恢复为待创建状态。
-    if (!facts.started) {
-      if (facts.pending !== undefined && !archivedSessionIds.has(sessionId)) {
-        deps.pendingCheckouts.set(sessionId, facts.pending)
+    // 待建外部会话的 SQLite 状态只在首轮入库，重启后未入库且未开始首轮的 hub-* 壳子直接归档。
+    if (sessionId.startsWith(HUB_SESSION_PREFIX)
+      && deps.relations.sessionRecord(sessionId) === undefined
+      && !facts.started) {
+      if (!archivedSessionIds.has(sessionId) && registry !== undefined) {
+        try {
+          await registry.archiveSession(typedSessionId)
+        } catch (error: unknown) {
+          deps.ctx.logger.warn('agentHub: failed to archive stale pending hub session ' + sessionId + ': '
+            + (error instanceof Error ? error.message : String(error)))
+        }
       }
+      continue
+    }
+    // 未开始任何 turn 的空白主会话（无论是否归档）不创建空 Checkout。
+    if (!facts.started) {
       continue
     }
     const workspace = registry?.list().find(candidate => candidate.sessionIds.includes(typedSessionId))
@@ -112,13 +118,8 @@ export async function runCheckoutBootstrap(deps: CheckoutBootstrapDeps): Promise
         continue
       }
     }
-    const projectWorkspaceId = facts.pending?.workspaceId
-    const projectWorkspace = projectWorkspaceId === undefined
-      ? undefined
-      : registry?.list().find(candidate => candidate.id === projectWorkspaceId)
     const worktreeCreated = facts.worktree.created?.path === canonical ? facts.worktree.created : undefined
-    const owningWorkspace = projectWorkspace
-      ?? workspace
+    const owningWorkspace = workspace
       ?? registry?.list()
         .filter(candidate => pathWithinWorkspace(candidate.path, canonical))
         .toSorted((left, right) => right.path.length - left.path.length)[0]
@@ -132,12 +133,9 @@ export async function runCheckoutBootstrap(deps: CheckoutBootstrapDeps): Promise
     try {
       checkout = await deps.createCheckout({
         path: canonical,
-        ...projectWorkspaceId === undefined
-          ? owningWorkspace === undefined ? {} : { workspaceId: owningWorkspace.id }
-          : { workspaceId: projectWorkspaceId },
+        ...owningWorkspace === undefined ? {} : { workspaceId: owningWorkspace.id },
         ...archivedNow ? { archived: true } : {},
         ...allowMissingDirectory ? { allowMissingDirectory: true } : {},
-        ...facts.pending === undefined || facts.pending.title === null ? {} : { title: facts.pending.title },
         ...kind === 'local' ? {} : { kind },
       })
     } catch (error: unknown) {

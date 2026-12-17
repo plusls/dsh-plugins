@@ -2,6 +2,7 @@
 
 import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import { z } from 'zod'
 import {
   TIMELINE_RECORD,
   type ExternalToolCall,
@@ -12,12 +13,7 @@ import {
   type TimelineViewEntry,
 } from '../shared/contract.ts'
 import { parseSchema } from '../shared/schema/common.ts'
-import {
-  checkpointRecordSchema,
-  pendingCheckoutRecordSchema,
-  type CheckpointRecord,
-  type PendingCheckoutRecord,
-} from '../shared/schema/records.ts'
+import { checkpointRecordSchema, type CheckpointRecord } from '../shared/schema/records.ts'
 import {
   externalToolCallOfTimelineRecord,
   externalToolResultOfTimelineRecord,
@@ -32,19 +28,63 @@ import {
   externalToolResultSchema,
 } from '../shared/schema/external-tools.ts'
 
-export type { CheckpointRecord, PendingCheckoutRecord, TimelineRecord }
+export type { CheckpointRecord, TimelineRecord }
 export type { TimelineViewEntry }
 export type { ExternalToolCall, ExternalToolResult, ExternalToolView }
 export { TIMELINE_RECORD }
 
 export const CHECKPOINT_RECORD = 'plugin:agent-hub/checkpoint'
-export const PENDING_CHECKOUT_RECORD = 'plugin:agent-hub/pending-checkout'
+const FORGE_WORKTREE_RECORD = 'plugin:client-ui-forge/worktree'
+const WORKTREE_CREATED_RECORD = 'plugin:worktree/created'
+
+const createdWorktreeSchema = z.object({
+  path: z.string().min(1),
+  branch: z.string().min(1),
+  baseCommit: z.string().min(1),
+  repositoryRoot: z.string().min(1),
+}).strict()
+
+const forgeWorktreePayloadSchema = z.object({
+  path: z.string().min(1),
+  branch: z.string().min(1),
+  from: z.string().min(1).nullable(),
+  baseCommit: z.string().min(1),
+  repositoryRoot: z.string().min(1),
+}).strict()
+
+const forgeWorktreeRecordSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('request'), from: z.string().min(1).nullable(), name: z.string().min(1).optional() }),
+  z.strictObject({ action: z.literal('cancel') }),
+  z.strictObject({ action: z.literal('created'), worktree: forgeWorktreePayloadSchema }),
+  z.strictObject({ action: z.literal('restoring') }),
+  z.strictObject({ action: z.literal('restored') }),
+])
+
+export type PendingForgeWorktreeRequest =
+  | { readonly action: 'request'; readonly from: string | null }
+  | { readonly action: 'request'; readonly from: string | null; readonly name: string }
+
+type ForgeWorktreeRecordPayload =
+  | PendingForgeWorktreeRequest
+  | { readonly action: 'cancel' }
+  | {
+    readonly action: 'created'
+    readonly worktree: {
+      readonly path: string
+      readonly branch: string
+      readonly from: string | null
+      readonly baseCommit: string
+      readonly repositoryRoot: string
+    }
+  }
+  | { readonly action: 'restoring' }
+  | { readonly action: 'restored' }
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface PluginRecordMap {
     'plugin:agent-hub/checkpoint': CheckpointRecord
     'plugin:agent-hub/timeline': TimelineRecord
-    'plugin:agent-hub/pending-checkout': PendingCheckoutRecord
+    'plugin:client-ui-forge/worktree': ForgeWorktreeRecordPayload
   }
 }
 
@@ -223,22 +263,53 @@ export class HubRecords {
   }
 }
 
-/** 读取原生 Session 日志里最新一条待创建 Checkout 记录。 */
-export function pendingCheckoutOf(events: readonly SessionEvent[]): PendingCheckoutRecord | undefined {
-  let value: PendingCheckoutRecord | undefined
+/** 按 Forge worktree projection 规则折叠仍有效且尚未创建的工作树请求。 */
+export function pendingForgeWorktreeRequestOf(events: readonly SessionEvent[]): PendingForgeWorktreeRequest | undefined {
+  let request: PendingForgeWorktreeRequest | undefined
+  let created = false
+  let locked = false
+  let stepped = false
   for (const event of events) {
+    if (event.type === 'turn/start') {
+      locked = true
+      continue
+    }
+    if (event.type === 'step/start') {
+      stepped = true
+      continue
+    }
     const record = pluginRecordOf(event)
-    if (record?.type !== PENDING_CHECKOUT_RECORD) continue
-    const parsed = parseSchema(pendingCheckoutRecordSchema, record.data, recordSubject(PENDING_CHECKOUT_RECORD, record.seq))
-    value = parsed
+    if (record?.type === WORKTREE_CREATED_RECORD) {
+      if (created || stepped || request === undefined) continue
+      if (createdWorktreeSchema.safeParse(record.data).success) created = true
+      continue
+    }
+    if (record?.type !== FORGE_WORKTREE_RECORD) continue
+    const parsed = forgeWorktreeRecordSchema.safeParse(record.data)
+    if (!parsed.success) continue
+    const data = parsed.data
+    switch (data.action) {
+      case 'request':
+        if (locked || created) break
+        request = data.name === undefined
+          ? { action: 'request', from: data.from }
+          : { action: 'request', from: data.from, name: data.name }
+        break
+      case 'cancel':
+        if (!locked && !created && request !== undefined) request = undefined
+        break
+      case 'created':
+        if (!created && !stepped && request !== undefined) created = true
+        break
+      default:
+        break
+    }
   }
-  return value
+  return !locked && !stepped && !created ? request : undefined
 }
 
-/** 追加一条待创建 Checkout 记录，后续读取以最新一条为准。 */
-export function appendPendingCheckout(session: Session, record: PendingCheckoutRecord): void {
-  const parsed = parseSchema(pendingCheckoutRecordSchema, record, recordSubject(PENDING_CHECKOUT_RECORD, session.seq))
-  appendPluginRecord(session, PENDING_CHECKOUT_RECORD, parsed)
+export function appendForgeWorktreeRequest(session: Session, request: PendingForgeWorktreeRequest): void {
+  appendPluginRecord(session, FORGE_WORKTREE_RECORD, request)
 }
 
 export function checkpointsOf(events: readonly SessionEvent[]): CheckpointRecord[] {

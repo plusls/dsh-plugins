@@ -7,7 +7,6 @@ import * as StorageSqlite from '@deepseek-ai/dsh-storage-sqlite'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 import { AgentHubService } from './service.ts'
 
-export { AgentHubService } from './service.ts'
 export * from './service.ts'
 export * from '../shared/contract.ts'
 export * from './shared-skill.ts'

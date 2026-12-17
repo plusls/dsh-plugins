@@ -15,6 +15,7 @@ import {
   type HubPendingCheckoutView,
   type HubState,
 } from './api.ts'
+import { errorText } from '../shared/error-text.ts'
 
 export interface HubDataState {
   readonly sessions: SessionListState
@@ -75,10 +76,6 @@ function selectSessionDirectory(state: SessionListState, sessionId: SessionId): 
   return projectedString(state.projectionsBySession[sessionId]?.values, 'workingDirectory')
     ?? projectedString(state.byId[sessionId]?.projectionValues, 'workingDirectory')
     ?? state.byId[sessionId]?.cwd
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 interface HubStateSnapshot {

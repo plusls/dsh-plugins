@@ -48,6 +48,7 @@ import { HarnessConnection } from './harness-connection.ts'
 import {
   type HarnessAdapter,
   type HarnessAttachments,
+  type HarnessCapabilities,
   type HarnessCatalog,
   type HarnessConfigChanges,
   type HarnessConfigState,
@@ -61,8 +62,22 @@ import {
   type HarnessToolResult,
   type HarnessToolServer,
 } from '../shared/contract.ts'
+import { errorText } from '../shared/error-text.ts'
 
 export { TOOL_CLAIM_TIMEOUT_MS } from './tool-claims.ts'
+
+export type HubCheckoutBinding =
+  | { readonly kind: 'checkout'; readonly checkoutId: string }
+  | { readonly kind: 'pending' }
+
+interface PendingHubAgentState {
+  readonly adapterType: string
+  readonly adapterId: string
+  readonly origin: SessionOrigin
+  readonly createdAt: number
+  config: SessionAdapterConfig
+  resumeHandle: HarnessPersistence | undefined
+}
 
 interface LaunchPrompt {
   readonly prompt: string
@@ -78,7 +93,8 @@ export interface HubAgentInit {
   readonly adapterInfo: RegisteredAdapterInfo
   readonly origin: HarnessLaunchOrigin
   readonly relations: HubRelations
-  readonly checkoutId: string
+  readonly binding: HubCheckoutBinding
+  readonly ensureCheckout: (sessionId: string, session: Session) => Promise<void>
   /** 仅新建 Session 时提供；恢复已有 Session 时状态已在 SQLite 中。 */
   readonly sessionOrigin?: SessionOrigin
   readonly initialConfig?: SessionAdapterConfig
@@ -88,10 +104,6 @@ export interface HubAgentInit {
   readonly attachments: HarnessAttachments
   readonly initialEvents: readonly SessionEvent[]
   readonly requestedSelection?: { readonly model?: string; readonly reasoningEffort?: string }
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 export class HubAgent implements Agent {
@@ -108,7 +120,10 @@ export class HubAgent implements Agent {
   private readonly records: HubRecords
   private readonly persistence: HubPersistence
   private readonly relations: HubRelations
-  private readonly checkoutId: string
+  private binding: HubCheckoutBinding
+  private pendingState: PendingHubAgentState | undefined
+  private readonly ensureCheckout: (sessionId: string, session: Session) => Promise<void>
+  private stateTail: Promise<void> = Promise.resolve()
   private readonly sessionOrigin: SessionOrigin | undefined
   private readonly origin: HarnessLaunchOrigin
   private readonly initialConfig: SessionAdapterConfig | undefined
@@ -139,7 +154,8 @@ export class HubAgent implements Agent {
     this.adapter = init.adapter
     this.adapterInfo = init.adapterInfo
     this.relations = init.relations
-    this.checkoutId = init.checkoutId
+    this.binding = init.binding
+    this.ensureCheckout = init.ensureCheckout
     this.sessionOrigin = init.sessionOrigin
     this.origin = init.origin
     this.initialConfig = init.initialConfig
@@ -154,7 +170,10 @@ export class HubAgent implements Agent {
       selection => { this.validateModelSelection(selection) })
     this.inbox = new HubInbox(init.session, init.initialEvents, this.dispatch)
     this.records = new HubRecords(init.session, init.initialEvents)
-    this.persistence = new HubPersistence(this.relations, String(this.id))
+    this.persistence = new HubPersistence({
+      read: async () => await this.readResumeHandle(),
+      write: async state => { await this.writeResumeHandle(state) },
+    })
     this.tools = init.tools
     const interactions = new HubInteractions(this, this.ctx, () => this.turnDriver.activeSignal(), this.lifetime.signal)
     this.connection = new HarnessConnection({
@@ -205,6 +224,7 @@ export class HubAgent implements Agent {
       },
       acceptSessionInfo: async info => { await this.acceptSessionInfo(info) },
       applyHarnessWorkingDirectory: async cwd => { await this.applyHarnessWorkingDirectory(cwd) },
+      prepareFirstTurnHarness: async signal => await this.prepareFirstTurnHarness(signal),
       takeCommandInput: messages => this.takeCommandInput(messages),
       refreshCommands: async () => { await this.refreshCommands() },
     })
@@ -240,25 +260,156 @@ export class HubAgent implements Agent {
     return this.adapter.id
   }
 
+  get adapterType(): string {
+    return this.adapter.type
+  }
+
+  get harnessCapabilities(): HarnessCapabilities {
+    return this.adapterInfo.capabilities
+  }
+
+  isPendingCheckout(): boolean {
+    return this.binding.kind === 'pending'
+  }
+
+  private serializeState<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.stateTail.then(task, task)
+    this.stateTail = next.then(() => undefined, () => undefined)
+    return next
+  }
+
   private adapterConfig(): SessionAdapterConfig {
+    if (this.binding.kind === 'pending') return this.pendingState?.config ?? { providerOptions: {} }
     return this.relations.adapterConfigOf(String(this.id))
+  }
+
+  private async writeAdapterConfig(config: SessionAdapterConfig): Promise<void> {
+    await this.serializeState(async () => {
+      if (this.binding.kind === 'pending') {
+        if (this.pendingState === undefined) throw new Error('pending Hub Session has no in-memory state: ' + String(this.id))
+        this.pendingState.config = config
+        return
+      }
+      await this.relations.writeAdapterConfig(String(this.id), config)
+    })
+  }
+
+  private async readResumeHandle(): Promise<HarnessPersistence | undefined> {
+    if (this.binding.kind === 'pending') return this.pendingState?.resumeHandle
+    return this.relations.resumeHandleOf(String(this.id))
+  }
+
+  private async writeResumeHandle(state: HarnessPersistence): Promise<void> {
+    await this.serializeState(async () => {
+      if (this.binding.kind === 'pending') {
+        if (this.pendingState === undefined) throw new Error('pending Hub Session has no in-memory state: ' + String(this.id))
+        this.pendingState.resumeHandle = state
+        return
+      }
+      await this.relations.writeResumeHandle(String(this.id), state)
+    })
+  }
+
+  private async clearResumeHandle(): Promise<void> {
+    await this.serializeState(async () => {
+      if (this.binding.kind === 'pending') {
+        if (this.pendingState !== undefined) this.pendingState.resumeHandle = undefined
+        return
+      }
+      await this.relations.deleteResumeHandle(String(this.id))
+    })
   }
 
   async initializeSessionRecord(): Promise<void> {
     if (this.sessionOrigin !== undefined) {
-      await this.relations.writeAdapterSession(String(this.id), {
-        checkoutId: this.checkoutId,
-        adapterType: this.adapter.type,
-        adapterId: this.adapter.id,
-        origin: this.sessionOrigin,
-        createdAt: this.session.header.createdAt,
-      })
-      await this.relations.writeAdapterConfig(String(this.id), this.initialConfig ?? { providerOptions: {} })
+      const config = this.initialConfig ?? { providerOptions: {} }
+      if (this.binding.kind === 'checkout') {
+        await this.relations.writeAdapterSession(String(this.id), {
+          checkoutId: this.binding.checkoutId,
+          adapterType: this.adapter.type,
+          adapterId: this.adapter.id,
+          origin: this.sessionOrigin,
+          createdAt: this.session.header.createdAt,
+        })
+        await this.relations.writeAdapterConfig(String(this.id), config)
+      } else {
+        this.pendingState = {
+          adapterType: this.adapter.type,
+          adapterId: this.adapter.id,
+          origin: this.sessionOrigin,
+          createdAt: this.session.header.createdAt,
+          config,
+          resumeHandle: this.initialPersistence,
+        }
+      }
     }
     validateLaunchConfig(this.adapterConfig())
-    if (this.initialPersistence !== undefined) {
+    if (this.initialPersistence !== undefined && this.binding.kind === 'checkout') {
       await this.relations.writeResumeHandle(String(this.id), this.initialPersistence)
     }
+  }
+
+  /** 首条消息进入首轮后完成建组入库；目录变化时释放旧空壳，让后续 ensure 以 create 语义重新打开。 */
+  async prepareFirstTurnHarness(signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted()
+    if (this.binding.kind === 'pending') await this.ensureCheckout(String(this.id), this.session)
+    const openedDirectory = this.connection.openedDirectory()
+    if (openedDirectory === undefined || openedDirectory === this.currentCwd()) return false
+    await this.connection.reopenForReconnect()
+    this.appliedSelection = undefined
+    await this.clearResumeHandle()
+    return true
+  }
+
+  /** 将内存待建会话连同配置与初始句柄一次性写入 SQLite；必须已有真实 Checkout。 */
+  async bindCheckout(checkoutId: string): Promise<void> {
+    await this.serializeState(async () => {
+      if (this.binding.kind === 'checkout') {
+        if (this.binding.checkoutId === checkoutId) return
+        throw new Error('session ' + String(this.id) + ' already belongs to checkout ' + this.binding.checkoutId)
+      }
+      const state = this.pendingState
+      if (state === undefined) throw new Error('pending Hub Session has no in-memory state: ' + String(this.id))
+      const openedDirectory = this.connection.openedDirectory()
+      const dropResumeHandle = openedDirectory !== undefined && openedDirectory !== this.currentCwd()
+      const snapshot: PendingHubAgentState = {
+        ...state,
+        config: { ...state.config, providerOptions: { ...state.config.providerOptions } },
+        resumeHandle: state.resumeHandle,
+      }
+      if (dropResumeHandle) state.resumeHandle = undefined
+      try {
+        await this.relations.writeAdapterSession(String(this.id), {
+          checkoutId,
+          adapterType: state.adapterType,
+          adapterId: state.adapterId,
+          origin: state.origin,
+          createdAt: state.createdAt,
+        })
+        await this.relations.writeAdapterConfig(String(this.id), state.config)
+        if (!dropResumeHandle && state.resumeHandle !== undefined) {
+          await this.relations.writeResumeHandle(String(this.id), state.resumeHandle)
+        }
+        this.binding = { kind: 'checkout', checkoutId }
+        this.pendingState = undefined
+      } catch (error: unknown) {
+        let cleanupError: unknown
+        try {
+          await this.relations.unbindSessionCheckout(String(this.id))
+        } catch (caught: unknown) {
+          cleanupError = caught
+        }
+        this.pendingState = snapshot
+        if (cleanupError !== undefined) {
+          throw new AggregateError(
+            [error, cleanupError],
+            'failed to bind checkout and clean partial session state',
+            { cause: error },
+          )
+        }
+        throw error
+      }
+    })
   }
 
   /** 打开原生会话，读取当前配置与目录，并让 Session 的选择记录与目录自洽。 */
@@ -268,7 +419,7 @@ export class HubAgent implements Agent {
     const prepared = await this.assembleLaunchPrompt(selection, signal)
     this.toolHost.setFallbackStep(prepared.toolStep)
     await this.connection.ensure(prepared.prompt, this.requestedSelection)
-    await this.reconcileModelSelection()
+    await this.reconcileModelSelection(true)
     const capabilities = this.connection.capabilities
     if (capabilities.commands || capabilities.skills) await this.commands.refresh()
   }
@@ -328,13 +479,14 @@ export class HubAgent implements Agent {
     }
   }
 
-  private async reconcileModelSelection(): Promise<void> {
+  private async reconcileModelSelection(useStartupSelection: boolean): Promise<void> {
     const config = this.sessionConfig
     const catalog = this.sessionCatalog
     if (config === undefined || catalog === undefined) throw new Error('harness session info is unavailable')
+    const requestedSelection = useStartupSelection ? this.requestedSelection : undefined
     const recorded = this.model.current()
     if (recorded === undefined) {
-      const requested = this.requestedSelection
+      const requested = requestedSelection
       if (requested?.model !== undefined && config.model !== requested.model) {
         throw new Error('session config model does not match the requested model')
       }
@@ -357,13 +509,13 @@ export class HubAgent implements Agent {
     if (recorded.provider !== this.providerId) {
       throw new Error('session model provider does not match the harness adapter')
     }
-    if (this.requestedSelection !== undefined) {
+    if (requestedSelection !== undefined) {
       const desired: ModelSelection = {
         provider: this.providerId,
-        model: this.requestedSelection.model ?? recorded.model,
-        ...this.requestedSelection.reasoningEffort !== undefined
-          ? { reasoningEffort: brandString<ReasoningEffortId>(this.requestedSelection.reasoningEffort) }
-          : this.requestedSelection.model === undefined && recorded.reasoningEffort !== undefined
+        model: requestedSelection.model ?? recorded.model,
+        ...requestedSelection.reasoningEffort !== undefined
+          ? { reasoningEffort: brandString<ReasoningEffortId>(requestedSelection.reasoningEffort) }
+          : requestedSelection.model === undefined && recorded.reasoningEffort !== undefined
             ? { reasoningEffort: recorded.reasoningEffort }
             : {},
       }
@@ -455,7 +607,7 @@ export class HubAgent implements Agent {
     const current = this.adapterConfig()
     if (current.mode === next.mode
       && JSON.stringify(current.providerOptions) === JSON.stringify(next.providerOptions)) return
-    await this.relations.writeAdapterConfig(String(this.id), next)
+    await this.writeAdapterConfig(next)
   }
 
   private selectionFromConfig(config: HarnessConfigState): ModelSelection {

@@ -147,8 +147,8 @@ export class SessionOperations {
   }
 
   listAgents(): HubAgentSummary[] {
-    return this.publisherLiveAgents().map(({ hub, createdBy }) =>
-      hubAgentSummaryOf(hub, this.deps.relations, createdBy))
+    return this.publisherLiveAgents().flatMap(({ hub, createdBy }) =>
+      hub.isPendingCheckout() ? [] : [hubAgentSummaryOf(hub, this.deps.relations, createdBy)])
   }
 
   private publisherLiveAgents(): { hub: HubAgent; createdBy: string | undefined }[] {
@@ -556,21 +556,16 @@ export class SessionOperations {
     const id = brandString<SessionId>(sessionId)
     this.ensureHubSessionId(sessionId)
     const { events } = await readStoredSession(this.ctx, id)
-    const record = this.deps.relations.sessionRecord(sessionId)
-    if (record === undefined || record.adapter_id === null) {
-      throw new Error('session has no Agent Hub record: ' + sessionId)
-    }
-    const boundCheckout = requireSessionCheckout(this.deps.relations, sessionId)
-    const entry = this.deps.adapters.require(record.adapter_id)
     const live = this.deps.publisher.hubAgent(id)
     if (live !== undefined) {
       const info = await live.refreshSessionInfo()
       const current = live.model.current()
       if (current === undefined) throw new Error('session has no recorded model selection')
+      const boundCheckout = this.deps.relations.checkoutOfSession(sessionId)
       return {
         sessionId,
-        adapterId: record.adapter_id,
-        checkoutId: boundCheckout.id,
+        adapterId: live.adapterId,
+        ...boundCheckout === undefined ? {} : { checkoutId: boundCheckout.id },
         status: live.status,
         selection: {
           model: current.model,
@@ -578,11 +573,17 @@ export class SessionOperations {
         },
         config: info.config,
         catalog: info.catalog,
-        capabilities: entry.info.capabilities,
+        capabilities: live.harnessCapabilities,
         checkpoints: live.checkpoints().map(checkpoint => checkpoint.eventSeq),
         timeline: timelineOf(events),
       }
     }
+    const record = this.deps.relations.sessionRecord(sessionId)
+    if (record === undefined || record.adapter_id === null) {
+      throw new Error('session has no Agent Hub record: ' + sessionId)
+    }
+    const boundCheckout = requireSessionCheckout(this.deps.relations, sessionId)
+    const entry = this.deps.adapters.require(record.adapter_id)
     const selection = recordedSelection(events)
     if (selection === undefined) throw new Error('session has no recorded model selection')
     return {

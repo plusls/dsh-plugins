@@ -5,6 +5,7 @@ import type { HarnessAdapter, HarnessCapabilities } from '../shared/contract.ts'
 import { harnessProviderId } from '../shared/contract.ts'
 import { HubLlmAdapter } from './model-catalog.ts'
 import { validateAdapter, validateStatus, type RegisteredAdapterInfo } from './models.ts'
+import { errorText } from '../shared/error-text.ts'
 
 export interface AdapterEntry {
   readonly adapter: HarnessAdapter
@@ -18,10 +19,6 @@ export interface AdapterView {
   readonly displayName?: string | undefined
   readonly status: import('../shared/contract.ts').HarnessStatus
   readonly capabilities: HarnessCapabilities
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 export class AdapterRegistry {

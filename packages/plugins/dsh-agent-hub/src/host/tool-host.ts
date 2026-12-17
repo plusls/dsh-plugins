@@ -7,6 +7,7 @@ import type { ContentBlock, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import type { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import type { HarnessToolCall, HarnessToolDefinition, HarnessToolResult } from '../shared/contract.ts'
+import { errorText } from '../shared/error-text.ts'
 
 /** 读取当前活动 step 所需字段；ToolHost 不接触 turn 的 phase/closed 状态。 */
 export interface ToolTurn {
@@ -34,10 +35,6 @@ export type ToolHostDescriptor = HarnessToolDefinition
 export type ToolHostOutcome = HarnessToolResult
 
 const CHECKOUT_MUTATING_TOOLS = new Set(['enter_worktree', 'exit_worktree'])
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
 
 export class HubToolHost {
   private fallbackToolStep: ToolStep | undefined

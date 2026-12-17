@@ -8,6 +8,7 @@ import { selectHubModel } from './api.ts'
 import { ComposerMenu, type ComposerMenuSection, type ComposerSelectOption } from './ComposerSelect.tsx'
 import { COMPOSER_STYLES } from './styles.ts'
 import { useHubSessionState } from './useHubSession.ts'
+import { errorText } from '../shared/error-text.ts'
 
 export type HubModelSelectProps =
   & PropsRuntime<'conversation.input.model'>
@@ -17,10 +18,6 @@ export type HubModelSelectProps =
 interface ModelSelectionRequest {
   readonly model: string
   readonly reasoningEffort?: string
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 /** 切模型时优先使用目标模型的默认推理强度；未声明默认时交给 adapter 决定。 */

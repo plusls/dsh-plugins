@@ -1364,7 +1364,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       expect((await ctx.agentHub.describe()).pendingCheckouts).toEqual([])
       expect(attached).toContain(pending.sessionId)
       const events = await storedEvents(ctx, pending.sessionId)
-      expect(pluginRecords(events, 'plugin:agent-hub/pending-checkout').length).toBeGreaterThanOrEqual(2)
+      expect(pluginRecords(events, 'plugin:agent-hub/pending-checkout')).toEqual([])
     } finally {
       await handleRef.current?.dispose()
       await ctx.fiber.dispose()

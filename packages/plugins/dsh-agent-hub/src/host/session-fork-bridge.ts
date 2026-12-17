@@ -3,6 +3,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
 import type { SessionForkRequestLike, SessionForkValueLike } from './ambient.ts'
+import { methodOf, replaceInstanceMethod } from './prototype-method.ts'
 
 export interface SessionForkRouter {
   forkHubSession: (request: SessionForkRequestLike) => Promise<SessionForkValueLike>
@@ -19,21 +20,11 @@ function isSessionForkMethod(value: unknown): value is SessionForkMethod {
   return typeof value === 'function'
 }
 
-function forkMethodOf(controller: object): SessionForkMethod | undefined {
-  let cursor: object | null = controller
-  while (cursor !== null) {
-    const descriptor = Object.getOwnPropertyDescriptor(cursor, 'fork')
-    if (descriptor !== undefined) return isSessionForkMethod(descriptor.value) ? descriptor.value : undefined
-    cursor = Object.getPrototypeOf(cursor)
-  }
-  return undefined
-}
-
 export function installSessionForkBridge(ctx: Context, router: SessionForkRouter): () => void {
   const controller: unknown = ctx.get('sessionController')
   if (typeof controller !== 'object' || controller === null) return () => {}
-  const originalFork = forkMethodOf(controller)
-  if (originalFork === undefined) return () => {}
+  const originalFork = methodOf(controller, 'fork')
+  if (!isSessionForkMethod(originalFork)) return () => {}
   const target = controller as ForkableController
   const fork = async (request: SessionForkRequestLike): Promise<SessionForkValueLike> => {
     const sourceId = String(request.sessionId)
@@ -42,8 +33,5 @@ export function installSessionForkBridge(ctx: Context, router: SessionForkRouter
     await router.bindForkedSession(sourceId, String(value.sessionId))
     return value
   }
-  target.fork = fork
-  return () => {
-    if (target.fork === fork) target.fork = originalFork
-  }
+  return replaceInstanceMethod(target, 'fork', fork)
 }

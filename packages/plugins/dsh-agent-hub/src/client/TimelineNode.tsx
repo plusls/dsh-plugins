@@ -21,6 +21,7 @@ import type { JsonValue } from '../shared/schema/common.ts'
 import { hubSessionAdapter, useHubStateSnapshot } from './hub-data.ts'
 import {
   externalToolDisplayModel,
+  unreachable,
   type ExternalToolDisplayModel,
 } from './tool-display.ts'
 import {
@@ -29,10 +30,6 @@ import {
   type AdapterCustomNodeEvent,
 } from './timeline.ts'
 import { EXTERNAL_TOOL_STYLES } from './styles.ts'
-
-function unreachable(value: never): never {
-  throw new Error('unreachable external tool value: ' + JSON.stringify(value))
-}
 
 function iconOf(kind: ExternalToolCall['kind']): ReactNode {
   switch (kind) {

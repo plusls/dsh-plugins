@@ -1,6 +1,7 @@
 /** Hub Session 生命周期：创建、恢复、fork、revert、导入与 live Agent 句柄管理。 */
 
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { randomUUID } from 'node:crypto'
 import type {
   AgentHandle,
   CreateAgentFromDataOptions,
@@ -9,6 +10,7 @@ import type {
 import {
   SESSION_FORMAT_VERSION,
   SessionSeq,
+  type SessionEvent,
   type SessionHeader,
   type SessionId,
 } from '@deepseek-ai/dsh-session'
@@ -16,7 +18,7 @@ import type { SessionData, SessionDataCreateOptions } from '@deepseek-ai/dsh-ses
 import type { Context } from '@deepseek-ai/cordis'
 import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
 import type { AdapterEntry } from './adapter-registry.ts'
-import type { SessionForkRequestLike, SessionForkValueLike, PresetServiceLike } from './ambient.ts'
+import { isSessionControllerLike, type SessionForkRequestLike, type SessionForkValueLike, type PresetServiceLike, type WorkspaceLike } from './ambient.ts'
 import { CheckoutSessions } from './checkout-sessions.ts'
 import { runCheckoutBootstrap } from './checkout-bootstrap.ts'
 import {
@@ -38,10 +40,10 @@ import {
   validatePersistence,
   validateSessionSummaries,
 } from './models.ts'
-import { checkpointsOf } from './records.ts'
+import { appendForgeWorktreeRequest, checkpointsOf, pendingForgeWorktreeRequestOf } from './records.ts'
 import type { CheckoutRecord } from '../shared/schema/storage.ts'
 import type { HubAgent } from './agent.ts'
-import type { HubAgentSummary, HubSessionState } from '../shared/schema/hub.ts'
+import type { HubAgentSummary, HubSessionAdapter, HubSessionState } from '../shared/schema/hub.ts'
 import { readStoredSession } from './session-snapshot.ts'
 import { sessionDirectoryFrom } from './session-directory.ts'
 import { SessionOperations } from './session-operations.ts'
@@ -73,6 +75,7 @@ import {
   type StartBlankHubAgentOptions,
   type StartHubAgentOptions,
 } from './session-lifecycle-support.ts'
+import type { PendingCheckoutRecord } from './pending-checkouts.ts'
 
 export { canonicalExistingDirectory }
 export type {
@@ -91,6 +94,10 @@ export type {
   StartHubAgentOptions,
 } from './session-lifecycle-support.ts'
 
+type PendingReplacementTarget =
+  | { readonly kind: 'hub'; readonly sessionId: SessionId; readonly handle: HubHandle }
+  | { readonly kind: 'native'; readonly sessionId: SessionId }
+
 export class SessionLifecycle {
   private readonly publisher: LiveAgentPublisher
   private readonly checkoutSessions: CheckoutSessions
@@ -106,6 +113,7 @@ export class SessionLifecycle {
       ctx: deps.ctx,
       adapters: deps.adapters,
       relations: deps.relations,
+      ensureCheckout: deps.ensureCheckout,
       emitAgentsChanged: deps.emitAgentsChanged,
       attachSessionToCheckout: (checkout, sessionId) => this.checkoutSessions.attachSessionToCheckout(checkout, sessionId),
     })
@@ -123,6 +131,10 @@ export class SessionLifecycle {
         })
       },
     })
+  }
+
+  listUnboundAdapterSessions(): HubSessionAdapter[] {
+    return this.publisher.listUnboundAdapterSessions()
   }
 
   private get ctx(): Context {
@@ -200,7 +212,7 @@ export class SessionLifecycle {
       const presetId = await this.resolvePresetId(options.agentPreset)
       handle = await this.publisher.publishCreated({
         entry,
-        checkoutId: checkout.record.id,
+        binding: { kind: 'checkout', checkoutId: checkout.record.id },
         sessionId,
         cwd: headerCwd,
         workingDirectory: checkout.record.path,
@@ -234,7 +246,7 @@ export class SessionLifecycle {
       const presetId = await this.resolvePresetId(options.agentPreset)
       handle = await this.publisher.publishCreated({
         entry,
-        checkoutId: checkout.id,
+        binding: { kind: 'checkout', checkoutId: checkout.id },
         sessionId,
         cwd: headerCwd,
         workingDirectory: options.workingDirectory ?? checkout.path,
@@ -258,17 +270,18 @@ export class SessionLifecycle {
   ): Promise<HubAgentSummary | undefined> {
     const archived = new Set((this.ctx.get('workspaceRegistry')?.archivedSessionIds ?? []).map(String))
     for (const sessionId of this.deps.relations.sessionIdsOfCheckout(checkout.id)) {
-      if (!sessionId.startsWith(HUB_SESSION_PREFIX + adapterId + '-')) continue
       if (archived.has(sessionId)) continue
       const id = brandString<SessionId>(sessionId)
       const live = this.hubAgent(id)
       if (live !== undefined) {
+        if (live.adapterId !== adapterId) continue
         const boundary = this.ctx.agents.turnBoundaryOf(live.session)
         if (boundary.openTurnStartSeq === null && boundary.lastTurn === 0) {
           return hubAgentSummaryOf(live, this.deps.relations, undefined)
         }
         continue
       }
+      if (this.deps.relations.sessionRecord(sessionId)?.adapter_id !== adapterId) continue
       const { events } = await readStoredSession(this.ctx, id, signal)
       if (events.some(event => event.type === 'turn/start')) continue
       const selection = recordedSelection(events)
@@ -289,29 +302,38 @@ export class SessionLifecycle {
    */
   async replaceBlankRuntime(options: ReplaceBlankRuntimeOptions): Promise<{ readonly sessionId: string }> {
     const oldId = brandString<SessionId>(options.sessionId)
-    const checkout = requireSessionCheckout(this.deps.relations, options.sessionId)
-    if (checkout.archived) throw new Error('checkout is archived: ' + checkout.id)
+    const relations = this.deps.relations
+    const checkout = relations.checkoutOfSession(options.sessionId)
+    const pending = checkout === undefined ? this.deps.pendingCheckouts.get(options.sessionId) : undefined
+    if (checkout === undefined && pending === undefined) {
+      throw new Error('session has no checkout binding or pending checkout: ' + options.sessionId)
+    }
+    if (checkout?.archived === true) throw new Error('checkout is archived: ' + checkout.id)
     const { data, events } = await readStoredSession(this.ctx, oldId)
     const header = data.header
     if (header.origin === 'subagent' || header.origin === 'side') {
       throw new TypeError('only a main Session can switch runtime')
     }
-    const current = sessionDirectoryFrom(this.ctx.get('workingDirectory'), header, events, this.ctx.sessions.get(oldId))
-    if (current === undefined) throw new TypeError('session has no working directory: ' + options.sessionId)
     if (events.some(event => event.type === 'turn/start')) {
       throw new TypeError('runtime is fixed once a Session has started a turn')
     }
+    if (checkout === undefined) {
+      if (pending === undefined) throw new Error('session has no pending checkout: ' + options.sessionId)
+      return await this.replacePendingBlankRuntime(oldId, pending, options, events)
+    }
+    const current = sessionDirectoryFrom(this.ctx.get('workingDirectory'), header, events, this.ctx.sessions.get(oldId))
+    if (current === undefined) throw new TypeError('session has no working directory: ' + options.sessionId)
     const oldIsHub = options.sessionId.startsWith(HUB_SESSION_PREFIX)
     const target = await this.replaceBlankTarget(oldId, checkout, oldIsHub, options, current)
     if (target === undefined) return { sessionId: options.sessionId }
-    const oldState = this.deps.relations.sessionStateSnapshot(options.sessionId)
+    const oldState = relations.sessionStateSnapshot(options.sessionId)
     try {
-      await this.deps.relations.unbindSessionCheckout(options.sessionId)
+      await relations.unbindSessionCheckout(options.sessionId)
       await this.archiveReplacedSession(oldId)
     } catch (error: unknown) {
       const errors: unknown[] = [error]
       try {
-        if (oldState !== undefined) await this.deps.relations.restoreSessionState(options.sessionId, oldState)
+        if (oldState !== undefined) await relations.restoreSessionState(options.sessionId, oldState)
       } catch (bindingError: unknown) {
         errors.push(bindingError)
       }
@@ -328,6 +350,130 @@ export class SessionLifecycle {
     }
     if (oldIsHub) await this.disposeHubHandle(oldId)
     return { sessionId: String(target.sessionId) }
+  }
+
+  private async replacePendingBlankRuntime(
+    oldId: SessionId,
+    pending: PendingCheckoutRecord,
+    options: ReplaceBlankRuntimeOptions,
+    events: readonly SessionEvent[],
+  ): Promise<{ readonly sessionId: string }> {
+    const registry = this.ctx.get('workspaceRegistry')
+    const workspace = registry?.list().find(candidate => candidate.id === pending.workspaceId)
+    if (workspace === undefined) throw new TypeError('unknown workspace ' + pending.workspaceId)
+    await canonicalExistingDirectory(workspace.path)
+    const oldIsHub = String(oldId).startsWith(HUB_SESSION_PREFIX)
+    const currentAdapterId = oldIsHub ? this.hubAgent(oldId)?.adapterId : undefined
+    if (oldIsHub && currentAdapterId === undefined) throw new Error('pending Hub Session is not live: ' + String(oldId))
+    if (!oldIsHub && options.runtime.kind === 'native') return { sessionId: options.sessionId }
+    if (oldIsHub && options.runtime.kind === 'hub' && options.runtime.adapterId === currentAdapterId) {
+      return { sessionId: options.sessionId }
+    }
+    const target: PendingReplacementTarget = options.runtime.kind === 'hub'
+      ? { kind: 'hub', ...(await this.createPendingBlankHubSession(workspace, options.runtime, options.signal)) }
+      : { kind: 'native', sessionId: await this.createPendingNativeSession(workspace.id) }
+    const migratedPending = this.deps.pendingCheckouts.get(options.sessionId)
+    if (migratedPending === undefined) {
+      await this.cleanupPendingReplacement(target)
+      throw new Error('pending checkout state disappeared during runtime switch: ' + options.sessionId)
+    }
+    try {
+      const request = pendingForgeWorktreeRequestOf(events)
+      if (request !== undefined) {
+        const targetSession = this.ctx.sessions.get(target.sessionId)
+        if (targetSession === undefined) throw new Error('replacement session is not live: ' + String(target.sessionId))
+        appendForgeWorktreeRequest(targetSession, request)
+        await this.ctx.sessions.flush(targetSession)
+      }
+      this.deps.pendingCheckouts.delete(options.sessionId)
+      this.deps.pendingCheckouts.set(String(target.sessionId), migratedPending)
+      await this.archiveReplacedSession(oldId)
+    } catch (error: unknown) {
+      this.deps.pendingCheckouts.delete(String(target.sessionId))
+      this.deps.pendingCheckouts.set(options.sessionId, migratedPending)
+      const errors: unknown[] = [error]
+      try {
+        await this.cleanupPendingReplacement(target)
+      } catch (cleanupError: unknown) {
+        errors.push(cleanupError)
+      }
+      if (errors.length === 1) throw error
+      throw new AggregateError(errors, 'runtime replacement failed and cleanup also failed', { cause: error })
+    }
+    if (oldIsHub) await this.disposeHubHandle(oldId)
+    return { sessionId: String(target.sessionId) }
+  }
+
+  private async createPendingBlankHubSession(
+    workspace: WorkspaceLike,
+    runtime: Extract<ReplaceBlankRuntimeOptions['runtime'], { kind: 'hub' }>,
+    signal?: AbortSignal,
+  ): Promise<{ readonly sessionId: SessionId; readonly handle: HubHandle }> {
+    const entry = this.deps.adapters.require(runtime.adapterId)
+    await this.deps.adapters.assertAvailable(entry)
+    const config = runtime.config === undefined ? undefined : validateLaunchConfig(runtime.config)
+    const sessionId = newSessionId(entry.adapter.id)
+    let handle: HubHandle | undefined
+    try {
+      const presetId = await this.resolvePresetId(runtime.agentPreset)
+      handle = await this.publisher.publishCreated({
+        entry,
+        binding: { kind: 'pending' },
+        sessionId,
+        cwd: workspace.path,
+        workingDirectory: workspace.path,
+        origin: { kind: 'create' },
+        presetId,
+        config,
+        requestedSelection: requestedSelectionOf(runtime),
+        signal,
+      })
+      await workspace.attachSession(handle.agent.id)
+      return { sessionId: brandString<SessionId>(String(handle.agent.id)), handle }
+    } catch (error: unknown) {
+      const errors: unknown[] = [error]
+      if (handle !== undefined) {
+        try {
+          await handle.dispose()
+        } catch (cleanupError: unknown) {
+          errors.push(cleanupError)
+        }
+      }
+      try {
+        await this.checkoutSessions.archiveFailedSession(sessionId)
+      } catch (cleanupError: unknown) {
+        errors.push(cleanupError)
+      }
+      if (errors.length === 1) throw error
+      throw new AggregateError(errors, 'pending Hub Session creation failed and cleanup also failed', { cause: error })
+    }
+  }
+
+  /** 在项目 Workspace 下创建尚未绑定 Checkout 的原生 blank Session。 */
+  async createPendingNativeSession(workspaceId: string): Promise<SessionId> {
+    const controller: unknown = this.ctx.get('sessionController')
+    if (!isSessionControllerLike(controller)) throw new TypeError('Host Session controller is unavailable')
+    const requestedId = brandString<SessionId>('session-' + randomUUID())
+    const created = await controller.create({ sessionId: requestedId, workspaceId })
+    return brandString<SessionId>(String(created.sessionId))
+  }
+
+  private async cleanupPendingReplacement(target: PendingReplacementTarget): Promise<void> {
+    const errors: unknown[] = []
+    try {
+      await this.archiveReplacedSession(target.sessionId)
+    } catch (error: unknown) {
+      errors.push(error)
+    }
+    if (target.kind === 'hub') {
+      try {
+        await target.handle.dispose()
+      } catch (error: unknown) {
+        errors.push(error)
+      }
+    }
+    if (errors.length === 1) throw errors[0]
+    if (errors.length > 1) throw new AggregateError(errors, 'failed to clean up replacement session')
   }
 
   /** 生成替换目标；当前运行时已与目标一致时返回 undefined。 */
@@ -478,7 +624,7 @@ export class SessionLifecycle {
       const config = options.config === undefined ? undefined : validateLaunchConfig(options.config)
       handle = await this.publisher.publishCreated({
         entry,
-        checkoutId: checkout.record.id,
+        binding: { kind: 'checkout', checkoutId: checkout.record.id },
         sessionId: childId,
         cwd: headerCwd,
         workingDirectory: checkout.record.path,
@@ -540,7 +686,7 @@ export class SessionLifecycle {
       })
       handle = await this.publisher.publishCreated({
         entry,
-        checkoutId: checkout.record.id,
+        binding: { kind: 'checkout', checkoutId: checkout.record.id },
         sessionId: childId,
         cwd: headerCwd,
         workingDirectory: checkout.record.path,
@@ -595,7 +741,7 @@ export class SessionLifecycle {
     try {
       handle = await this.publisher.publishCreated({
         entry,
-        checkoutId: checkout.id,
+        binding: { kind: 'checkout', checkoutId: checkout.id },
         sessionId: childId,
         cwd: headerCwd,
         workingDirectory: checkout.path,
@@ -660,7 +806,7 @@ export class SessionLifecycle {
       const data = await this.ctx.sessionData.create(header, { ...signalOptions, seed })
       handle = await this.publisher.publishCreated({
         entry,
-        checkoutId: checkout.record.id,
+        binding: { kind: 'checkout', checkoutId: checkout.record.id },
         sessionId,
         cwd: headerCwd,
         workingDirectory: checkout.record.path,
@@ -714,7 +860,7 @@ export class SessionLifecycle {
       adapter: entry.adapter,
       adapterInfo: entry.info,
       providerId: harnessProviderId(entry.adapter.id),
-      checkoutId: checkout.id,
+      binding: { kind: 'checkout', checkoutId: checkout.id },
       origin,
       ...options.agentOptions === undefined ? {} : { baseOptions: options.agentOptions },
       ...options.setup === undefined ? {} : { setup: options.setup },
@@ -750,7 +896,7 @@ export class SessionLifecycle {
         adapter: entry.adapter,
         adapterInfo: entry.info,
         providerId: harnessProviderId(entry.adapter.id),
-        checkoutId: checkout.id,
+        binding: { kind: 'checkout', checkoutId: checkout.id },
         origin,
         ...options.agentOptions === undefined ? {} : { baseOptions: options.agentOptions },
         ...options.setup === undefined ? {} : { setup: options.setup },
@@ -764,7 +910,6 @@ export class SessionLifecycle {
     await runCheckoutBootstrap({
       ctx: this.ctx,
       relations: this.deps.relations,
-      pendingCheckouts: this.deps.pendingCheckouts,
       createCheckout: this.deps.createCheckout,
     })
   }

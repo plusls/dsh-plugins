@@ -6,7 +6,6 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceActiveSessionError, type SessionActivity } from '@deepseek-ai/dsh-workspace'
 import { HubRelations, hubDomainSpec, type CheckoutRecord, type HubDomain } from './relations.ts'
-import { appendPendingCheckout, type PendingCheckoutRecord } from './records.ts'
 import { sessionWorktreeFacts } from './checkout-facts.ts'
 import { sessionDirectoryFrom } from './session-directory.ts'
 import { PendingCheckouts } from './pending-checkouts.ts'
@@ -25,7 +24,7 @@ import type {
   HarnessStatus,
 } from '../shared/contract.ts'
 import { readSharedSkill } from './shared-skill.ts'
-import { isSessionControllerLike, type WorkspaceLike, type WorkspaceRegistryLike } from './ambient.ts'
+import type { WorkspaceLike, WorkspaceRegistryLike } from './ambient.ts'
 import { installRegistryBridge } from './registry-bridge.ts'
 import { AdapterRegistry } from './adapter-registry.ts'
 import { SessionLifecycle } from './session-lifecycle.ts'
@@ -35,6 +34,7 @@ import { installSessionForkBridge } from './session-fork-bridge.ts'
 import type { RegisteredAdapterInfo } from './models.ts'
 import type { HubActionOk, HubCheckoutActivity, HubCheckoutArchivePreview, HubState } from '../shared/schema/hub.ts'
 import { isRecord } from '../shared/schema/common.ts'
+import { readStoredSession } from './session-snapshot.ts'
 import {
   DEFAULT_QUERY_LIMIT,
   MAX_QUERY_LIMIT,
@@ -184,6 +184,7 @@ export class AgentHubService extends Service implements AgentHubLike {
       adapters: this.adapters,
       relations,
       pendingCheckouts: this.pending,
+      ensureCheckout: (sessionId, session) => this.completeCheckoutOnTurnStart(sessionId, session),
       createCheckout: options => this.registerCheckout(options),
       emitAgentsChanged: sessionId => { this.host.ctx.emit('agent-hub/agents-changed', sessionId) },
     })
@@ -211,7 +212,7 @@ export class AgentHubService extends Service implements AgentHubLike {
       const sessionId = String(session.header.id)
       const pending = this.pending.get(sessionId)
       if (pending === undefined && this.relations?.checkoutOfSession(sessionId) !== undefined) return
-      void this.completeCheckoutOnTurnStart(sessionId, session, pending).catch((error: unknown) => {
+      void this.completeCheckoutOnTurnStart(sessionId, session).catch((error: unknown) => {
         this.host.ctx.logger.warn('agentHub: failed to create checkout for session ' + sessionId + ': '
           + (error instanceof Error ? error.message : String(error)))
       })
@@ -462,22 +463,31 @@ export class AgentHubService extends Service implements AgentHubLike {
     if (!registry.list().some(workspace => workspace.id === workspaceId)) {
       throw new TypeError('unknown workspace ' + workspaceId)
     }
-    const existing = this.pending.list().find(entry => entry.workspaceId === workspaceId)
-    if (existing !== undefined) return { sessionId: existing.sessionId }
-    const controller: unknown = this.host.ctx.get('sessionController')
-    if (!isSessionControllerLike(controller)) {
-      throw new TypeError('Host Session controller is unavailable')
+    let removedStale = false
+    for (const entry of this.pending.list().filter(candidate => candidate.workspaceId === workspaceId)) {
+      if (await this.pendingSessionReusable(entry.sessionId)) return { sessionId: entry.sessionId }
+      if (this.pending.delete(entry.sessionId)) removedStale = true
     }
-    const requestedId = brandString<SessionId>('session-' + randomUUID())
-    const created = await controller.create({ sessionId: requestedId, workspaceId })
-    const sessionId = brandString<SessionId>(String(created.sessionId))
+    if (removedStale) this.host.ctx.emit('agent-hub/state-changed')
+    const sessionId = await this.requireLifecycle().createPendingNativeSession(workspaceId)
     const record = { workspaceId, title: null }
-    // 先写会话日志记录再登记内存，保证 turn/start 到达前会话日志里已有待创建记录。
-    const live = this.host.ctx.sessions.get(sessionId)
-    if (live !== undefined) appendPendingCheckout(live, record)
     this.pending.set(String(sessionId), record)
     this.host.ctx.emit('agent-hub/state-changed')
     return { sessionId: String(sessionId) }
+  }
+
+  private async pendingSessionReusable(sessionId: string): Promise<boolean> {
+    const registry = this.workspaces()
+    if (registry?.archivedSessionIds.map(String).includes(sessionId) === true) return false
+    const id = brandString<SessionId>(sessionId)
+    if (this.host.ctx.sessions.get(id) === undefined
+      && await this.host.ctx.sessionPersistence.stat(id) === undefined) return false
+    try {
+      const { events } = await readStoredSession(this.host.ctx, id)
+      return !events.some(event => event.type === 'turn/start')
+    } catch {
+      return false
+    }
   }
 
   /** 保存用户标题；发送首条消息前只更新待创建记录，Checkout 已创建时补齐标题。 */
@@ -485,8 +495,6 @@ export class AgentHubService extends Service implements AgentHubLike {
     const current = this.pending.get(sessionId)
     if (current !== undefined) {
       const next = { workspaceId: current.workspaceId, title }
-      const live = this.host.ctx.sessions.get(brandString<SessionId>(sessionId))
-      if (live !== undefined) appendPendingCheckout(live, next)
       this.pending.set(sessionId, next)
       this.host.ctx.emit('agent-hub/state-changed')
       return { ok: true }
@@ -503,11 +511,10 @@ export class AgentHubService extends Service implements AgentHubLike {
   private completeCheckoutOnTurnStart(
     sessionId: string,
     session: Session,
-    pending: PendingCheckoutRecord | undefined,
   ): Promise<void> {
     const existing = this.checkoutCompletions.get(sessionId)
     if (existing !== undefined) return existing
-    const task = this.finishCheckoutOnTurnStart(sessionId, session, pending).finally(() => {
+    const task = this.finishCheckoutOnTurnStart(sessionId, session).finally(() => {
       if (this.checkoutCompletions.get(sessionId) === task) this.checkoutCompletions.delete(sessionId)
     })
     this.checkoutCompletions.set(sessionId, task)
@@ -524,7 +531,6 @@ export class AgentHubService extends Service implements AgentHubLike {
   private async finishCheckoutOnTurnStart(
     sessionId: string,
     session: Session,
-    pendingRecord: PendingCheckoutRecord | undefined,
   ): Promise<void> {
     const relations = this.requireRelations()
     if (relations.checkoutOfSession(sessionId) !== undefined) {
@@ -539,7 +545,7 @@ export class AgentHubService extends Service implements AgentHubLike {
     const events = await session.readEvents()
     const cwd = sessionDirectoryFrom(this.host.ctx.get('workingDirectory'), session.header, events, session)
     if (cwd === undefined || cwd.length === 0) throw new Error('session has no working directory: ' + sessionId)
-    const pending = pendingRecord ?? this.pending.get(sessionId)
+    const pending = this.pending.get(sessionId)
     let workspace: WorkspaceLike | undefined
     if (pending !== undefined) {
       workspace = registry?.list().find(candidate => candidate.id === pending.workspaceId)
@@ -562,8 +568,14 @@ export class AgentHubService extends Service implements AgentHubLike {
       kind,
     })
     await relations.putCheckout(record)
+    const hub = this.lifecycle?.hubAgent(brandString<SessionId>(sessionId))
     try {
-      await relations.bindSessionCheckout(sessionId, record.id, session.header.createdAt)
+      if (hub !== undefined) {
+        if (!hub.isPendingCheckout()) throw new Error('Hub Session already has checkout binding: ' + sessionId)
+        await hub.bindCheckout(record.id)
+      } else {
+        await relations.bindSessionCheckout(sessionId, record.id, session.header.createdAt)
+      }
     } catch (error: unknown) {
       await relations.removeCheckout(record.id).catch(() => undefined)
       throw error
@@ -852,10 +864,13 @@ export class AgentHubService extends Service implements AgentHubLike {
 
   async describe(): Promise<HubStateView> {
     const relations = this.requireRelations()
+    const sessionAdapters = new Map<string, import('../shared/schema/hub.ts').HubSessionAdapter>()
+    for (const entry of relations.listAdapterSessions()) sessionAdapters.set(entry.sessionId, entry)
+    for (const entry of this.lifecycle?.listUnboundAdapterSessions() ?? []) sessionAdapters.set(entry.sessionId, entry)
     return {
       adapters: await this.adapters.views(),
       agents: this.listAgents(),
-      sessionAdapters: relations.listAdapterSessions(),
+      sessionAdapters: [...sessionAdapters.values()].toSorted((left, right) => left.sessionId.localeCompare(right.sessionId)),
       relations: this.listRelations(),
       checkouts: this.listCheckouts().map(record => ({
         ...record,
