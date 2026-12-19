@@ -1,12 +1,19 @@
 /** Claude Code 设置页：显式管理注册到 Hub 的 adapter 实例。 */
 
-import { useCallback, useState, useSyncExternalStore } from 'react'
+import { useCallback, useRef, useState, useSyncExternalStore } from 'react'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { EFFORT_LEVELS, MODE_DEFINITIONS, isEffortLevel, isModeId } from '../catalog.ts'
+import { EFFORT_LEVELS, MODE_DEFINITIONS, isModeId } from '../catalog.ts'
+import { CATALOG_REQUEST_PATH, parseCatalogQueryResult, type ClaudeCatalogQueryModel } from '../catalog-route.ts'
 import { isInstanceId, supportsNativeSessionDiscovery } from '../instance-id.ts'
 import type { InstanceConfig } from '../instances.ts'
-import { EMPTY_DRAFT, buildInstanceOptions, draftFromInstance, type InstanceDraft } from './draft.ts'
+import {
+  EMPTY_DRAFT,
+  buildInstanceOptions,
+  buildInstanceQuery,
+  draftFromInstance,
+  type InstanceDraft,
+} from './draft.ts'
 import { SETTINGS_STYLES } from './styles.ts'
 
 export interface ClaudeCodeConfigValue {
@@ -29,8 +36,25 @@ type Editor =
 
 type SettingsOps = Parameters<ConfigForm<ClaudeCodeConfigValue>['mutate']>[0]
 
+interface CatalogState {
+  readonly status: 'idle' | 'loading' | 'ready' | 'error'
+  readonly models: readonly ClaudeCatalogQueryModel[]
+  readonly defaultModel: string | null
+  readonly error: string | undefined
+}
+
+const EMPTY_CATALOG: CatalogState = { status: 'idle', models: [], defaultModel: null, error: undefined }
+
 function summaryValue(value: string | null | undefined, fallback: string): string {
   return value ?? fallback
+}
+
+function summaryEfforts(options: InstanceConfig, noneLabel: string): string {
+  const entries = Object.entries(options.defaultReasoningEfforts ?? {})
+  if (entries.length === 0 && options.defaultReasoningEffort !== undefined && options.defaultReasoningEffort !== null) {
+    entries.push([options.defaultModel ?? 'default', options.defaultReasoningEffort])
+  }
+  return entries.length === 0 ? noneLabel : entries.map(([model, effort]) => model + ': ' + effort).join(', ')
 }
 
 /** 设置页主体：列出实例并提供新增、编辑、删除表单。 */
@@ -44,6 +68,55 @@ export function ClaudeCodeSettings(props: ClaudeCodeSettingsProps) {
   const [error, setError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<{ readonly id: string; readonly revision: number | undefined } | null>(null)
   const [confirmRestart, setConfirmRestart] = useState(false)
+  const [catalog, setCatalog] = useState<CatalogState>(EMPTY_CATALOG)
+  const [overrideModel, setOverrideModel] = useState('')
+  const [overrideEffort, setOverrideEffort] = useState('')
+  const queryGeneration = useRef(0)
+
+  const loadCatalog = useCallback(async (draft: InstanceDraft): Promise<void> => {
+    const query = buildInstanceQuery(draft)
+    const generation = ++queryGeneration.current
+    if (!query.ok) {
+      setCatalog({ status: 'error', models: [], defaultModel: null, error: t(query.error) })
+      return
+    }
+    setCatalog(current => ({ status: 'loading', models: current.models, defaultModel: current.defaultModel, error: undefined }))
+    try {
+      const response = await fetch(CATALOG_REQUEST_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(query.value),
+        cache: 'no-store',
+      })
+      const payload: unknown = await response.json().catch(() => null)
+      if (!response.ok) {
+        const detail = typeof payload === 'object' && payload !== null && 'error' in payload
+          && typeof payload.error === 'string' ? payload.error : 'HTTP ' + String(response.status)
+        throw new Error(detail)
+      }
+      const parsed = parseCatalogQueryResult(payload)
+      if (parsed === undefined) throw new Error(t('catalogParseFailed'))
+      if (generation !== queryGeneration.current) return
+      setCatalog({ status: 'ready', models: parsed.models, defaultModel: parsed.defaultModel, error: undefined })
+      setEditor(current => {
+        if (current.kind === 'none' || current.draft.defaultModel.trim().length > 0) return current
+        const suggested = parsed.defaultModel ?? parsed.models[0]?.id
+        if (suggested === undefined) return current
+        const efforts = { ...current.draft.defaultReasoningEfforts }
+        if (efforts['default'] !== undefined && efforts[suggested] === undefined) efforts[suggested] = efforts['default']
+        delete efforts['default']
+        return { ...current, draft: { ...current.draft, defaultModel: suggested, defaultReasoningEfforts: efforts } }
+      })
+    } catch (cause: unknown) {
+      if (generation !== queryGeneration.current) return
+      setCatalog({
+        status: 'error',
+        models: [],
+        defaultModel: null,
+        error: cause instanceof Error ? cause.message : String(cause),
+      })
+    }
+  }, [t])
 
   if (snapshot.status === 'loading') {
     return (
@@ -72,7 +145,7 @@ export function ClaudeCodeSettings(props: ClaudeCodeSettingsProps) {
   }
   const instances = value.instances
   const writable = snapshot.writable
-  const builtEditor = editor.kind === 'none' ? null : buildInstanceOptions(editor.draft)
+  const builtEditor = editor.kind === 'none' ? null : buildInstanceOptions(editor.draft, catalog.models)
   const restartPending = editor.kind === 'edit'
     && builtEditor !== null
     && builtEditor.ok
@@ -102,26 +175,36 @@ export function ClaudeCodeSettings(props: ClaudeCodeSettingsProps) {
     setError(null)
     setConfirmDelete(null)
     setConfirmRestart(false)
+    setOverrideModel('')
+    setOverrideEffort('')
+    const draft: InstanceDraft = { ...EMPTY_DRAFT, displayName: hasDefault ? '' : 'Claude Code' }
     setEditor({
       kind: 'create',
       id: hasDefault ? '' : 'claude-code',
-      draft: { ...EMPTY_DRAFT, displayName: hasDefault ? '' : 'Claude Code' },
+      draft,
       revision: snapshot.revision,
     })
+    setCatalog(EMPTY_CATALOG)
+    void loadCatalog(draft)
   }
 
   const startEdit = (id: string, options: InstanceConfig): void => {
     setError(null)
     setConfirmDelete(null)
     setConfirmRestart(false)
+    setOverrideModel('')
+    setOverrideEffort('')
+    const draft = draftFromInstance(options)
     setEditor({
       kind: 'edit',
       id,
-      draft: draftFromInstance(options),
+      draft,
       originalDisplayName: options.displayName,
       originalNativeDiscovery: supportsNativeSessionDiscovery(options),
       revision: snapshot.revision,
     })
+    setCatalog(EMPTY_CATALOG)
+    void loadCatalog(draft)
   }
 
   const patchDraft = (patch: Partial<InstanceDraft>): void => {
@@ -131,6 +214,37 @@ export function ClaudeCodeSettings(props: ClaudeCodeSettingsProps) {
 
   const setId = (id: string): void => {
     setEditor(current => current.kind === 'create' ? { ...current, id } : current)
+  }
+
+  const setDefaultEffort = (effort: string): void => {
+    setEditor(current => {
+      if (current.kind === 'none') return current
+      const modelId = current.draft.defaultModel.trim()
+      const next = { ...current.draft.defaultReasoningEfforts }
+      if (modelId.length > 0 && modelId !== 'default') {
+        if (effort.length === 0) delete next[modelId]
+        else next[modelId] = effort
+      }
+      delete next['default']
+      return { ...current, draft: { ...current.draft, defaultReasoningEfforts: next } }
+    })
+  }
+
+  const setOverride = (modelId: string, effort: string): void => {
+    setEditor(current => {
+      if (current.kind === 'none') return current
+      const next = { ...current.draft.defaultReasoningEfforts }
+      if (effort.length === 0) delete next[modelId]
+      else next[modelId] = effort
+      return { ...current, draft: { ...current.draft, defaultReasoningEfforts: next } }
+    })
+  }
+
+  const addOverride = (): void => {
+    if (overrideModel.length === 0 || overrideEffort.length === 0) return
+    setOverride(overrideModel, overrideEffort)
+    setOverrideModel('')
+    setOverrideEffort('')
   }
 
   const saveEditor = async (): Promise<void> => {
@@ -166,7 +280,7 @@ export function ClaudeCodeSettings(props: ClaudeCodeSettingsProps) {
         env: { ...next.env },
         defaultModel: next.defaultModel,
         defaultMode: next.defaultMode,
-        defaultReasoningEffort: next.defaultReasoningEffort,
+        defaultReasoningEfforts: { ...next.defaultReasoningEfforts },
       },
     }], editor.revision, () => {
       setEditor({ kind: 'none' })
@@ -180,6 +294,23 @@ export function ClaudeCodeSettings(props: ClaudeCodeSettingsProps) {
       setEditor(current => current.kind === 'edit' && current.id === id ? { kind: 'none' } : current)
     })
   }
+
+  const defaultModelValue = editor.kind === 'none' ? '' : editor.draft.defaultModel.trim()
+  const knownDefault = catalog.models.find(model => model.id === defaultModelValue)
+  const defaultEfforts: readonly string[] = knownDefault === undefined ? EFFORT_LEVELS : knownDefault.reasoningEfforts
+  const defaultEffortValue = editor.kind === 'none'
+    ? ''
+    : editor.draft.defaultReasoningEfforts[defaultModelValue] ?? editor.draft.defaultReasoningEfforts['default'] ?? ''
+  const overrideEntries = editor.kind === 'none'
+    ? []
+    : Object.entries(editor.draft.defaultReasoningEfforts).filter(([modelId]) => modelId !== defaultModelValue && modelId !== 'default')
+  const candidateModels = editor.kind === 'none'
+    ? []
+    : catalog.models.filter(model => model.id !== defaultModelValue
+      && model.reasoningEfforts.length > 0
+      && editor.draft.defaultReasoningEfforts[model.id] === undefined)
+  const selectedOverrideModel = catalog.models.find(model => model.id === overrideModel)
+  const overrideEffortOptions: readonly string[] = selectedOverrideModel?.reasoningEfforts ?? EFFORT_LEVELS
 
   return (
     <div className='cc-settings'>
@@ -227,9 +358,13 @@ export function ClaudeCodeSettings(props: ClaudeCodeSettingsProps) {
                   <dt>{t('configDir')}</dt>
                   <dd>{summaryValue(options.configDir, t('defaultConfigDir'))}</dd>
                   <dt>{t('defaultModel')}</dt>
-                  <dd>{summaryValue(options.defaultModel, t('catalogDefaultModel'))}</dd>
+                  <dd>{options.defaultModel === null || options.defaultModel === undefined || options.defaultModel === 'default'
+                    ? t('defaultModelNotSet')
+                    : options.defaultModel}</dd>
                   <dt>{t('defaultMode')}</dt>
                   <dd>{options.defaultMode ?? 'default'}</dd>
+                  <dt>{t('effortOverrides')}</dt>
+                  <dd>{summaryEfforts(options, t('none'))}</dd>
                 </dl>
                 {confirmDelete?.id === id
                   ? (
@@ -295,13 +430,85 @@ export function ClaudeCodeSettings(props: ClaudeCodeSettingsProps) {
                 onChange={(event) => { patchDraft({ configDir: event.target.value }) }} />
               <span className='cc-settings-hint'>{t('configDirHint')}</span>
             </label>
-            <label className='cc-settings-field'>
+            <div className='cc-settings-field'>
               <span className='cc-settings-label'>{t('defaultModel')}</span>
-              <input className='cc-settings-input' value={editor.draft.defaultModel} disabled={!writable || busy}
-                placeholder={t('catalogDefaultModel')}
-                onChange={(event) => { patchDraft({ defaultModel: event.target.value }) }} />
+              <div className='cc-settings-inline'>
+                <input className='cc-settings-input' list='cc-settings-model-options'
+                  value={editor.draft.defaultModel} disabled={!writable || busy}
+                  placeholder={t('selectModel')}
+                  onChange={(event) => { patchDraft({ defaultModel: event.target.value }) }} />
+                <datalist id='cc-settings-model-options'>
+                  {catalog.models.map(model => <option key={model.id} value={model.id} />)}
+                </datalist>
+                <button type='button' className='cc-settings-button' disabled={!writable || busy || catalog.status === 'loading'}
+                  onClick={() => { void loadCatalog(editor.draft) }}>
+                  {catalog.status === 'loading' ? t('queryingModels') : t('queryModels')}
+                </button>
+              </div>
               <span className='cc-settings-hint'>{t('defaultModelHint')}</span>
-            </label>
+              {catalog.status === 'ready' ? <span className='cc-settings-muted'>{t('catalogReady')}</span> : null}
+              {catalog.status === 'error'
+                ? <span className='cc-settings-error'>{t('catalogFailed')}{catalog.error ?? ''}</span>
+                : null}
+            </div>
+            {defaultModelValue.length > 0 && defaultEfforts.length > 0
+              ? (
+                <label className='cc-settings-field'>
+                  <span className='cc-settings-label'>{t('defaultReasoningEffort')}</span>
+                  <select className='cc-settings-select' value={defaultEffortValue} disabled={!writable || busy}
+                    onChange={(event) => { setDefaultEffort(event.target.value) }}>
+                    <option value=''>{t('selectEffort')}</option>
+                    {defaultEfforts.map(level => <option key={level} value={level}>{level}</option>)}
+                  </select>
+                  <span className='cc-settings-hint'>
+                    {knownDefault === undefined ? t('customModelEffortHint') : t('defaultReasoningEffortHint')}
+                  </span>
+                </label>
+              )
+              : null}
+            <div className='cc-settings-field'>
+              <span className='cc-settings-label'>{t('effortOverrides')}</span>
+              <span className='cc-settings-hint'>{t('effortOverridesHint')}</span>
+              {overrideEntries.map(([modelId, effort]) => {
+                const known = catalog.models.find(model => model.id === modelId)
+                const efforts: readonly string[] = known === undefined ? EFFORT_LEVELS : known.reasoningEfforts
+                const options = efforts.includes(effort) ? efforts : [...efforts, effort]
+                return (
+                  <div className='cc-settings-override' key={modelId}>
+                    <span className='cc-settings-overrideLabel'>{modelId}</span>
+                    <select className='cc-settings-select' value={effort} disabled={!writable || busy}
+                      onChange={(event) => { setOverride(modelId, event.target.value) }}>
+                      {options.map(level => <option key={level} value={level}>{level}</option>)}
+                    </select>
+                    <button type='button' className='cc-settings-button cc-settings-buttonDanger' disabled={!writable || busy}
+                      onClick={() => { setOverride(modelId, '') }}>{t('removeOverride')}</button>
+                  </div>
+                )
+              })}
+              {candidateModels.length > 0
+                ? (
+                  <div className='cc-settings-inline'>
+                    <select className='cc-settings-select' value={overrideModel} disabled={!writable || busy}
+                      onChange={(event) => {
+                        const next = event.target.value
+                        setOverrideModel(next)
+                        const model = catalog.models.find(candidate => candidate.id === next)
+                        setOverrideEffort(model?.reasoningEfforts[0] ?? '')
+                      }}>
+                      <option value=''>{t('selectModel')}</option>
+                      {candidateModels.map(model => <option key={model.id} value={model.id}>{model.name ?? model.id}</option>)}
+                    </select>
+                    <select className='cc-settings-select' value={overrideEffort} disabled={!writable || busy || overrideModel.length === 0}
+                      onChange={(event) => { setOverrideEffort(event.target.value) }}>
+                      <option value=''>{t('selectEffort')}</option>
+                      {overrideEffortOptions.map(level => <option key={level} value={level}>{level}</option>)}
+                    </select>
+                    <button type='button' className='cc-settings-button' disabled={!writable || busy || overrideModel.length === 0 || overrideEffort.length === 0}
+                      onClick={addOverride}>{t('addOverride')}</button>
+                  </div>
+                )
+                : null}
+            </div>
             <label className='cc-settings-field'>
               <span className='cc-settings-label'>{t('defaultMode')}</span>
               <select className='cc-settings-select' value={editor.draft.defaultMode} disabled={!writable || busy}
@@ -311,18 +518,6 @@ export function ClaudeCodeSettings(props: ClaudeCodeSettingsProps) {
                 }}>
                 {MODE_DEFINITIONS.map(mode => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
               </select>
-            </label>
-            <label className='cc-settings-field'>
-              <span className='cc-settings-label'>{t('defaultReasoningEffort')}</span>
-              <select className='cc-settings-select' value={editor.draft.defaultReasoningEffort} disabled={!writable || busy}
-                onChange={(event) => {
-                  const next = event.target.value
-                  if (next === '' || isEffortLevel(next)) patchDraft({ defaultReasoningEffort: next })
-                }}>
-                <option value=''>{t('followModelDefault')}</option>
-                {EFFORT_LEVELS.map(level => <option key={level} value={level}>{level}</option>)}
-              </select>
-              <span className='cc-settings-hint'>{t('defaultReasoningEffortHint')}</span>
             </label>
             <label className='cc-settings-field'>
               <span className='cc-settings-label'>{t('env')}</span>

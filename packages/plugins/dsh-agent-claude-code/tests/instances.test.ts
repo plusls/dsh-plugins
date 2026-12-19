@@ -23,8 +23,10 @@ describe('Claude Code instance configuration', () => {
           env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1234' },
           defaultModel: 'sonnet',
           defaultMode: 'auto',
-          defaultReasoningEffort: 'high',
+          defaultReasoningEfforts: { sonnet: 'high', haiku: 'low' },
         },
+        legacy: { displayName: 'Legacy', defaultReasoningEffort: 'high' },
+        'legacy-concrete': { displayName: 'Legacy concrete', defaultModel: 'opus', defaultReasoningEffort: 'xhigh' },
       },
     })
     expect(resolveInstances(config.instances.get())).toEqual([
@@ -34,9 +36,9 @@ describe('Claude Code instance configuration', () => {
         executable: null,
         configDir: null,
         env: {},
-        defaultModel: null,
+        defaultModel: 'default',
         defaultMode: 'default',
-        defaultReasoningEffort: null,
+        defaultReasoningEfforts: {},
       },
       {
         id: 'claude-ds',
@@ -46,7 +48,27 @@ describe('Claude Code instance configuration', () => {
         env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1234' },
         defaultModel: 'sonnet',
         defaultMode: 'auto',
-        defaultReasoningEffort: 'high',
+        defaultReasoningEfforts: { sonnet: 'high', haiku: 'low' },
+      },
+      {
+        id: 'legacy',
+        displayName: 'Legacy',
+        executable: null,
+        configDir: null,
+        env: {},
+        defaultModel: 'default',
+        defaultMode: 'default',
+        defaultReasoningEfforts: { default: 'high' },
+      },
+      {
+        id: 'legacy-concrete',
+        displayName: 'Legacy concrete',
+        executable: null,
+        configDir: null,
+        env: {},
+        defaultModel: 'opus',
+        defaultMode: 'default',
+        defaultReasoningEfforts: { opus: 'xhigh' },
       },
     ])
   })
@@ -60,7 +82,9 @@ describe('Claude Code instance configuration', () => {
     // @ts-expect-error invalid mode is rejected by the runtime schema
     expect(() => Config({ instances: { claude: { displayName: 'Claude', defaultMode: 'bypassPermissions' } } })).toThrow()
     // @ts-expect-error invalid effort is rejected by the runtime schema
-    expect(() => Config({ instances: { claude: { displayName: 'Claude', defaultReasoningEffort: 'off' } } })).toThrow()
+    expect(() => Config({ instances: { claude: { displayName: 'Claude', defaultReasoningEfforts: { sonnet: 'off' } } } })).toThrow()
+    // @ts-expect-error null override effort is rejected by the runtime schema
+    expect(() => Config({ instances: { claude: { displayName: 'Claude', defaultReasoningEfforts: { sonnet: null } } } })).toThrow()
     expect(() => Config({ instances: { claude: { displayName: 'Claude', env: { 'BAD KEY': 'x' } } } })).toThrow()
     expect(() => Config({ instances: { claude: { displayName: 'Claude', env: { ANTHROPIC_AUTH_TOKEN: 'x' } } } })).toThrow()
     expect(() => Config({ instances: { claude: { displayName: 'Claude', configDir: '/tmp/claude', env: { CLAUDE_CONFIG_DIR: '/other' } } } })).toThrow()
@@ -90,7 +114,8 @@ describe('Claude Code instance configuration', () => {
         env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1234' },
         defaultModel: 'sonnet',
         defaultMode: 'auto',
-        defaultReasoningEffort: 'low',
+        defaultReasoningEfforts: { sonnet: 'low' },
+        defaultReasoningEffort: 'high',
       },
     })
     expect(resolved).toEqual([{
@@ -101,7 +126,7 @@ describe('Claude Code instance configuration', () => {
       env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1234' },
       defaultModel: 'sonnet',
       defaultMode: 'auto',
-      defaultReasoningEffort: 'low',
+      defaultReasoningEfforts: { sonnet: 'low' },
     }])
   })
 

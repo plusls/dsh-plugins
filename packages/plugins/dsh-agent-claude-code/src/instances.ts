@@ -15,14 +15,14 @@ export interface InstanceOptions {
   readonly configDir: string | null
   /** 实例级环境变量覆盖；没有覆盖时为空对象。 */
   readonly env: Readonly<Record<string, string>>
-  /** null 表示使用 Claude Code 模型目录的默认模型。 */
-  readonly defaultModel: string | null
+  /** 新会话默认使用的具体模型 id；旧配置缺少该字段时暂存为 default 别名，由 adapter 解析成具体模型。 */
+  readonly defaultModel: string
   readonly defaultMode: ClaudeModeId
-  /** null 表示不指定推理强度，跟随模型默认值。 */
-  readonly defaultReasoningEffort: EffortLevelName | null
+  /** 按模型 id 覆盖默认推理强度；不存在的键表示沿用默认模型档位或模型支持的第一档。 */
+  readonly defaultReasoningEfforts: Readonly<Record<string, EffortLevelName>>
 }
 
-/** 配置 schema 解析出的实例值；Schemastery 会省略缺省的 nullable 字段，解析时统一补齐 null。 */
+/** 配置 schema 解析出的实例值；旧版单值默认推理强度仅用于兼容迁移。 */
 export interface InstanceConfig {
   readonly displayName: string
   readonly executable?: string | null
@@ -30,6 +30,8 @@ export interface InstanceConfig {
   readonly env: Readonly<Record<string, string>>
   readonly defaultModel?: string | null
   readonly defaultMode?: ClaudeModeId
+  readonly defaultReasoningEfforts?: Readonly<Record<string, EffortLevelName>>
+  /** 旧版单值默认推理强度，读取时迁移到 defaultReasoningEfforts。 */
   readonly defaultReasoningEffort?: EffortLevelName | null
 }
 
@@ -40,14 +42,17 @@ export interface ClaudeInstance extends InstanceOptions {
 const nonEmptyString = Schema.string().pattern(/\S/)
 const nullableNonEmptyString = Schema.union([nonEmptyString, Schema.const(null)]).default(null)
 const modeSchema = Schema.union(MODE_DEFINITIONS.map(mode => Schema.const(mode.id))).default('default')
-const effortSchema = Schema.union([...EFFORT_LEVELS.map(level => Schema.const(level)), Schema.const(null)]).default(null)
+const effortLevelSchema = Schema.union(EFFORT_LEVELS.map(level => Schema.const(level)))
+const effortsSchema = Schema.dict(effortLevelSchema.required(), nonEmptyString).default({})
+const legacyEffortSchema = Schema.union([...EFFORT_LEVELS.map(level => Schema.const(level)), Schema.const(null)])
 
 const commonInstanceFields = {
   displayName: nonEmptyString.required().description('实例显示名。'),
   executable: nullableNonEmptyString.description('Claude Code 可执行文件路径；null 表示自动发现。'),
-  defaultModel: nullableNonEmptyString.description('新会话默认模型 id；null 表示使用模型目录默认模型。'),
+  defaultModel: nullableNonEmptyString.description('新会话默认模型的具体 id；旧配置为 null 时由 adapter 解析 Claude Code 默认模型，设置页会要求选择具体模型。'),
   defaultMode: modeSchema.description('新会话默认权限模式。'),
-  defaultReasoningEffort: effortSchema.description('新会话默认推理强度；null 表示跟随模型默认值。'),
+  defaultReasoningEfforts: effortsSchema.description('按模型 id 覆盖默认推理强度；没有覆盖的模型沿用默认模型档位，不支持时取该模型支持的第一档。'),
+  defaultReasoningEffort: legacyEffortSchema.description('旧版单值默认推理强度；读取时迁移到 defaultReasoningEfforts。'),
 }
 
 const defaultConfigDirInstanceSchema = Schema.object({
@@ -78,21 +83,28 @@ function normalizePath(value: string | null): string | null {
   return value === null ? null : expandHomePath(value.trim())
 }
 
-/** 把已通过 Config schema 的实例表归一成运行期完整的实例列表，并校验跨字段约束。 */
+/** 把已通过 Config schema 的实例表归一成运行期完整的实例列表，并迁移旧版默认档位配置。 */
 export function resolveInstances(raw: Readonly<Record<string, InstanceConfig>>): readonly ClaudeInstance[] {
   return Object.entries(raw).map(([id, options]) => {
     const executable = normalizePath(options.executable ?? null)
     const configDir = normalizePath(options.configDir ?? null)
     const env = { ...options.env }
+    const configuredModel = (options.defaultModel ?? '').trim()
+    const defaultModel = configuredModel.length === 0 ? 'default' : configuredModel
+    const defaultReasoningEfforts: Record<string, EffortLevelName> = options.defaultReasoningEfforts === undefined ? {} : { ...options.defaultReasoningEfforts }
+    if (options.defaultReasoningEffort !== undefined && options.defaultReasoningEffort !== null
+      && defaultReasoningEfforts[defaultModel] === undefined) {
+      defaultReasoningEfforts[defaultModel] = options.defaultReasoningEffort
+    }
     return {
       id,
       displayName: options.displayName,
       executable,
       configDir,
       env,
-      defaultModel: options.defaultModel ?? null,
+      defaultModel,
       defaultMode: options.defaultMode ?? 'default',
-      defaultReasoningEffort: options.defaultReasoningEffort ?? null,
+      defaultReasoningEfforts,
     }
   })
 }

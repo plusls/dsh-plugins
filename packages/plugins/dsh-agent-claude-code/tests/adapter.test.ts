@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { CwdChangedHookInput, Options, PermissionMode, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { CwdChangedHookInput, Options, PermissionMode, PostModelSwitchHookInput, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   readSharedSkill,
@@ -25,7 +25,7 @@ import {
   type HarnessToolServer,
 } from '@plusls/dsh-agent-hub'
 import { validateAdapter, validateSession } from '../../dsh-agent-hub/src/host/models.ts'
-import { ClaudeCodeAdapter } from '../src/adapter.ts'
+import { ClaudeCodeAdapter, queryClaudeCatalog } from '../src/adapter.ts'
 import { PROVIDER_OPTIONS_SCHEMA } from '../src/catalog.ts'
 import type { ClaudeInstance } from '../src/instances.ts'
 import type { ClaudeFlagSettings, ClaudeHistoryEntry, ClaudeQuery, ClaudeRuntime, ClaudeSessionSummary } from '../src/runtime.ts'
@@ -65,8 +65,8 @@ class AsyncQueue<T> implements AsyncIterableIterator<T> {
 
 const INIT = {
   models: [
-    { value: 'default', displayName: 'Default', description: 'default', supportedEffortLevels: ['low', 'high'] },
-    { value: 'sonnet', displayName: 'Sonnet', description: 'sonnet', supportedEffortLevels: ['low', 'high'] },
+    { value: 'default', displayName: 'Default', description: 'default', resolvedModel: 'claude-sonnet-5-5', supportedEffortLevels: ['low', 'high'] },
+    { value: 'sonnet', displayName: 'Sonnet', description: 'sonnet', resolvedModel: 'claude-sonnet-5-5', supportedEffortLevels: ['low', 'high'] },
   ],
 }
 
@@ -252,9 +252,9 @@ function instanceOf(overrides: Partial<ClaudeInstance> = {}): ClaudeInstance {
     executable: null,
     configDir: null,
     env: {},
-    defaultModel: null,
+    defaultModel: 'sonnet',
     defaultMode: 'default',
-    defaultReasoningEffort: null,
+    defaultReasoningEfforts: { sonnet: 'low' },
     ...overrides,
   }
 }
@@ -310,6 +310,28 @@ function cwdHookInput(sessionId: string, oldCwd: string, newCwd: string): CwdCha
   }
 }
 
+function modelSwitchHookInput(
+  requestedModel: string | null,
+  toModel: string,
+  source: PostModelSwitchHookInput['source'] = 'command',
+): PostModelSwitchHookInput {
+  return {
+    hook_event_name: 'PostModelSwitch',
+    session_id: 'session-id',
+    transcript_path: '/tmp/transcript.jsonl',
+    cwd: '/tmp',
+    from_model: 'claude-opus-5-5',
+    to_model: toModel,
+    requested_model: requestedModel,
+    source,
+    context_tokens: 0,
+    prompt_cache_warm: false,
+    cache_ttl: '5m',
+    estimated_cache_write_usd: 0,
+    pricing: 'default',
+  }
+}
+
 describe('Claude Code adapter', () => {
   it('satisfies the Hub adapter and session contract', async () => {
     const runtime = new FakeRuntime()
@@ -347,7 +369,7 @@ describe('Claude Code adapter', () => {
         { label: '可执行文件', value: '/fake/claude', description: null },
         { label: '版本', value: '2.1.336', description: null },
         { label: '配置目录', value: 'Claude Code 默认', description: null },
-        { label: '默认模型', value: '模型目录默认', description: null },
+        { label: '默认模型', value: 'sonnet', description: null },
         { label: '默认权限模式', value: 'default', description: null },
       ],
     })
@@ -363,7 +385,7 @@ describe('Claude Code adapter', () => {
     })))
     const info = await session.describe()
     expect(info.config).toEqual({ model: 'sonnet', reasoningEffort: 'high', mode: 'plan', providerOptions: {} })
-    expect(info.catalog.models.map(model => model.id)).toEqual(['default', 'sonnet'])
+    expect(info.catalog.models.map(model => model.id)).toEqual(['sonnet'])
     expect(info.catalog.modes.map(mode => mode.id)).toContain('plan')
     expect(info.catalog.providerOptionsSchema).toEqual(PROVIDER_OPTIONS_SCHEMA)
     expect(tools.listCalls).toBeGreaterThan(0)
@@ -401,7 +423,7 @@ describe('Claude Code adapter', () => {
       env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1234' },
       defaultModel: 'sonnet',
       defaultMode: 'auto',
-      defaultReasoningEffort: 'low',
+      defaultReasoningEfforts: { sonnet: 'low' },
     })
     const adapter = adapterFor(runtime, undefined, instance)
     expect(adapter.id).toBe('claude-ds')
@@ -459,7 +481,7 @@ describe('Claude Code adapter', () => {
     expect(() => { adapter.updateInstance(instanceOf({ id: 'other' })) }).toThrow(/adapter id/)
   })
 
-  it('applies the instance default reasoning effort only to models that support it', async () => {
+  it('returns concrete reasoning efforts only for models that support them', async () => {
     const runtime = new FakeRuntime()
     runtime.init = {
       models: [
@@ -470,10 +492,14 @@ describe('Claude Code adapter', () => {
     }
     const adapter = adapterFor(runtime, undefined, instanceOf({
       defaultModel: 'sonnet',
-      defaultReasoningEffort: 'low',
+      defaultReasoningEfforts: { sonnet: 'low' },
     }))
     const supported = await adapter.describeCatalog({ cwd: '/tmp', model: 'sonnet', config: { mode: null } }, new AbortController().signal)
     expect(supported.config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
+    expect(supported.catalog.models).toEqual([
+      { id: 'haiku', name: 'Haiku', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'sonnet', name: 'Sonnet', reasoningEfforts: [{ id: 'low' }, { id: 'high' }], defaultReasoningEffort: 'low' },
+    ])
     const unsupported = await adapter.describeCatalog({ cwd: '/tmp', model: 'haiku', config: { mode: null } }, new AbortController().signal)
     expect(unsupported.config).toEqual({ model: 'haiku', reasoningEffort: null, mode: 'default', providerOptions: {} })
     const session = track(await adapter.openSession(makeLaunch(new MemoryPersistence(), { model: 'haiku' })))
@@ -713,11 +739,56 @@ describe('Claude Code adapter', () => {
     })
   })
 
-  it('selects the default alias without forcing setModel', async () => {
+  it('hides the Claude Code default alias and resolves it to a concrete model', async () => {
     const runtime = new FakeRuntime()
-    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
-    expect((await session.describe()).config.model).toBe('default')
-    expect(runtime.queries[0]!.setModelCalls).toEqual([])
+    runtime.init = {
+      models: [
+        { value: 'default', displayName: 'Default', resolvedModel: 'claude-sonnet-5-5' },
+        { value: 'sonnet', displayName: 'Sonnet', resolvedModel: 'claude-sonnet-5-5', supportedEffortLevels: ['low', 'high'] },
+      ],
+    }
+    const adapter = adapterFor(runtime, undefined, instanceOf({
+      defaultModel: 'default',
+      defaultReasoningEfforts: { default: 'low' },
+    }))
+    const catalog = await adapter.describeCatalog({ cwd: '/tmp', model: 'default', config: { mode: null } }, new AbortController().signal)
+    expect(catalog.config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
+    expect(catalog.catalog.models.map(model => model.id)).toEqual(['sonnet'])
+    expect(catalog.catalog.models[0]).toMatchObject({ id: 'sonnet', defaultReasoningEffort: 'low' })
+    const session = track(await adapter.openSession(makeLaunch(new MemoryPersistence(), { model: 'default' })))
+    expect((await session.describe()).config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
+    expect((await session.describe()).catalog.models.map(model => model.id)).toEqual(['sonnet'])
+    expect(runtime.queries.at(-1)!.setModelCalls).toEqual(['sonnet'])
+  })
+
+  it('preserves requested resolved model ids and accepts explicit model ids', async () => {
+    const runtime = new FakeRuntime()
+    runtime.init = {
+      models: [
+        { value: 'default', displayName: 'Default', resolvedModel: 'claude-opus-5-5' },
+        { value: 'sonnet', displayName: 'Sonnet', resolvedModel: 'claude-sonnet-5-5', supportedEffortLevels: ['low', 'high'] },
+      ],
+    }
+    const adapter = adapterFor(runtime)
+    const mapped = await adapter.describeCatalog({ cwd: '/tmp', model: 'claude-sonnet-5-5', config: { mode: null } }, new AbortController().signal)
+    expect(mapped.config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
+    expect(mapped.catalog.models.map(model => model.id)).toEqual(['sonnet'])
+    const explicit = await adapter.describeCatalog({ cwd: '/tmp', model: 'deepseek-flash', config: { mode: null } }, new AbortController().signal)
+    expect(explicit.config).toEqual({ model: 'deepseek-flash', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
+    expect(explicit.catalog.models.map(model => model.id)).toEqual(['sonnet', 'deepseek-flash'])
+    expect(explicit.catalog.models.find(model => model.id === 'deepseek-flash')).toEqual({
+      id: 'deepseek-flash',
+      reasoningEfforts: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'xhigh' }, { id: 'max' }],
+      defaultReasoningEffort: 'low',
+    })
+    const session = track(await adapter.openSession(makeLaunch(new MemoryPersistence(), { model: 'deepseek-flash' })))
+    expect((await session.describe()).config).toEqual({ model: 'deepseek-flash', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
+    expect((await session.describe()).catalog.models.map(model => model.id)).toEqual(['sonnet', 'deepseek-flash'])
+    expect(runtime.queries.at(-1)!.setModelCalls).toEqual(['deepseek-flash'])
+    const fullSession = track(await adapter.openSession(makeLaunch(new MemoryPersistence(), { model: 'claude-sonnet-5-5' })))
+    expect((await fullSession.describe()).config.model).toBe('sonnet')
+    expect((await fullSession.describe()).catalog.models.map(model => model.id)).toEqual(['sonnet'])
+    expect(runtime.queries.at(-1)!.setModelCalls).toEqual(['sonnet'])
   })
 
   it('exposes pre-create catalog through describeCatalog', async () => {
@@ -728,14 +799,15 @@ describe('Claude Code adapter', () => {
       cwd: '/tmp', model: 'sonnet', reasoningEffort: 'low', config: { mode: 'plan' },
     }, controller.signal)
     expect(info.config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'plan', providerOptions: {} })
-    expect(info.catalog.models.map(model => model.id)).toEqual(['default', 'sonnet'])
+    expect(info.catalog.models.map(model => model.id)).toEqual(['sonnet'])
     expect(info.catalog.modes.map(mode => mode.id)).toContain('plan')
     expect(info.commands).toEqual([])
     expect(info.skills).toEqual([])
     expect(runtime.options[0]?.persistSession).toBe(false)
     expect(runtime.queries[0]!.closed).toBe(true)
-    await expect(adapter.describeCatalog({ cwd: '/tmp', model: 'missing', config: { mode: null } }, controller.signal))
-      .rejects.toThrow(/unknown Claude Code model/)
+    const explicit = await adapter.describeCatalog({ cwd: '/tmp', model: 'missing', config: { mode: null } }, controller.signal)
+    expect(explicit.config.model).toBe('missing')
+    expect(explicit.catalog.models.map(model => model.id)).toContain('missing')
     await expect(adapter.describeCatalog({ cwd: '/tmp', config: { mode: null, providerOptions: { x: true } } }, controller.signal))
       .rejects.toThrow(/provider options/)
   })
@@ -1080,6 +1152,163 @@ describe('Claude Code adapter', () => {
     expect(await nextEvent(iterator, 'initial cwd event')).toEqual({ type: 'cwd', cwd: '/tmp/restored' })
   })
 
+  it('reports native Claude Code model switches and explicit models to Hub', async () => {
+    const runtime = new FakeRuntime()
+    runtime.init = {
+      models: [
+        { value: 'default', displayName: 'Default', resolvedModel: 'claude-opus-5-5', supportedEffortLevels: ['low', 'high'] },
+        { value: 'sonnet', displayName: 'Sonnet', resolvedModel: 'claude-sonnet-5-5', supportedEffortLevels: ['low', 'high'] },
+      ],
+    }
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence(), { model: 'default', reasoningEffort: 'high' })))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    const matchers = runtime.options[0]?.hooks?.PostModelSwitch
+    expect(matchers).toHaveLength(1)
+    const callback = matchers?.[0]?.hooks[0]
+    if (callback === undefined) throw new Error('missing PostModelSwitch hook')
+    const options = { signal: new AbortController().signal }
+    expect(await callback(modelSwitchHookInput('claude-sonnet-5-5', 'claude-sonnet-5-5'), undefined, options)).toEqual({ continue: true })
+    const switched = await nextEvent(iterator, 'model switch event')
+    expect(switched).toMatchObject({
+      type: 'config',
+      config: { model: 'sonnet', reasoningEffort: 'low', mode: 'default', providerOptions: {} },
+    })
+    if (switched.type !== 'config') throw new Error('expected config event')
+    expect(switched.catalog.models.map(model => model.id)).toEqual(['sonnet', 'claude-opus-5-5'])
+    expect((await session.describe()).config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
+    expect(await callback(modelSwitchHookInput('deepseek-flash', 'deepseek-flash'), undefined, options)).toEqual({ continue: true })
+    const explicit = await nextEvent(iterator, 'explicit model switch event')
+    expect(explicit).toMatchObject({
+      type: 'config',
+      config: { model: 'deepseek-flash', reasoningEffort: 'low', mode: 'default', providerOptions: {} },
+    })
+    if (explicit.type !== 'config') throw new Error('expected config event')
+    expect(explicit.catalog.models.map(model => model.id)).toEqual(['sonnet', 'claude-opus-5-5', 'deepseek-flash'])
+    expect(explicit.catalog.models.find(model => model.id === 'deepseek-flash')?.defaultReasoningEffort).toBe('low')
+    expect((await session.describe()).catalog.models.map(model => model.id)).toEqual(['sonnet', 'claude-opus-5-5', 'deepseek-flash'])
+    expect(runtime.queries[0]!.flagCalls).toEqual([{ effortLevel: 'high' }, { effortLevel: 'low' }, { effortLevel: 'low' }])
+  })
+
+  it('ignores sdk and resume model switch hooks when an explicit model was selected', async () => {
+    const runtime = new FakeRuntime()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence(), { model: 'default' })))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    const callback = runtime.options[0]?.hooks?.PostModelSwitch?.[0]?.hooks[0]
+    if (callback === undefined) throw new Error('missing PostModelSwitch hook')
+    const options = { signal: new AbortController().signal }
+    await callback(modelSwitchHookInput('sonnet', 'claude-sonnet-5-5', 'sdk'), undefined, options)
+    await callback(modelSwitchHookInput('sonnet', 'claude-sonnet-5-5', 'resume'), undefined, options)
+    expect((await session.describe()).config.model).toBe('sonnet')
+    await callback(modelSwitchHookInput('custom-model', 'custom-model'), undefined, options)
+    expect(await nextEvent(iterator, 'native model switch')).toMatchObject({
+      type: 'config',
+      config: { model: 'custom-model', reasoningEffort: 'low' },
+    })
+  })
+
+  it('replays a native model switch reported during initialization', async () => {
+    const runtime = new FakeRuntime()
+    runtime.onQuery = (options) => {
+      const callback = options.hooks?.PostModelSwitch?.[0]?.hooks[0]
+      if (callback !== undefined) {
+        void callback(modelSwitchHookInput('deepseek-flash', 'deepseek-flash'), undefined, { signal: new AbortController().signal })
+      }
+    }
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    const event = await nextEvent(iterator, 'initial model switch event')
+    expect(event).toMatchObject({ type: 'config', config: { model: 'deepseek-flash', reasoningEffort: 'low' } })
+    if (event.type !== 'config') throw new Error('expected config event')
+    expect(event.catalog.models.map(model => model.id)).toContain('deepseek-flash')
+  })
+
+  it('adopts the model restored by a native resume during initialization', async () => {
+    const runtime = new FakeRuntime()
+    runtime.init = {
+      models: [
+        { value: 'default', displayName: 'Default', resolvedModel: 'claude-opus-5-5' },
+        { value: 'sonnet', displayName: 'Sonnet', resolvedModel: 'claude-sonnet-5-5' },
+      ],
+    }
+    runtime.onQuery = (options) => {
+      const callback = options.hooks?.PostModelSwitch?.[0]?.hooks[0]
+      if (callback !== undefined) {
+        void callback(modelSwitchHookInput('claude-sonnet-5-5', 'claude-sonnet-5-5', 'resume'), undefined, { signal: new AbortController().signal })
+      }
+    }
+    const store = new MemoryPersistence(nativePersistence('imported'))
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(store, { origin: { kind: 'import' } })))
+    expect((await session.describe()).config.model).toBe('sonnet')
+    expect(runtime.queries[0]!.setModelCalls).toEqual([])
+    expect(store.writes).toEqual([])
+  })
+
+  it('uses a resumed model before applying effort and does not force a fallback model', async () => {
+    const runtime = new FakeRuntime()
+    runtime.init = {
+      models: [
+        { value: 'haiku', displayName: 'Haiku', supportedEffortLevels: ['max'] },
+        { value: 'sonnet', displayName: 'Sonnet', resolvedModel: 'claude-sonnet-5-5', supportedEffortLevels: ['low', 'high'] },
+      ],
+    }
+    runtime.onQuery = (options) => {
+      const callback = options.hooks?.PostModelSwitch?.[0]?.hooks[0]
+      if (callback !== undefined) {
+        void callback(modelSwitchHookInput('claude-sonnet-5-5', 'claude-sonnet-5-5', 'resume'), undefined, { signal: new AbortController().signal })
+      }
+    }
+    const instance = instanceOf({ defaultModel: 'haiku', defaultReasoningEfforts: { haiku: 'max' } })
+    const store = new MemoryPersistence(nativePersistence('imported'))
+    const session = track(await adapterFor(runtime, undefined, instance).openSession(makeLaunch(store, { origin: { kind: 'import' } })))
+    expect((await session.describe()).config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
+    expect(runtime.queries[0]!.setModelCalls).toEqual([])
+    expect(runtime.queries[0]!.flagCalls).toEqual([{ effortLevel: 'low' }])
+  })
+
+  it('persists explicit native-switch models for cold resume', async () => {
+    const runtime = new FakeRuntime()
+    const store = new MemoryPersistence()
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(store)))
+    const callback = runtime.options[0]?.hooks?.PostModelSwitch?.[0]?.hooks[0]
+    if (callback === undefined) throw new Error('missing PostModelSwitch hook')
+    await callback(modelSwitchHookInput('deepseek-flash', 'deepseek-flash'), undefined, { signal: new AbortController().signal })
+    expect(await nextEvent(session.events()[Symbol.asyncIterator](), 'explicit model switch')).toMatchObject({
+      type: 'config',
+      config: { model: 'deepseek-flash' },
+    })
+    const resumedRuntime = new FakeRuntime()
+    const resumed = track(await adapterFor(resumedRuntime, undefined, instanceOf({ defaultModel: 'sonnet' })).openSession(makeLaunch(store, { origin: { kind: 'resume' } })))
+    expect((await resumed.describe()).config.model).toBe('sonnet')
+    expect((await resumed.describe()).catalog.models.map(model => model.id)).toEqual(['sonnet', 'deepseek-flash'])
+    const setModel = resumed.setModel?.bind(resumed)
+    if (setModel === undefined) throw new Error('missing setModel')
+    await setModel('deepseek-flash')
+    expect((await resumed.describe()).config.model).toBe('deepseek-flash')
+    expect(resumedRuntime.queries[0]!.setModelCalls).toEqual(['sonnet', 'deepseek-flash'])
+  })
+
+  it('persists a custom instance default model so later resumes keep it in the catalog', async () => {
+    const runtime = new FakeRuntime()
+    const store = new MemoryPersistence()
+    const custom = instanceOf({
+      defaultModel: 'custom-default',
+      defaultReasoningEfforts: { 'custom-default': 'low' },
+    })
+    const session = track(await adapterFor(runtime, undefined, custom).openSession(makeLaunch(store)))
+    expect((await session.describe()).config).toEqual({
+      model: 'custom-default', reasoningEffort: 'low', mode: 'default', providerOptions: {},
+    })
+    expect(store.writes.at(-1)).toMatchObject({ data: { models: ['custom-default'] } })
+    const resumedRuntime = new FakeRuntime()
+    const resumed = track(await adapterFor(resumedRuntime).openSession(makeLaunch(store, { origin: { kind: 'resume' } })))
+    expect((await resumed.describe()).config.model).toBe('sonnet')
+    expect((await resumed.describe()).catalog.models.map(model => model.id)).toEqual(['sonnet', 'custom-default'])
+    const setModel = resumed.setModel?.bind(resumed)
+    if (setModel === undefined) throw new Error('missing setModel')
+    await setModel('custom-default')
+    expect((await resumed.describe()).config.model).toBe('custom-default')
+  })
+
   it('maps image input through launch attachments', async () => {
     const runtime = new FakeRuntime()
     const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
@@ -1229,20 +1458,32 @@ describe('Claude Code adapter', () => {
 
   it('switches model, effort and permission mode', async () => {
     const runtime = new FakeRuntime()
+    runtime.init = {
+      models: [
+        { value: 'default', displayName: 'Default', resolvedModel: 'claude-sonnet-5-5', supportedEffortLevels: ['low', 'high'] },
+        { value: 'sonnet', displayName: 'Sonnet', resolvedModel: 'claude-sonnet-5-5', supportedEffortLevels: ['low', 'high'] },
+        { value: 'haiku', displayName: 'Haiku', resolvedModel: 'claude-haiku-5-5', supportedEffortLevels: ['low', 'high'] },
+        { value: 'plain', displayName: 'Plain', resolvedModel: 'claude-plain' },
+      ],
+    }
     const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
     const setModel = session.setModel?.bind(session)
     const configure = session.configure?.bind(session)
     if (setModel === undefined || configure === undefined) throw new Error('missing control methods')
     await expect(setModel('missing')).rejects.toThrow(/unknown Claude Code model/)
-    await setModel('sonnet', 'low')
+    await setModel('haiku', 'high')
     let info = await session.describe()
-    expect(info.config).toMatchObject({ model: 'sonnet', reasoningEffort: 'low' })
-    expect(runtime.queries[0]!.setModelCalls).toEqual(['sonnet'])
-    expect(runtime.queries[0]!.flagCalls).toEqual([{ effortLevel: 'low' }, { effortLevel: 'low' }])
-    await setModel('sonnet', undefined)
+    expect(info.config).toMatchObject({ model: 'haiku', reasoningEffort: 'high' })
+    expect(runtime.queries[0]!.setModelCalls).toEqual(['sonnet', 'haiku'])
+    expect(runtime.queries[0]!.flagCalls).toEqual([{ effortLevel: 'low' }, { effortLevel: 'high' }])
+    await setModel('haiku', undefined)
     info = await session.describe()
-    expect(info.config).toEqual({ model: 'sonnet', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
-    expect(runtime.queries[0]!.flagCalls).toEqual([{ effortLevel: 'low' }, { effortLevel: 'low' }])
+    expect(info.config).toEqual({ model: 'haiku', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
+    expect(runtime.queries[0]!.flagCalls[2]).toEqual({ effortLevel: 'low' })
+    await setModel('plain')
+    info = await session.describe()
+    expect(info.config).toEqual({ model: 'plain', reasoningEffort: null, mode: 'default', providerOptions: {} })
+    expect(runtime.queries[0]!.flagCalls[3]).toEqual({ effortLevel: null })
     await configure({ mode: 'plan' })
     expect(runtime.queries[0]!.permissionModes).toEqual(['plan'])
     expect((await session.describe()).config.mode).toBe('plan')
@@ -1319,6 +1560,68 @@ describe('Claude Code adapter', () => {
     runtime.historyResult = []
     await expect(adapter.readHistory(nativePersistence('s1'))).rejects.toThrow(/no importable text history/)
     await expect(adapter.readHistory({ version: 2, data: { sessionId: 's1' } })).rejects.toThrow(/unsupported/)
+  })
+
+  it('queries a draft instance model catalog without exposing the default alias', async () => {
+    const runtime = new FakeRuntime()
+    const result = await queryClaudeCatalog(
+      { executable: null, configDir: null, env: {} },
+      new AbortController().signal,
+      runtime,
+      () => undefined,
+      async () => ({ executable: '/fake/claude', version: '2.1.336' }),
+    )
+    expect(result).toEqual({
+      models: [{ id: 'sonnet', name: 'Sonnet', description: 'sonnet', reasoningEfforts: ['low', 'high'] }],
+      defaultModel: 'sonnet',
+    })
+    expect(runtime.options[0]?.persistSession).toBe(false)
+    expect(runtime.queries[0]?.closed).toBe(true)
+  })
+
+  it('rejects a catalog whose default model has no explicit default effort', async () => {
+    const runtime = new FakeRuntime()
+    runtime.init = {
+      models: [
+        { value: 'default', displayName: 'Default', resolvedModel: 'claude-opus-5-5', supportedEffortLevels: ['low', 'high'] },
+        { value: 'sonnet', displayName: 'Sonnet', resolvedModel: 'claude-sonnet-5-5', supportedEffortLevels: ['low', 'high'] },
+      ],
+    }
+    const adapter = adapterFor(runtime, undefined, instanceOf({
+      defaultModel: 'sonnet',
+      defaultReasoningEfforts: {},
+    }))
+    await expect(adapter.describeCatalog({ cwd: '/tmp', config: { mode: null } }, new AbortController().signal))
+      .rejects.toThrow(/requires a default reasoning effort/)
+  })
+
+  it('maps native /model default and clears effort for models without reasoning efforts', async () => {
+    const runtime = new FakeRuntime()
+    runtime.init = {
+      models: [
+        { value: 'default', displayName: 'Default', resolvedModel: 'claude-opus-5-5' },
+        { value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5', supportedEffortLevels: ['low', 'high'] },
+        { value: 'sonnet', displayName: 'Sonnet', resolvedModel: 'claude-sonnet-5-5', supportedEffortLevels: ['low', 'high'] },
+        { value: 'haiku', displayName: 'Haiku', resolvedModel: 'claude-haiku-5-5' },
+      ],
+    }
+    const session = track(await adapterFor(runtime).openSession(makeLaunch(new MemoryPersistence())))
+    const iterator = session.events()[Symbol.asyncIterator]()
+    const callback = runtime.options[0]?.hooks?.PostModelSwitch?.[0]?.hooks[0]
+    if (callback === undefined) throw new Error('missing PostModelSwitch hook')
+    const options = { signal: new AbortController().signal }
+    await callback(modelSwitchHookInput(null, 'claude-opus-5-5'), undefined, options)
+    expect(await nextEvent(iterator, 'default alias switch')).toMatchObject({
+      type: 'config',
+      config: { model: 'opus', reasoningEffort: 'low', mode: 'default', providerOptions: {} },
+    })
+    expect((await session.describe()).catalog.models.map(model => model.id)).toEqual(['opus', 'sonnet', 'haiku'])
+    await callback(modelSwitchHookInput('haiku', 'claude-haiku-5-5'), undefined, options)
+    expect(await nextEvent(iterator, 'no-effort switch')).toMatchObject({
+      type: 'config',
+      config: { model: 'haiku', reasoningEffort: null, mode: 'default', providerOptions: {} },
+    })
+    expect(runtime.queries[0]!.flagCalls).toEqual([{ effortLevel: 'low' }, { effortLevel: 'low' }, { effortLevel: null }])
   })
 })
 

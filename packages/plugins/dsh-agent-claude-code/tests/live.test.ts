@@ -75,9 +75,9 @@ describe.skipIf(!live)('live Claude Code plugin', () => {
           executable: null,
           configDir: null,
           env: {},
-          defaultModel: null,
+          defaultModel: 'sonnet',
           defaultMode: 'default',
-          defaultReasoningEffort: null,
+          defaultReasoningEfforts: { sonnet: 'high' },
         },
       },
     })

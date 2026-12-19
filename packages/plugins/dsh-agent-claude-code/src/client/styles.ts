@@ -34,5 +34,9 @@ export const SETTINGS_STYLES = `
 .cc-settings-error { color: var(--dsw-alias-state-error-primary); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cc-settings-warning { padding: 8px 10px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-interactive-bg-hover-danger); color: var(--dsw-alias-state-error-primary); font-size: 12px; line-height: 18px; }
 .cc-settings-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.cc-settings-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cc-settings-inline .cc-settings-input, .cc-settings-inline .cc-settings-select { flex: 1 1 150px; width: auto; }
+.cc-settings-override { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cc-settings-overrideLabel { flex: 1 1 120px; min-width: 0; overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .cc-settings-muted { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
 `

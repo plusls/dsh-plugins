@@ -8,7 +8,7 @@ import {
   translateStreamMessageStart,
   translateToolResults,
 } from '../src/translate.ts'
-import { buildModelCatalog, isEffortLevel, isModeId } from '../src/catalog.ts'
+import { buildHubCatalog, isEffortLevel, isModeId, parseModelCatalog, prepareModelCatalog, resolveClaudeModelId } from '../src/catalog.ts'
 
 function externalToolsOf(name: string, input: unknown) {
   return translateAssistant({
@@ -116,13 +116,29 @@ describe('Claude Code translation', () => {
   })
 
   it('normalizes the model catalog and validates effort/mode ids', () => {
-    const models = buildModelCatalog([{ value: 'default', displayName: 'Default', description: 'default model' }, { value: 'sonnet', displayName: 'Sonnet', description: 'fast', supportedEffortLevels: ['low', 'high', 'low', 'bogus'] }])
-    expect(models).toEqual([
-      { id: 'default', name: 'Default', description: 'default model', reasoningEfforts: [], defaultReasoningEffort: null },
-      { id: 'sonnet', name: 'Sonnet', description: 'fast', reasoningEfforts: [{ id: 'low' }, { id: 'high' }], defaultReasoningEffort: 'low' },
+    const parsed = parseModelCatalog([
+      { value: 'default', displayName: 'Default', description: 'default model', resolvedModel: 'claude-sonnet-5-5' },
+      { value: 'sonnet', displayName: 'Sonnet', description: 'fast', resolvedModel: 'claude-sonnet-5-5', supportedEffortLevels: ['low', 'high', 'low', 'bogus'] },
+      { value: 'haiku', displayName: 'Haiku', description: 'plain', resolvedModel: 'claude-haiku-5-5' },
     ])
-    expect(() => buildModelCatalog([])).toThrow(/any models/)
-    expect(() => buildModelCatalog([{ value: 'x' }, { value: 'x' }])).toThrow(/duplicate model/)
+    expect(parsed.models).toEqual([
+      { id: 'sonnet', name: 'Sonnet', description: 'fast', reasoningEfforts: ['low', 'high'], resolvedModel: 'claude-sonnet-5-5' },
+      { id: 'haiku', name: 'Haiku', description: 'plain', reasoningEfforts: [], resolvedModel: 'claude-haiku-5-5' },
+    ])
+    expect(parsed.defaultModelId).toBe('sonnet')
+    expect(resolveClaudeModelId(parsed, 'default')).toBe('sonnet')
+    const prepared = prepareModelCatalog(parsed, { defaultModel: 'sonnet', defaultReasoningEfforts: { sonnet: 'low' } })
+    expect(prepared.defaults).toEqual({ defaultModel: 'sonnet', defaultReasoningEfforts: { sonnet: 'low' } })
+    expect(buildHubCatalog(prepared.catalog, prepared.defaults).models).toEqual([
+      { id: 'sonnet', name: 'Sonnet', description: 'fast', reasoningEfforts: [{ id: 'low' }, { id: 'high' }], defaultReasoningEffort: 'low' },
+      { id: 'haiku', name: 'Haiku', description: 'plain', reasoningEfforts: [], defaultReasoningEffort: null },
+    ])
+    const missingDefault = prepareModelCatalog(parsed, { defaultModel: 'sonnet', defaultReasoningEfforts: {} })
+    expect(() => buildHubCatalog(missingDefault.catalog, missingDefault.defaults)).toThrow(/requires a default reasoning effort/)
+    const invalidDefault = prepareModelCatalog(parsed, { defaultModel: 'sonnet', defaultReasoningEfforts: { sonnet: 'max' } })
+    expect(() => buildHubCatalog(invalidDefault.catalog, invalidDefault.defaults)).toThrow(/does not support default reasoning effort/)
+    expect(() => parseModelCatalog([])).toThrow(/any models/)
+    expect(() => parseModelCatalog([{ value: 'x' }, { value: 'x' }])).toThrow(/duplicate model/)
     expect(isEffortLevel('high')).toBe(true)
     expect(isEffortLevel('bogus')).toBe(false)
     expect(isModeId('plan')).toBe(true)

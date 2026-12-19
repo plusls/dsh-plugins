@@ -58,9 +58,9 @@ function options(overrides: Partial<InstanceOptions> = {}): InstanceOptions {
     executable: null,
     configDir: null,
     env: {},
-    defaultModel: null,
+    defaultModel: 'opus',
     defaultMode: 'default',
-    defaultReasoningEffort: null,
+    defaultReasoningEfforts: {},
     ...overrides,
   }
 }

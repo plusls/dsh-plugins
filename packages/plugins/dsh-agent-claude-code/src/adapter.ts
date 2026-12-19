@@ -1,6 +1,6 @@
 /** Claude Code HarnessAdapter：本机发现、状态、创建前目录与原生会话导入。 */
 
-import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { PermissionMode, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import type {
   HarnessAdapter,
   HarnessAdapterInfo,
@@ -16,12 +16,13 @@ import type {
 } from '@plusls/dsh-agent-hub'
 import { HARNESS_PROTOCOL_VERSION } from '@plusls/dsh-agent-hub'
 import { discoverClaudeExecutable, type DiscoveredClaude } from './discovery.ts'
-import { isEffortLevel, sessionCatalog } from './catalog.ts'
+import { EFFORT_LEVELS, buildHubCatalog, isEffortLevel, parseModelCatalog, prepareModelCatalog, resolveRequestedModel, withExplicitModel } from './catalog.ts'
+import type { ClaudeCatalogQuery, ClaudeCatalogQueryModel, ClaudeCatalogQueryResult } from './catalog-route.ts'
 import { instanceEnvironment, type ClaudeInstance } from './instances.ts'
 import { supportsNativeSessionDiscovery } from './instance-id.ts'
 import { asRecord } from './record.ts'
 import { createClaudeRuntime, type ClaudeRuntime } from './runtime.ts'
-import { ClaudeCodeSession, buildConfig, chooseModel, nativePersistence, readNativeSessionId, resolveMode } from './session.ts'
+import { ClaudeCodeSession, buildConfig, nativePersistence, readNativeSessionId, resolveMode } from './session.ts'
 import { messageOfError } from './translate.ts'
 
 const DISCOVERY_CACHE_MS = 10_000
@@ -69,6 +70,89 @@ async function* pendingInput(signal: AbortSignal): AsyncIterable<SDKUserMessage>
   })
 }
 
+
+interface ModelQueryStart {
+  readonly executable: string
+  readonly env: NodeJS.ProcessEnv
+  readonly cwd: string
+  readonly mode: PermissionMode
+  readonly runtime: ClaudeRuntime
+  readonly signal: AbortSignal
+  readonly warn: (message: string) => void
+}
+
+async function queryInitializationModels(options: ModelQueryStart): Promise<unknown> {
+  const controller = new AbortController()
+  const onAbort = (): void => { controller.abort(options.signal.reason) }
+  options.signal.addEventListener('abort', onAbort, { once: true })
+  let query: ReturnType<ClaudeRuntime['query']> | undefined
+  try {
+    query = options.runtime.query({
+      prompt: pendingInput(controller.signal),
+      options: {
+        abortController: controller,
+        pathToClaudeCodeExecutable: options.executable,
+        cwd: options.cwd,
+        env: options.env,
+        settingSources: ['user'],
+        settings: { disableAllHooks: true },
+        skills: [],
+        tools: [],
+        strictMcpConfig: true,
+        permissionMode: options.mode,
+        includePartialMessages: false,
+        persistSession: false,
+      },
+    })
+    const initialization = await query.initializationResult()
+    const initRecord = asRecord(initialization)
+    return initRecord?.['models']
+  } finally {
+    options.signal.removeEventListener('abort', onAbort)
+    controller.abort(new Error('Claude Code catalog query closed'))
+    try { query?.close() } catch (error: unknown) {
+      options.warn('claude-code: catalog query close failed: ' + messageOfError(error))
+    }
+  }
+}
+
+/** 给设置页查询草稿实例的模型目录与 Claude Code 默认模型候选；不保存任何配置。 */
+export async function queryClaudeCatalog(
+  query: ClaudeCatalogQuery,
+  signal: AbortSignal,
+  runtime: ClaudeRuntime = createClaudeRuntime(),
+  warn: (message: string) => void = () => undefined,
+  discover: (options: { explicit?: string; env: NodeJS.ProcessEnv }) => Promise<DiscoveredClaude> = discoverClaudeExecutable,
+): Promise<ClaudeCatalogQueryResult> {
+  const env = instanceEnvironment({ configDir: query.configDir, env: query.env })
+  const discovered = await discover({
+    ...(query.executable === null ? {} : { explicit: query.executable }),
+    env,
+  })
+  signal.throwIfAborted()
+  const rawModels = await queryInitializationModels({
+    executable: discovered.executable,
+    env,
+    cwd: process.cwd(),
+    mode: 'default',
+    runtime,
+    signal,
+    warn,
+  })
+  const parsed = parseModelCatalog(rawModels)
+  const models: ClaudeCatalogQueryModel[] = parsed.models.map(model => ({
+    id: model.id,
+    ...(model.name === undefined ? {} : { name: model.name }),
+    ...(model.description === undefined ? {} : { description: model.description }),
+    reasoningEfforts: model.reasoningEfforts,
+  }))
+  const defaultModel = parsed.defaultModelId ?? null
+  if (defaultModel !== null && !models.some(model => model.id === defaultModel)) {
+    models.push({ id: defaultModel, reasoningEfforts: [...EFFORT_LEVELS] })
+  }
+  return { models, defaultModel }
+}
+
 export class ClaudeCodeAdapter implements HarnessAdapter {
   readonly type = 'claude-code'
   readonly id: string
@@ -108,7 +192,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           { label: '可执行文件', value: discovered.executable, description: null },
           { label: '版本', value: discovered.version, description: null },
           { label: '配置目录', value: instance.configDir ?? instanceEnvironment(instance)['CLAUDE_CONFIG_DIR'] ?? 'Claude Code 默认', description: null },
-          { label: '默认模型', value: instance.defaultModel ?? '模型目录默认', description: null },
+          { label: '默认模型', value: instance.defaultModel === 'default' ? 'Claude Code 默认（未选择具体模型）' : instance.defaultModel, description: null },
           { label: '默认权限模式', value: instance.defaultMode, description: null },
         ],
       }
@@ -158,57 +242,46 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     const mode = resolveMode(request.config.mode, instance.defaultMode)
     const discovered = await this.discover(instance)
     signal.throwIfAborted()
-    const controller = new AbortController()
-    const onAbort = (): void => { controller.abort(signal.reason) }
-    signal.addEventListener('abort', onAbort, { once: true })
-    let query: ReturnType<ClaudeRuntime['query']> | undefined
-    try {
-      const options: Options = {
-        abortController: controller,
-        pathToClaudeCodeExecutable: discovered.executable,
-        cwd: request.cwd,
-        env: instanceEnvironment(instance),
-        settingSources: ['user'],
-        settings: { disableAllHooks: true },
-        skills: [],
-        tools: [],
-        strictMcpConfig: true,
-        permissionMode: mode,
-        includePartialMessages: false,
-        persistSession: false,
+    const rawModels = await queryInitializationModels({
+      executable: discovered.executable,
+      env: instanceEnvironment(instance),
+      cwd: request.cwd,
+      mode,
+      runtime: this.runtime,
+      signal,
+      warn: this.warn,
+    })
+    const parsed = parseModelCatalog(rawModels)
+    const prepared = prepareModelCatalog(parsed, {
+      defaultModel: instance.defaultModel,
+      defaultReasoningEfforts: instance.defaultReasoningEfforts,
+    })
+    let modelCatalog = prepared.catalog
+    const defaults = prepared.defaults
+    const selectedId = request.model === undefined
+      ? defaults.defaultModel
+      : resolveRequestedModel(modelCatalog, request.model)
+    if (!modelCatalog.models.some(model => model.id === selectedId)) {
+      modelCatalog = withExplicitModel(modelCatalog, selectedId)
+    }
+    const catalog = buildHubCatalog(modelCatalog, defaults)
+    const chosen = catalog.models.find(model => model.id === selectedId)
+    if (chosen === undefined) throw new Error('Claude Code model ' + JSON.stringify(selectedId) + ' is missing from the catalog')
+    let reasoningEffort: string | null
+    if (request.reasoningEffort !== undefined) {
+      if (!isEffortLevel(request.reasoningEffort)
+        || !chosen.reasoningEfforts.some(effort => effort.id === request.reasoningEffort)) {
+        throw new TypeError('unknown Claude Code reasoning effort ' + JSON.stringify(request.reasoningEffort) + ' for model ' + JSON.stringify(selectedId))
       }
-      query = this.runtime.query({ prompt: pendingInput(controller.signal), options })
-      const initialization = await query.initializationResult()
-      const initRecord = asRecord(initialization)
-      const catalog = sessionCatalog(initRecord?.['models'], instance.defaultReasoningEffort)
-      const selected = chooseModel(catalog.models, request.model ?? instance.defaultModel ?? undefined)
-      const chosen = catalog.models.find(model => model.id === selected.model)
-      if (chosen === undefined) throw new Error('Claude Code model ' + JSON.stringify(selected.model) + ' is missing from the catalog')
-      let reasoningEffort: string | null
-      if (request.reasoningEffort !== undefined) {
-        if (!isEffortLevel(request.reasoningEffort)
-          || !chosen.reasoningEfforts.some(effort => effort.id === request.reasoningEffort)) {
-          throw new TypeError('unknown Claude Code reasoning effort ' + JSON.stringify(request.reasoningEffort) + ' for model ' + JSON.stringify(selected.model))
-        }
-        reasoningEffort = request.reasoningEffort
-      } else if (instance.defaultReasoningEffort !== null
-        && chosen.reasoningEfforts.some(effort => effort.id === instance.defaultReasoningEffort)) {
-        reasoningEffort = instance.defaultReasoningEffort
-      } else {
-        reasoningEffort = chosen.defaultReasoningEffort
-      }
-      return {
-        config: buildConfig(selected.model, reasoningEffort, mode),
-        catalog,
-        commands: [],
-        skills: [],
-      }
-    } finally {
-      signal.removeEventListener('abort', onAbort)
-      controller.abort(new Error('Claude Code catalog query closed'))
-      try { query?.close() } catch (error: unknown) {
-        this.warn('claude-code: catalog query close failed: ' + messageOfError(error))
-      }
+      reasoningEffort = request.reasoningEffort
+    } else {
+      reasoningEffort = chosen.defaultReasoningEffort
+    }
+    return {
+      config: buildConfig(selectedId, reasoningEffort, mode),
+      catalog,
+      commands: [],
+      skills: [],
     }
   }
 

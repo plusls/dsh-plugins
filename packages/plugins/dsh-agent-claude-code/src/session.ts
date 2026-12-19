@@ -9,6 +9,7 @@ import type {
   HookInput,
   HookJSONOutput,
   Options,
+  PostModelSwitchHookInput,
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 import {
@@ -23,7 +24,6 @@ import {
   type HarnessInput,
   type HarnessInputMode,
   type HarnessLaunch,
-  type HarnessModel,
   type HarnessPersistence,
   type HarnessSendContext,
   type HarnessSession,
@@ -31,7 +31,20 @@ import {
   type HarnessSharedSkill,
 } from '@plusls/dsh-agent-hub'
 import type { ClaudeQuery, ClaudeRuntime } from './runtime.ts'
-import { isEffortLevel, isModeId, sessionCatalog, type ClaudeModeId } from './catalog.ts'
+import {
+  buildHubCatalog,
+  isEffortLevel,
+  isModeId,
+  modelIdForSwitch,
+  parseModelCatalog,
+  prepareModelCatalog,
+  resolveClaudeModelId,
+  resolveRequestedModel,
+  withExplicitModel,
+  type ClaudeModeId,
+  type ClaudeModelCatalog,
+  type ReasoningDefaults,
+} from './catalog.ts'
 import { instanceEnvironment, type ClaudeInstance } from './instances.ts'
 import { asRecord } from './record.ts'
 import { createCanUseTool } from './permissions.ts'
@@ -164,11 +177,19 @@ class AsyncQueue<T> implements AsyncIterableIterator<T> {
   [Symbol.asyncIterator](): AsyncIterableIterator<T> { return this }
 }
 
-export function nativePersistence(sessionId: string): HarnessPersistence {
-  return { version: PERSISTENCE_VERSION, data: { sessionId } }
+export interface NativeSessionHandle {
+  readonly sessionId: string
+  readonly explicitModels: readonly string[]
 }
 
-export function readNativeSessionId(state: HarnessPersistence | null | undefined): string {
+export function nativePersistence(sessionId: string, explicitModels: readonly string[] = []): HarnessPersistence {
+  return {
+    version: PERSISTENCE_VERSION,
+    data: explicitModels.length === 0 ? { sessionId } : { sessionId, models: [...explicitModels] },
+  }
+}
+
+export function readNativeSession(state: HarnessPersistence | null | undefined): NativeSessionHandle {
   if (state === undefined || state === null) {
     throw new Error('Claude Code native session handle is missing; the Session cannot be resumed')
   }
@@ -180,7 +201,16 @@ export function readNativeSessionId(state: HarnessPersistence | null | undefined
   if (typeof sessionId !== 'string' || sessionId.length === 0) {
     throw new TypeError('Claude Code native session handle has no sessionId')
   }
-  return sessionId
+  const rawModels = data?.['models']
+  if (rawModels !== undefined
+    && (!Array.isArray(rawModels) || rawModels.some(value => typeof value !== 'string' || value.length === 0))) {
+    throw new TypeError('Claude Code native session handle has invalid models')
+  }
+  return { sessionId, explicitModels: rawModels === undefined ? [] : [...new Set(rawModels)] }
+}
+
+export function readNativeSessionId(state: HarnessPersistence | null | undefined): string {
+  return readNativeSession(state).sessionId
 }
 
 export function resolveMode(value: string | null | undefined, fallback: ClaudeModeId): ClaudeModeId {
@@ -200,20 +230,6 @@ export function buildConfig(model: string, reasoningEffort: string | null, mode:
     reasoningEffort,
     mode,
   }
-}
-
-export function chooseModel(models: readonly HarnessModel[], requested: string | undefined): { model: string; force: boolean } {
-  if (requested !== undefined) {
-    if (!models.some(model => model.id === requested)) {
-      throw new TypeError('unknown Claude Code model ' + JSON.stringify(requested))
-    }
-    return { model: requested, force: true }
-  }
-  const preferred = models.find(model => model.id === 'default')
-  if (preferred !== undefined) return { model: preferred.id, force: false }
-  const first = models[0]
-  if (first === undefined) throw new TypeError('Claude Code did not advertise any models')
-  return { model: first.id, force: true }
 }
 
 export function effortLevelOf(value: string): EffortLevel {
@@ -262,7 +278,11 @@ export class ClaudeCodeSession implements HarnessSession {
   private readonly stderrTail: { value: string }
   private readonly launch: HarnessLaunch
   private readonly toolBridge: LaunchToolBridge
-  private readonly catalog: HarnessSessionInfo['catalog']
+  private catalog: HarnessSessionInfo['catalog']
+  private modelCatalog: ClaudeModelCatalog
+  private readonly modelDefaults: ReasoningDefaults
+  private readonly acceptResumedModel: boolean
+  private readonly explicitModels: Set<string>
   private readonly nativeSessionId: string
   private readonly defaultMode: ClaudeModeId
   private readonly lifetimeAbort = (): void => { void this.dispose() }
@@ -284,6 +304,10 @@ export class ClaudeCodeSession implements HarnessSession {
     readonly toolBridge: LaunchToolBridge
     readonly nativeSessionId: string
     readonly catalog: HarnessSessionInfo['catalog']
+    readonly modelCatalog: ClaudeModelCatalog
+    readonly modelDefaults: ReasoningDefaults
+    readonly acceptResumedModel: boolean
+    readonly explicitModels: readonly string[]
     readonly config: ClaudeConfigState
     readonly defaultMode: ClaudeModeId
     readonly disposeSharedSkill: () => Promise<void>
@@ -298,6 +322,10 @@ export class ClaudeCodeSession implements HarnessSession {
     this.toolBridge = init.toolBridge
     this.nativeSessionId = init.nativeSessionId
     this.catalog = init.catalog
+    this.modelCatalog = init.modelCatalog
+    this.modelDefaults = init.modelDefaults
+    this.acceptResumedModel = init.acceptResumedModel
+    this.explicitModels = new Set(init.explicitModels)
     this.configValue = init.config
     this.defaultMode = init.defaultMode
     this.disposeSharedSkill = init.disposeSharedSkill
@@ -321,18 +349,24 @@ export class ClaudeCodeSession implements HarnessSession {
     let resume: string | undefined
     let forkSession = false
     let resumeSessionAt: string | undefined
+    let preservedModels: readonly string[] = []
     switch (origin.kind) {
       case 'create':
         nativeSessionId = randomUUID()
         writeHandle = true
         break
       case 'resume':
-      case 'import':
-        nativeSessionId = readNativeSessionId(stored)
+      case 'import': {
+        const handle = readNativeSession(stored)
+        nativeSessionId = handle.sessionId
+        preservedModels = handle.explicitModels
         resume = nativeSessionId
         break
+      }
       case 'fork': {
-        const parent = readNativeSessionId(stored)
+        const handle = readNativeSession(stored)
+        const parent = handle.sessionId
+        preservedModels = handle.explicitModels
         nativeSessionId = randomUUID()
         resume = parent
         forkSession = true
@@ -340,7 +374,9 @@ export class ClaudeCodeSession implements HarnessSession {
         break
       }
       case 'revert': {
-        const parent = readNativeSessionId(stored)
+        const handle = readNativeSession(stored)
+        const parent = handle.sessionId
+        preservedModels = handle.explicitModels
         if (typeof origin.token !== 'string' || origin.token.length === 0) {
           throw new TypeError('Claude Code revert token must be a non-empty string')
         }
@@ -372,6 +408,7 @@ export class ClaudeCodeSession implements HarnessSession {
     let session: ClaudeCodeSession | undefined
     let mountedSkill: MountedSharedSkill | undefined
     let pendingCwd: string | undefined
+    let pendingModelSwitch: PostModelSwitchHookInput | undefined
     const canUseTool = createCanUseTool(launch, {
       onPlanApproved: async () => {
         if (session === undefined) throw new Error('Claude Code session is not initialized yet')
@@ -415,6 +452,16 @@ export class ClaudeCodeSession implements HarnessSession {
               return { continue: true }
             }],
           }],
+          PostModelSwitch: [{
+            hooks: [async (input: HookInput): Promise<HookJSONOutput> => {
+              if (input.hook_event_name === 'PostModelSwitch'
+                && input.source !== 'sdk') {
+                if (session === undefined) pendingModelSwitch = input
+                else await session.reportModelSwitch(input)
+              }
+              return { continue: true }
+            }],
+          }],
         },
         stderr: appendStderr,
         persistSession: true,
@@ -426,27 +473,82 @@ export class ClaudeCodeSession implements HarnessSession {
       query = runtime.query({ prompt: inputQueue, options })
       const initialization = await query.initializationResult()
       const initRecord = asRecord(initialization)
-      const catalog = sessionCatalog(initRecord?.['models'], instance.defaultReasoningEffort)
-      const selected = chooseModel(catalog.models, launch.model ?? instance.defaultModel ?? undefined)
-      if (selected.force) await query.setModel(selected.model)
-      const chosen = catalog.models.find(model => model.id === selected.model)
-      if (chosen === undefined) throw new Error('Claude Code model ' + JSON.stringify(selected.model) + ' is missing from the catalog')
+      const parsedCatalog = parseModelCatalog(initRecord?.['models'])
+      const prepared = prepareModelCatalog(parsedCatalog, {
+        defaultModel: instance.defaultModel,
+        defaultReasoningEfforts: instance.defaultReasoningEfforts,
+      })
+      let modelCatalog = prepared.catalog
+      const modelDefaults = prepared.defaults
+      const explicitModels = new Set<string>()
+      let explicitModelsChanged = false
+      if (!parsedCatalog.models.some(model => model.id === modelDefaults.defaultModel)) {
+        explicitModels.add(modelDefaults.defaultModel)
+        explicitModelsChanged = true
+      }
+      for (const storedModel of preservedModels) {
+        const resolved = resolveClaudeModelId(parsedCatalog, storedModel)
+        if (resolved === undefined) {
+          if (storedModel === 'default') {
+            explicitModelsChanged = true
+            continue
+          }
+          explicitModels.add(storedModel)
+          modelCatalog = withExplicitModel(modelCatalog, storedModel)
+          continue
+        }
+        if (resolved !== storedModel) explicitModelsChanged = true
+        explicitModels.add(resolved)
+        modelCatalog = withExplicitModel(modelCatalog, resolved)
+      }
+      const addExplicitModel = (modelId: string): void => {
+        const next = withExplicitModel(modelCatalog, modelId)
+        if (next === modelCatalog) return
+        modelCatalog = next
+        if (!explicitModels.has(modelId)) {
+          explicitModels.add(modelId)
+          explicitModelsChanged = true
+        }
+      }
+      let effectiveModel: string
+      let resumedModel: string | undefined
+      let consumedPendingModelSwitch = false
+      if (launch.model !== undefined) {
+        effectiveModel = resolveRequestedModel(modelCatalog, launch.model)
+        addExplicitModel(effectiveModel)
+      } else {
+        effectiveModel = modelDefaults.defaultModel
+        if (pendingModelSwitch?.source === 'resume') {
+          effectiveModel = modelIdForSwitch(modelCatalog, pendingModelSwitch.requested_model, pendingModelSwitch.to_model)
+          addExplicitModel(effectiveModel)
+          resumedModel = effectiveModel
+          consumedPendingModelSwitch = true
+        }
+      }
+      if (!modelCatalog.models.some(model => model.id === effectiveModel)) addExplicitModel(effectiveModel)
+      if (launch.model !== undefined || resumedModel === undefined) {
+        await query.setModel(effectiveModel)
+      }
+      const catalog = buildHubCatalog(modelCatalog, modelDefaults)
+      const chosen = catalog.models.find(model => model.id === effectiveModel)
+      if (chosen === undefined) throw new Error('Claude Code model ' + JSON.stringify(effectiveModel) + ' is missing from the catalog')
       let reasoningEffort: string | null
       if (launch.reasoningEffort !== undefined) {
-        if (!isEffortLevel(launch.reasoningEffort)
-          || !chosen.reasoningEfforts.some(effort => effort.id === launch.reasoningEffort)) {
-          throw new TypeError('unknown Claude Code reasoning effort ' + JSON.stringify(launch.reasoningEffort) + ' for model ' + JSON.stringify(selected.model))
+        const supported = chosen.reasoningEfforts.some(effort => effort.id === launch.reasoningEffort)
+        if (!isEffortLevel(launch.reasoningEffort) || !supported) {
+          throw new TypeError('unknown Claude Code reasoning effort ' + JSON.stringify(launch.reasoningEffort) + ' for model ' + JSON.stringify(effectiveModel))
         }
         reasoningEffort = launch.reasoningEffort
-      } else if (instance.defaultReasoningEffort !== null
-        && chosen.reasoningEfforts.some(effort => effort.id === instance.defaultReasoningEffort)) {
-        reasoningEffort = instance.defaultReasoningEffort
       } else {
         reasoningEffort = chosen.defaultReasoningEffort
       }
-      if (reasoningEffort !== null) await query.applyFlagSettings({ effortLevel: effortLevelOf(reasoningEffort) })
-      const config = buildConfig(selected.model, reasoningEffort, initialMode)
-      if (writeHandle) await launch.persistence.write(nativePersistence(nativeSessionId))
+      if (reasoningEffort !== null) {
+        await query.applyFlagSettings({ effortLevel: effortLevelOf(reasoningEffort) })
+      }
+      const config = buildConfig(effectiveModel, reasoningEffort, initialMode)
+      if (writeHandle || explicitModelsChanged) {
+        await launch.persistence.write(nativePersistence(nativeSessionId, [...explicitModels]))
+      }
       session = new ClaudeCodeSession({
         launch,
         query,
@@ -457,6 +559,10 @@ export class ClaudeCodeSession implements HarnessSession {
         toolBridge,
         nativeSessionId,
         catalog,
+        modelCatalog,
+        modelDefaults,
+        acceptResumedModel: launch.model === undefined,
+        explicitModels: [...explicitModels],
         config,
         defaultMode: instance.defaultMode,
         disposeSharedSkill: () => sharedSkill.dispose(),
@@ -464,6 +570,9 @@ export class ClaudeCodeSession implements HarnessSession {
       mountedSkill = undefined
       launch.signal.removeEventListener('abort', abortInitializing)
       if (pendingCwd !== undefined) session.reportCwd(pendingCwd)
+      if (pendingModelSwitch !== undefined && !consumedPendingModelSwitch) {
+        await session.reportModelSwitch(pendingModelSwitch)
+      }
       return session
     } catch (error: unknown) {
       launch.signal.removeEventListener('abort', abortInitializing)
@@ -619,6 +728,50 @@ export class ClaudeCodeSession implements HarnessSession {
     if (this.disposed || cwd === this.reportedCwd) return
     this.reportedCwd = cwd
     this.eventQueue.push({ type: 'cwd', cwd })
+  }
+
+  /** 向 Hub 上报 Claude Code 原生切换后的模型；显式模型会补目录条目并写入恢复句柄。 */
+  async reportModelSwitch(input: PostModelSwitchHookInput): Promise<void> {
+    if (this.disposed) return
+    if (input.source === 'resume' && !this.acceptResumedModel) return
+    const model = modelIdForSwitch(this.modelCatalog, input.requested_model, input.to_model)
+    const modelCatalog = withExplicitModel(this.modelCatalog, model)
+    const catalog = buildHubCatalog(modelCatalog, this.modelDefaults)
+    const chosen = catalog.models.find(candidate => candidate.id === model)
+    if (chosen === undefined) throw new Error('Claude Code model ' + JSON.stringify(model) + ' is missing from the catalog')
+    const previousEffort = this.configValue.reasoningEffort
+    const effort = chosen.defaultReasoningEffort
+    const modelChanged = this.configValue.model !== model
+    const effortChanged = previousEffort !== effort
+    const configChanged = modelChanged || effortChanged
+    const catalogChanged = modelCatalog !== this.modelCatalog
+    if (!configChanged && !catalogChanged) return
+    if (modelChanged || effortChanged) {
+      if (effort !== null) {
+        await this.query.applyFlagSettings({ effortLevel: effortLevelOf(effort) })
+      } else if (previousEffort !== null) {
+        try {
+          await this.query.applyFlagSettings({ effortLevel: null })
+        } catch (error: unknown) {
+          this.warn('claude-code: clearing reasoning effort after model switch failed: ' + messageOfError(error))
+        }
+      }
+    }
+    if (this.disposed) return
+    if (catalogChanged) {
+      this.modelCatalog = modelCatalog
+      this.catalog = catalog
+      if (!this.explicitModels.has(model)) {
+        this.explicitModels.add(model)
+        try {
+          await this.launch.persistence.write(nativePersistence(this.nativeSessionId, [...this.explicitModels]))
+        } catch (error: unknown) {
+          this.warn('claude-code: persisting explicit model failed: ' + messageOfError(error))
+        }
+      }
+    }
+    this.configValue = buildConfig(model, effort, this.configValue.mode)
+    this.eventQueue.push({ type: 'config', config: this.configValue, catalog: this.catalog })
   }
 
   dispose(): Promise<void> {

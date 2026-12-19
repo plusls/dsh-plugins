@@ -36,7 +36,7 @@ function sameInstance(left: ClaudeInstance, right: ClaudeInstance): boolean {
     && left.configDir === right.configDir
     && left.defaultModel === right.defaultModel
     && left.defaultMode === right.defaultMode
-    && left.defaultReasoningEffort === right.defaultReasoningEffort
+    && sameEnv(left.defaultReasoningEfforts, right.defaultReasoningEfforts)
     && sameEnv(left.env, right.env)
 }
 
