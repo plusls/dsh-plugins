@@ -57,20 +57,20 @@ export type RemoteAnswer<T> =
 /** 浏览器端实际用到的服务。 */
 export interface ClientServices {
   readonly slots: {
-    inject(name: string, factory: () => () => void): () => void
-    register(options: Record<string, unknown>, component: unknown): () => void
+    inject: (name: string, factory: () => () => void) => () => void
+    register: (options: Record<string, unknown>, component: unknown) => () => void
   }
   readonly locale: {
-    register(ns: string, dictionaries: Readonly<Record<string, Readonly<Record<string, string>>>>): () => void
-    bind(ns: string): (key: string, params?: Readonly<Record<string, string>>) => string
-    resolveText(text: LocalizedText): string
+    register: (ns: string, dictionaries: Readonly<Record<string, Readonly<Record<string, string>>>>) => () => void
+    bind: (ns: string) => (key: string, params?: Readonly<Record<string, string>>) => string
+    resolveText: (text: LocalizedText) => string
   }
   readonly remote: {
     readonly pluginManager: {
       // Host 把 options 声明为可选，但 Client Remote 网关按参数个数校验，必须传一个对象。
-      listBundles(options: Readonly<Record<string, never>>): Promise<RemoteAnswer<readonly RemoteBundle[]>>
-      setBundleEnabled(name: string, enabled: boolean): Promise<RemoteAnswer<RemoteChangeResult>>
+      listBundles: (options: Readonly<Record<string, never>>) => Promise<RemoteAnswer<readonly RemoteBundle[]>>
+      setBundleEnabled: (name: string, enabled: boolean) => Promise<RemoteAnswer<RemoteChangeResult>>
     }
-    $on(event: string, listener: () => void): () => void
+    $on: (event: string, listener: () => void) => () => void
   }
 }

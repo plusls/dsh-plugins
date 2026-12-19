@@ -14,7 +14,7 @@ export interface ConfigPathOp {
 }
 
 export interface ConfigForm<T> {
-  getSnapshot(): ConfigFormSnapshot<T>
-  subscribe(listener: () => void): () => void
-  mutate(ops: readonly ConfigPathOp[], expectedRevision?: number): Promise<boolean>
+  getSnapshot: () => ConfigFormSnapshot<T>
+  subscribe: (listener: () => void) => () => void
+  mutate: (ops: readonly ConfigPathOp[], expectedRevision?: number) => Promise<boolean>
 }

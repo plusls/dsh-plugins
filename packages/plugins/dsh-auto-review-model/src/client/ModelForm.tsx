@@ -20,9 +20,9 @@ export interface CatalogSnapshot {
 export interface ModelFormFace {
   readonly form: ConfigForm<StoredConfig>
   readonly catalog: {
-    getSnapshot(): CatalogSnapshot
-    subscribe(listener: () => void): () => void
-    reload(): void
+    getSnapshot: () => CatalogSnapshot
+    subscribe: (listener: () => void) => () => void
+    reload: () => void
   }
   readonly t: (key: keyof ModelFormLocaleKey) => string
 }

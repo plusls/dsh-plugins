@@ -56,7 +56,7 @@ interface FetchRoute {
   readonly path: string
   readonly methods: readonly string[]
   readonly requestBody: 'buffered' | 'streaming'
-  fetch(request: Request): Promise<Response>
+  fetch: (request: Request) => Promise<Response>
 }
 
 interface CredentialHit {
@@ -64,21 +64,21 @@ interface CredentialHit {
 }
 
 interface ProviderDirectory {
-  listConfigurableProviders(): readonly ProviderDirectoryEntry[]
+  listConfigurableProviders: () => readonly ProviderDirectoryEntry[]
 }
 
 interface SettingsView {
-  describe(options?: { redactSecrets?: boolean }): readonly ProviderSettingsView[]
-  configure(presentation: { auto?: boolean }, owner: unknown): () => void
+  describe: (options?: { redactSecrets?: boolean }) => readonly ProviderSettingsView[]
+  configure: (presentation: { auto?: boolean }, owner: unknown) => () => void
 }
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
     readonly connection: {
-      readonly fetch: { register(route: FetchRoute): () => void }
+      readonly fetch: { register: (route: FetchRoute) => () => void }
     }
     readonly credentials: {
-      resolve(ref: string): Promise<CredentialHit | undefined>
+      resolve: (ref: string) => Promise<CredentialHit | undefined>
     }
     readonly llm: ProviderDirectory
     readonly settings: SettingsView

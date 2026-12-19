@@ -19,7 +19,7 @@ interface FetchRoute {
   readonly path: string
   readonly methods: readonly string[]
   readonly requestBody: 'buffered' | 'streaming'
-  fetch(request: Request): Promise<Response>
+  fetch: (request: Request) => Promise<Response>
 }
 
 /** 创建只读运行时路由；loadAsset 返回 null 时响应 404。 */
@@ -66,7 +66,7 @@ export function createRuntimeRoute(loadAsset: () => ArrayBuffer | null): FetchRo
 declare module '@deepseek-ai/cordis' {
   interface Context {
     readonly connection: {
-      readonly fetch: { register(route: FetchRoute): () => void }
+      readonly fetch: { register: (route: FetchRoute) => () => void }
     }
   }
 }

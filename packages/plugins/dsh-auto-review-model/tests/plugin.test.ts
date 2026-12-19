@@ -24,8 +24,8 @@ function reviewOptions(): GenerateOptions {
 
 interface Harness {
   readonly seen: GenerateOptions[]
-  dispatch(options: GenerateOptions): AsyncIterable<StreamChunk>
-  dispose(): Promise<void>
+  dispatch: (options: GenerateOptions) => AsyncIterable<StreamChunk>
+  dispose: () => Promise<void>
 }
 
 async function harness(config: Record<string, string> = {}): Promise<Harness> {

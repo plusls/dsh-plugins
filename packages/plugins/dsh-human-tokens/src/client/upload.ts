@@ -119,28 +119,28 @@ export function buildBody(
 
 /** 上报器接口。 */
 export interface Uploader {
-  start(): void
-  stop(): void
+  start: () => void
+  stop: () => void
   /** 记一次输入净增长。 */
-  addTyped(chars: number): void
+  addTyped: (chars: number) => void
   /** 立刻尝试上报，不等定时器。 */
-  flush(): Promise<void>
+  flush: () => Promise<void>
   /** 页面即将卸载时的同步发送，不等待响应。 */
-  flushSync(): void
+  flushSync: () => void
 }
 
 /** 上报器的依赖。 */
 export interface UploaderOptions {
   /** 取出可以发送的增量。发送成功前不会从采样器移除。 */
-  takePending(): PendingReading
+  takePending: () => PendingReading
   /** 确认这一批已经送达。 */
-  commit(taken: PendingReading): void
+  commit: (taken: PendingReading) => void
   /** 上报成功后的回调，参数是 Host 响应里的最新汇总。 */
-  onStats(stats: unknown): void
+  onStats: (stats: unknown) => void
   /** 上报失败时的回调，用于界面显示连接状态。 */
-  onFailure(): void
+  onFailure: () => void
   /** 发送请求的实现，测试可以注入。失败时抛 {@link UploadError}。 */
-  send(body: IngestBody): Promise<unknown>
+  send: (body: IngestBody) => Promise<unknown>
   /** 卸载时的兜底发送，返回是否被接受。默认用 sendBeacon。 */
   beacon?: (body: IngestBody) => boolean
   /** 上报间隔，默认 10 秒。 */

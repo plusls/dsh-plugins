@@ -53,9 +53,9 @@ export interface AutoDefaultHooks {
   /** Auto review integration 当前是否发布了它的预设。 */
   readonly available: boolean
   /** 为候选会话选择 Auto。 */
-  select(): void
+  select: () => void
   /** 向 Host 日志写一条警告。 */
-  warn(message: string): void
+  warn: (message: string) => void
 }
 
 /** 插件存活期间跨 Agent 创建共享的状态。 */

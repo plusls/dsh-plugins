@@ -18,9 +18,9 @@ export type ConfigPathOp =
 
 /** 某个插件配置命名空间的表单句柄。 */
 export interface ConfigForm<T> {
-  getSnapshot(): ConfigFormSnapshot<T>
-  subscribe(listener: () => void): () => void
-  mutate(ops: readonly ConfigPathOp[], expectedRevision?: number): Promise<boolean>
+  getSnapshot: () => ConfigFormSnapshot<T>
+  subscribe: (listener: () => void) => () => void
+  mutate: (ops: readonly ConfigPathOp[], expectedRevision?: number) => Promise<boolean>
 }
 
 /** 模型目录的远端结果。 */
@@ -40,19 +40,19 @@ export function catalogCall(remote: ClientServices['remote']): (() => Promise<Ca
 /** 浏览器插件实际使用的服务。 */
 export interface ClientServices {
   readonly slots: {
-    inject(name: string, factory: () => () => void): () => void
-    register(options: Record<string, unknown>, component: unknown): () => void
+    inject: (name: string, factory: () => () => void) => () => void
+    register: (options: Record<string, unknown>, component: unknown) => () => void
   }
   readonly locale: {
-    bind(ns: string): (key: string) => string
-    register(ns: string, locale: string, dict: Record<string, string>): () => void
+    bind: (ns: string) => (key: string) => string
+    register: (ns: string, locale: string, dict: Record<string, string>) => () => void
   }
   readonly remote: {
-    readonly models?: { catalog(): Promise<CatalogResponse> }
-    $on(event: string, listener: () => void): () => void
+    readonly models?: { catalog: () => Promise<CatalogResponse> }
+    $on: (event: string, listener: () => void) => () => void
   }
   readonly configForms: {
-    get<T>(ns: string): ConfigForm<T>
-    whileServed(ns: readonly string[], factory: () => () => void): () => void
+    get: <T>(ns: string) => ConfigForm<T>
+    whileServed: (ns: readonly string[], factory: () => () => void) => () => void
   }
 }

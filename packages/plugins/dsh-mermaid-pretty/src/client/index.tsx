@@ -11,13 +11,13 @@ import { en, zh, LOCALE_NS, type Translate } from './locales.ts'
 export const inject = ['slots', 'locale', 'theme']
 
 interface SlotsFace {
-  inject(name: string, factory: () => () => void): () => void
-  register(options: Record<string, unknown>, component: unknown): () => void
+  inject: (name: string, factory: () => () => void) => () => void
+  register: (options: Record<string, unknown>, component: unknown) => () => void
 }
 
 interface LocaleFace {
-  register(ns: string, locale: string, dictionary: Record<string, string>): () => void
-  bind(ns: string): (key: string) => string
+  register: (ns: string, locale: string, dictionary: Record<string, string>) => () => void
+  bind: (ns: string) => (key: string) => string
 }
 
 declare module '@deepseek-ai/cordis' {

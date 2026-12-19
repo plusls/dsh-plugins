@@ -18,9 +18,9 @@ export const PASTE_TTL_MS = 2_000
 
 /** 跟踪器需要的文档能力。 */
 export interface PasteDocument {
-  addEventListener(type: string, listener: (event: unknown) => void, capture: boolean): void
-  removeEventListener(type: string, listener: (event: unknown) => void, capture: boolean): void
-  getSelection(): { toString(): string } | null
+  addEventListener: (type: string, listener: (event: unknown) => void, capture: boolean) => void
+  removeEventListener: (type: string, listener: (event: unknown) => void, capture: boolean) => void
+  getSelection: () => { toString: () => string } | null
 }
 
 let owed = 0

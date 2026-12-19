@@ -79,37 +79,37 @@ export function quantizeReading(pending: PendingReading): PendingReading {
 
 /** 采样器接口。 */
 export interface Reader {
-  start(): void
-  stop(): void
+  start: () => void
+  stop: () => void
   /**
    * 取出可以发送的增量。进度条是浮点，这里取整数部分，小数留到下一轮，
    * 所以调用后内部不清零；发送成功时必须调用 {@link commit} 扣除已发送的部分。
    * @returns 待上报的增量。
    */
-  takePending(): PendingReading
+  takePending: () => PendingReading
   /**
    * 扣除已经成功上报的部分。只在发送成功后调用。
    * @param taken - 上报成功的那一批。
    */
-  commit(taken: PendingReading): void
+  commit: (taken: PendingReading) => void
   /** 导出当前所有段落的进度，供刷新后接着算。 */
-  snapshot(): readonly BlockProgress[]
+  snapshot: () => readonly BlockProgress[]
   /** 恢复进度。已经存在的 key 不覆盖，避免把新采到的数据冲掉。 */
-  restoreProgress(rows: readonly BlockProgress[]): void
+  restoreProgress: (rows: readonly BlockProgress[]) => void
 }
 
 /** 事件监听需要的最小接口。 */
 export interface SampledEventTarget {
-  addEventListener(type: string, listener: () => void, options?: { capture?: boolean; passive?: boolean }): void
-  removeEventListener(type: string, listener: () => void, options?: { capture?: boolean }): void
+  addEventListener: (type: string, listener: () => void, options?: { capture?: boolean; passive?: boolean }) => void
+  removeEventListener: (type: string, listener: () => void, options?: { capture?: boolean }) => void
 }
 
 /** 采样器读到的文档能力。 */
 export interface SampledDocument extends SampledEventTarget {
   readonly documentElement: { readonly clientHeight: number }
   readonly visibilityState: string
-  hasFocus(): boolean
-  querySelectorAll(selector: string): Iterable<SampledElement>
+  hasFocus: () => boolean
+  querySelectorAll: (selector: string) => Iterable<SampledElement>
 }
 
 /** 采样器读到的窗口能力。 */

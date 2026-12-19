@@ -32,7 +32,7 @@ declare module '@deepseek-ai/cordis' {
 
   interface Events {
     /** 连接重建后模型目录需要重读。 */
-    'connection/reset'(): void
+    'connection/reset': () => void
   }
 }
 

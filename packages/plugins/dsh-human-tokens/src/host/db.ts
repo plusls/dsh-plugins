@@ -116,7 +116,7 @@ export interface Migration {
   /** 迁移用途，写入错误信息，便于定位失败的是哪一步。 */
   readonly name: string
   /** 在独立事务里执行；抛错会回滚这一步且不推进版本号。 */
-  up(db: DatabaseSync): void
+  up: (db: DatabaseSync) => void
 }
 
 /**

@@ -18,6 +18,7 @@
     "typescript/await-thenable": "error",
     "typescript/no-floating-promises": "error",
     "typescript/ban-ts-comment": "error",
+    "typescript/method-signature-style": ["error", "property"],
     "no-unused-vars": ["error", { "argsIgnorePattern": "^_" }]
   }
 }

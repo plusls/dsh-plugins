@@ -29,13 +29,13 @@ interface FetchRoute {
   readonly path: string
   readonly methods: readonly string[]
   readonly requestBody: 'buffered' | 'streaming'
-  fetch(request: Request): Promise<Response>
+  fetch: (request: Request) => Promise<Response>
 }
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
     readonly connection: {
-      readonly fetch: { register(route: FetchRoute): () => void }
+      readonly fetch: { register: (route: FetchRoute) => () => void }
     }
   }
 }

@@ -9,13 +9,13 @@ export interface RenderedDiagram {
 }
 
 interface MermaidRuntime {
-  initialize(config: Record<string, unknown>): void
-  render(id: string, source: string): Promise<{ svg: string }>
+  initialize: (config: Record<string, unknown>) => void
+  render: (id: string, source: string) => Promise<{ svg: string }>
 }
 
 export interface MermaidRenderer {
-  getCached(theme: MermaidThemeName, code: string): RenderedDiagram | undefined
-  render(theme: MermaidThemeName, code: string, runtimeUrl: string): Promise<RenderedDiagram>
+  getCached: (theme: MermaidThemeName, code: string) => RenderedDiagram | undefined
+  render: (theme: MermaidThemeName, code: string, runtimeUrl: string) => Promise<RenderedDiagram>
 }
 
 function isRuntime(value: unknown): value is MermaidRuntime {

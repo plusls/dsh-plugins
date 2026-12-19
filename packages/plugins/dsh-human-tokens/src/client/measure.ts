@@ -238,16 +238,16 @@ export interface SampledNode {
 /** 采样器读到的元素能力。 */
 export interface SampledElement extends SampledNode {
   /** 浏览器自带的可视性判断，测试替身可以省略。 */
-  checkVisibility?(options?: { checkOpacity?: boolean; checkVisibilityCSS?: boolean }): boolean
+  checkVisibility?: (options?: { checkOpacity?: boolean; checkVisibilityCSS?: boolean }) => boolean
   readonly tagName: string
   readonly childNodes: Iterable<SampledNode | SampledElement>
   readonly parentElement: SampledElement | null
-  getAttribute(name: string): string | null
-  hasAttribute(name: string): boolean
-  getBoundingClientRect(): { top: number; bottom: number; left: number; right: number; height: number; width: number }
-  closest(selector: string): SampledElement | null
-  querySelector(selector: string): SampledElement | null
-  querySelectorAll(selector: string): Iterable<SampledElement>
+  getAttribute: (name: string) => string | null
+  hasAttribute: (name: string) => boolean
+  getBoundingClientRect: () => { top: number; bottom: number; left: number; right: number; height: number; width: number }
+  closest: (selector: string) => SampledElement | null
+  querySelector: (selector: string) => SampledElement | null
+  querySelectorAll: (selector: string) => Iterable<SampledElement>
 }
 
 /** 元素节点的 nodeType。 */
@@ -363,7 +363,7 @@ export function countsAsReading(facts: RowFacts): boolean {
 
 /** 只读属性访问面的最小元素接口，测试可以用普通对象实现。 */
 export interface KeyedElement {
-  getAttribute(name: string): string | null
+  getAttribute: (name: string) => string | null
 }
 
 /**

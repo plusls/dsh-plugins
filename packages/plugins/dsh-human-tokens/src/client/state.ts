@@ -39,13 +39,13 @@ export interface HumanTokensState {
 
 /** 界面状态的容器。 */
 export interface HumanTokensStore {
-  getSnapshot(): HumanTokensState
-  subscribe(listener: () => void): () => void
+  getSnapshot: () => HumanTokensState
+  subscribe: (listener: () => void) => () => void
   /** 用 Host 返回的汇总替换当前读数。 */
-  setStats(stats: StatsResponse): void
-  setConnected(connected: boolean): void
+  setStats: (stats: StatsResponse) => void
+  setConnected: (connected: boolean) => void
   /** 切换明细面板。 */
-  toggle(open?: boolean): void
+  toggle: (open?: boolean) => void
 }
 
 /**

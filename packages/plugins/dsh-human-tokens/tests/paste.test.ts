@@ -43,8 +43,8 @@ describe('isComposerTarget', () => {
 
 interface Harness {
   readonly document: PasteDocument
-  paste(target: unknown, text: string, selected?: string): void
-  grow(chars: number): number
+  paste: (target: unknown, text: string, selected?: string) => void
+  grow: (chars: number) => number
 }
 
 let release: (() => void) | undefined

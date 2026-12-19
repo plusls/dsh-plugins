@@ -20,7 +20,7 @@ declare module '@deepseek-ai/cordis' {
     readonly remote: ClientServices['remote']
   }
   interface Events {
-    'connection/reset'(): void
+    'connection/reset': () => void
   }
 }
 

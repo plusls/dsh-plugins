@@ -17,18 +17,18 @@ const NAMESPACE = 'magpie-stats'
 const LOCALE_NS = 'dsh-magpie-stats'
 
 interface SlotsFace {
-  inject(name: string, factory: () => () => void): () => void
-  register(options: Record<string, unknown>, component: unknown): () => void
+  inject: (name: string, factory: () => () => void) => () => void
+  register: (options: Record<string, unknown>, component: unknown) => () => void
 }
 
 interface ConfigFormsFace {
-  get<T>(ns: string): ConfigForm<T>
-  whileServed(namespaces: readonly string[], factory: () => () => void): () => void
+  get: <T>(ns: string) => ConfigForm<T>
+  whileServed: (namespaces: readonly string[], factory: () => () => void) => () => void
 }
 
 interface LocaleFace {
-  register(ns: string, locale: string, dictionary: Record<string, string>): () => void
-  bind(ns: string): (key: string, params?: Record<string, unknown>) => string
+  register: (ns: string, locale: string, dictionary: Record<string, string>) => () => void
+  bind: (ns: string) => (key: string, params?: Record<string, unknown>) => string
 }
 
 declare module '@deepseek-ai/cordis' {

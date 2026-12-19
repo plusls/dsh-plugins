@@ -22,8 +22,8 @@ import { dayKeyOf } from './time.ts'
 export const inject = ['slots']
 
 interface SlotsFace {
-  inject(name: string, factory: () => () => void): () => void
-  register(options: Record<string, unknown>, component: unknown): () => void
+  inject: (name: string, factory: () => () => void) => () => void
+  register: (options: Record<string, unknown>, component: unknown) => () => void
 }
 
 declare module '@deepseek-ai/cordis' {
