@@ -76,6 +76,7 @@
     "@deepseek-ai/dsh-session-data-persisted": "catalog:",
     "@deepseek-ai/dsh-session-persistence-jsonl": "catalog:",
     "@deepseek-ai/dsh-session-projection": "catalog:",
+    "@deepseek-ai/dsh-session-query": "catalog:",
     "@deepseek-ai/dsh-session-store": "catalog:",
     "@deepseek-ai/dsh-system-prompt": "catalog:",
     "@deepseek-ai/dsh-tool-registry-native": "catalog:",
