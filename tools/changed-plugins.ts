@@ -101,6 +101,11 @@ function belongsToPlugin(file: string, pluginSet: ReadonlySet<string>): boolean 
   return plugin !== undefined && pluginSet.has(plugin)
 }
 
+// .changeset 下的 changeset 文件只记录发版意图，不改变插件代码；配置仍按共享文件处理。
+function isChangesetEntry(file: string): boolean {
+  return /^\.changeset\/[^/]+\.md$/.test(file)
+}
+
 // pnpm 执行失败或输出不是数组时直接抛出，不用空结果掩盖失败。
 function pnpmAffected(base: string): string[] {
   const output = run('pnpm', ['--filter', `...[${base}]`, 'list', '--depth', '-1', '--json'])
@@ -136,9 +141,10 @@ function main(): void {
     affected = plugins
   } else {
     const changed = changedFiles(base)
-    if (changed.length === 0) {
+    const relevant = changed.filter((file) => !isChangesetEntry(file))
+    if (relevant.length === 0) {
       affected = []
-    } else if (changed.some((file) => !belongsToPlugin(file, pluginSet))) {
+    } else if (relevant.some((file) => !belongsToPlugin(file, pluginSet))) {
       affected = plugins
     } else {
       affected = pnpmAffected(base)
