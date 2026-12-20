@@ -1,7 +1,36 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  check:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.changed.outputs.packages }}
+      has: ${{ steps.changed.outputs.has }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: 计算受影响插件
+        id: changed
+        run: node tools/changed-plugins.ts
+
+  tools:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -10,7 +39,34 @@ jobs:
         with:
           node-version: 26
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm check
+      # pnpm install 会执行所有 workspace 包的 prepare，跳过脚本后只构建受影响插件。
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm exec oxlint tools vitest.config.ts
+      - run: pnpm run typecheck:tools
+
+  check:
+    needs: detect
+    if: needs.detect.outputs.has == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(needs.detect.outputs.packages) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: 构建插件及依赖
+        run: pnpm --filter "{packages/plugins/${{ matrix.plugin }}}..." run build
+      - name: Lint
+        run: pnpm exec oxlint "packages/plugins/${{ matrix.plugin }}"
+      - name: 类型检查
+        run: pnpm --filter "{packages/plugins/${{ matrix.plugin }}}" run typecheck
+      - name: 测试
+        run: pnpm exec vitest run "packages/plugins/${{ matrix.plugin }}/tests"
       - name: Verify git install
-        run: pnpm run verify:install
+        run: bash tools/verify-git-install.sh "${{ matrix.plugin }}"

@@ -10,8 +10,9 @@
     "build": "pnpm -r --if-present run build",
     "lint": "oxlint .",
     "typecheck": "pnpm -r --if-present run typecheck",
+    "typecheck:tools": "tsc -p tools/tsconfig.json",
     "test": "vitest run",
-    "check": "pnpm run lint && pnpm run typecheck && pnpm run build && pnpm run test",
+    "check": "pnpm run lint && pnpm run typecheck:tools && pnpm run build && pnpm run typecheck && pnpm run test",
     "hooks:install": "git config --local core.hooksPath .githooks",
     "verify:install": "bash tools/verify-git-install.sh"
   },
