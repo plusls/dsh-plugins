@@ -35,12 +35,13 @@
     }
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "tsdown --config-loader unrun",
     "typecheck": "tsc --noEmit",
-    "prepare": "tsdown"
+    "prepare": "tsdown --config-loader unrun"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-official-bundles": "catalog:",
-    "tsdown": "catalog:"
+    "tsdown": "catalog:",
+    "unrun": "catalog:"
   }
 }

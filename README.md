@@ -23,6 +23,7 @@
 - 运行时 import 的 DSH 共享包写进 `peerDependencies`，并在根 `devDependencies` 放固定版本供类型检查和单测；只用于类型的 DSH 包只需在根 `devDependencies` 声明，都从 npm 安装。无共享实例状态、跨副本安全的工具包（例如 `@deepseek-ai/dsh-brand`）可以放 `dependencies`，git 安装时由 pnpm 直接装上。
 - 仓库根不保存任何本机绝对路径，CI 与别人克隆后可以直接安装。
 - JSON、YAML、Markdown 以及 TypeScript、TSX、MJS 由 Prettier 格式化，YAML 语义规则由 ryl 检查，配置文件分别是 `.prettierrc.json` 和 `.ryl.toml`。
+- 插件的构建配置是 `tsdown.config.ts`，`build` 和 `prepare` 通过 `tsdown --config-loader unrun` 加载，避免 Node 拒绝为 `node_modules` 下的 TypeScript 文件剥离类型而影响从 git 安装时的 `prepare`。
 
 ## 开发
 

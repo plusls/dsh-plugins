@@ -4,7 +4,6 @@ import { defineConfig } from 'tsdown'
 const PACKAGE_NAME = '@plusls/dsh-human-tokens'
 
 // 两个入口：Host 半负责 SQLite 存储与两条路由，浏览器半负责采样与界面。
-// 用 .mjs 而不是 .ts：pnpm 的 store 可能位于 node_modules 之下，Node 拒绝为那里的文件剥离类型。
 export default defineConfig([
   {
     entry: ['src/index.ts'],
