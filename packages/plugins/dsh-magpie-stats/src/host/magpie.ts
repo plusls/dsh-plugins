@@ -111,10 +111,10 @@ export function trimQuotas(raw: unknown): QuotaCardView[] {
     const name = stringOf(row.name) ?? provider
     if (provider === '' && name === '') continue
     const windows = Array.isArray(row.windows)
-      ? row.windows.flatMap(window => {
-        const trimmed = trimWindow(window)
-        return trimmed === null ? [] : [trimmed]
-      })
+      ? row.windows.flatMap((window) => {
+          const trimmed = trimWindow(window)
+          return trimmed === null ? [] : [trimmed]
+        })
       : []
     const error = stringOf(row.error) ?? stringOf(row.readError)
     cards.push({
@@ -197,7 +197,8 @@ export function providerChoices(raw: unknown): ProviderChoice[] {
     const name = stringOf(row.name) ?? names.get(provider) ?? provider
     const token = (key: string): number => {
       const n = numberOf(row[key])
-      if (n === null || n < 0) throw new Error(`magpie 用量响应里 ${provider} 的 ${key} 不是非负数字`)
+      if (n === null || n < 0)
+        throw new Error(`magpie 用量响应里 ${provider} 的 ${key} 不是非负数字`)
       return n
     }
     choices.push({
@@ -216,21 +217,36 @@ async function collectUsage(
   key: string,
 ): Promise<NonNullable<MagpieSnapshot['usage']>> {
   const query = '?period=30d&limit=1'
-  const raw = await readJson(fetchImpl, base + '/v1/magpie/usage/requests' + query, key, USAGE_TIMEOUT_MS, '用量')
+  const raw = await readJson(
+    fetchImpl,
+    base + '/v1/magpie/usage/requests' + query,
+    key,
+    USAGE_TIMEOUT_MS,
+    '用量',
+  )
   const days = trimUsage(raw)
   let choices: ProviderChoice[]
   try {
-    choices = providerChoices(raw).filter(choice => choice.tokens > 0).slice(0, MAX_PROVIDER_CHARTS)
+    choices = providerChoices(raw)
+      .filter((choice) => choice.tokens > 0)
+      .slice(0, MAX_PROVIDER_CHARTS)
   } catch (error) {
     return { days, providers: [], providerError: messageOf(error) }
   }
   if (choices.length === 0) return { days, providers: [], providerError: null }
-  const results = await Promise.allSettled(choices.map(async (choice) => {
-    const ledgerQuery = `?period=30d&provider=${encodeURIComponent(choice.provider)}&limit=1`
-    const ledger = await readJson(fetchImpl, base + '/v1/magpie/usage/requests' + ledgerQuery,
-      key, USAGE_TIMEOUT_MS, `provider ${choice.name} 用量`)
-    return { provider: choice.provider, name: choice.name, days: trimUsage(ledger) }
-  }))
+  const results = await Promise.allSettled(
+    choices.map(async (choice) => {
+      const ledgerQuery = `?period=30d&provider=${encodeURIComponent(choice.provider)}&limit=1`
+      const ledger = await readJson(
+        fetchImpl,
+        base + '/v1/magpie/usage/requests' + ledgerQuery,
+        key,
+        USAGE_TIMEOUT_MS,
+        `provider ${choice.name} 用量`,
+      )
+      return { provider: choice.provider, name: choice.name, days: trimUsage(ledger) }
+    }),
+  )
   const providers = []
   const errors: string[] = []
   for (const [index, result] of results.entries()) {
@@ -241,7 +257,8 @@ async function collectUsage(
 }
 function failureFromStatus(status: number, code: string | null): string {
   if (status === 401) return 'magpie 鉴权失败（401），检查 apiKeyRef 指向的 gateway key'
-  if (status === 403) return `magpie 拒绝请求（403）${code === null ? '' : `：${code}`}，检查 gateway key 的权限`
+  if (status === 403)
+    return `magpie 拒绝请求（403）${code === null ? '' : `：${code}`}，检查 gateway key 的权限`
   if (status === 404) return 'magpie 没有这个接口（404），可能需要升级 magpie'
   return `magpie 返回 HTTP ${status}${code === null ? '' : `（${code}）`}`
 }
@@ -261,9 +278,10 @@ async function readJson(
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (error) {
-    const name = typeof error === 'object' && error !== null && 'name' in error
-      ? (error as { name?: unknown }).name
-      : undefined
+    const name =
+      typeof error === 'object' && error !== null && 'name' in error
+        ? (error as { name?: unknown }).name
+        : undefined
     if (name === 'TimeoutError' || name === 'AbortError') {
       throw new Error(`读取 magpie ${label}超时（${timeoutMs / 1000} 秒）`, { cause: error })
     }
@@ -323,8 +341,13 @@ export async function collectSnapshot(
   }
   const quotaQuery = options.fresh ? '' : '?kept=1'
   const [quotaResult, usageResult] = await Promise.allSettled([
-    readJson(fetchImpl, base + '/v1/magpie/quotas' + quotaQuery, key,
-      options.fresh ? QUOTA_FRESH_TIMEOUT_MS : QUOTA_KEPT_TIMEOUT_MS, '额度'),
+    readJson(
+      fetchImpl,
+      base + '/v1/magpie/quotas' + quotaQuery,
+      key,
+      options.fresh ? QUOTA_FRESH_TIMEOUT_MS : QUOTA_KEPT_TIMEOUT_MS,
+      '额度',
+    ),
     collectUsage(fetchImpl, base, key),
   ])
   let quotas: MagpieSnapshot['quotas'] = null

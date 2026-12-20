@@ -4,7 +4,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { RenderedDiagram } from './mermaid.ts'
-import { fitTransform, naturalTransform, panBy, zoomAt, type Size, type Transform } from './viewer-math.ts'
+import {
+  fitTransform,
+  naturalTransform,
+  panBy,
+  zoomAt,
+  type Size,
+  type Transform,
+} from './viewer-math.ts'
 import type { Translate } from './locales.ts'
 
 export interface DiagramViewerProps {
@@ -38,8 +45,16 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
   const transformRef = useRef<Transform | null>(null)
   const pointers = useRef(new Map<number, PointerPoint>())
   const drag = useRef<{ pointerId: number; x: number; y: number } | null>(null)
-  const pinch = useRef<{ distance: number; center: PointerPoint; transform: Transform } | null>(null)
-  const press = useRef<{ pointerId: number; x: number; y: number; onBackground: boolean; moved: boolean } | null>(null)
+  const pinch = useRef<{ distance: number; center: PointerPoint; transform: Transform } | null>(
+    null,
+  )
+  const press = useRef<{
+    pointerId: number
+    x: number
+    y: number
+    onBackground: boolean
+    moved: boolean
+  } | null>(null)
 
   const commitTransform = useCallback((next: Transform) => {
     transformRef.current = next
@@ -60,12 +75,18 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
     if (stage === null) return () => {}
     const measure = (): void => {
       const rect = stage.getBoundingClientRect()
-      setViewport(prev => (prev.width === rect.width && prev.height === rect.height ? prev : { width: rect.width, height: rect.height }))
+      setViewport((prev) =>
+        prev.width === rect.width && prev.height === rect.height
+          ? prev
+          : { width: rect.width, height: rect.height },
+      )
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(stage)
-    return () => { observer.disconnect() }
+    return () => {
+      observer.disconnect()
+    }
   }, [])
 
   useEffect(() => {
@@ -92,8 +113,12 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
       const focused = document.activeElement
       const index = focused instanceof HTMLButtonElement ? buttons.indexOf(focused) : -1
       const next = event.shiftKey
-        ? (index <= 0 ? buttons[buttons.length - 1] : buttons[index - 1])
-        : (index === buttons.length - 1 ? buttons[0] : buttons[index + 1])
+        ? index <= 0
+          ? buttons[buttons.length - 1]
+          : buttons[index - 1]
+        : index === buttons.length - 1
+          ? buttons[0]
+          : buttons[index + 1]
       next?.focus()
     }
     window.addEventListener('keydown', handleKey, true)
@@ -113,20 +138,31 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
       if (current === null) return
       const rect = stage.getBoundingClientRect()
       const factor = Math.exp(-event.deltaY * 0.0015)
-      updateTransform(value => zoomAt(value, diagram, viewport, {
-        x: event.clientX - rect.left,
-        y: event.clientY - rect.top,
-      }, factor))
+      updateTransform((value) =>
+        zoomAt(
+          value,
+          diagram,
+          viewport,
+          {
+            x: event.clientX - rect.left,
+            y: event.clientY - rect.top,
+          },
+          factor,
+        ),
+      )
     }
     stage.addEventListener('wheel', handleWheel, { passive: false })
-    return () => { stage.removeEventListener('wheel', handleWheel) }
+    return () => {
+      stage.removeEventListener('wheel', handleWheel)
+    }
   }, [diagram, viewport, updateTransform])
 
   const toggleZoom = useCallback(() => {
     if (viewport.width === 0 || viewport.height === 0) return
     const fit = fitTransform(diagram, viewport)
     const current = transformRef.current ?? fit
-    const next = Math.abs(current.scale - fit.scale) < 0.01 ? naturalTransform(diagram, viewport) : fit
+    const next =
+      Math.abs(current.scale - fit.scale) < 0.01 ? naturalTransform(diagram, viewport) : fit
     commitTransform(next)
   }, [diagram, viewport, commitTransform])
 
@@ -181,7 +217,8 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
     const pressState = press.current
     if (pressState !== null && pressState.pointerId === event.pointerId) {
-      if (Math.hypot(event.clientX - pressState.x, event.clientY - pressState.y) > 4) pressState.moved = true
+      if (Math.hypot(event.clientX - pressState.x, event.clientY - pressState.y) > 4)
+        pressState.moved = true
     }
     if (pointers.current.size === 2 && pinch.current !== null) {
       const points = Array.from(pointers.current.values())
@@ -194,8 +231,16 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
           y: localY(event, (first.y + second.y) / 2),
         }
         const distance = Math.hypot(first.x - second.x, first.y - second.y)
-        const zoomed = zoomAt(base.transform, diagram, viewport, base.center, distance / base.distance)
-        commitTransform(panBy(zoomed, diagram, viewport, center.x - base.center.x, center.y - base.center.y))
+        const zoomed = zoomAt(
+          base.transform,
+          diagram,
+          viewport,
+          base.center,
+          distance / base.distance,
+        )
+        commitTransform(
+          panBy(zoomed, diagram, viewport, center.x - base.center.x, center.y - base.center.y),
+        )
       }
       return
     }
@@ -204,17 +249,21 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
       const dx = event.clientX - dragState.x
       const dy = event.clientY - dragState.y
       drag.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
-      updateTransform(current => panBy(current, diagram, viewport, dx, dy))
+      updateTransform((current) => panBy(current, diagram, viewport, dx, dy))
     }
   }
 
   const endPointer = (event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean): void => {
     const wasSingle = pointers.current.size === 1
     pointers.current.delete(event.pointerId)
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    if (event.currentTarget.hasPointerCapture(event.pointerId))
+      event.currentTarget.releasePointerCapture(event.pointerId)
     if (pointers.current.size < 2) pinch.current = null
     const remaining = Array.from(pointers.current.entries())[0]
-    drag.current = remaining === undefined ? null : { pointerId: remaining[0], x: remaining[1].x, y: remaining[1].y }
+    drag.current =
+      remaining === undefined
+        ? null
+        : { pointerId: remaining[0], x: remaining[1].x, y: remaining[1].y }
     const pressState = press.current
     if (pressState !== null && pressState.pointerId === event.pointerId) {
       press.current = null
@@ -228,8 +277,12 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
       className="dmp-viewerStage"
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
-      onPointerUp={(event) => { endPointer(event, false) }}
-      onPointerCancel={(event) => { endPointer(event, true) }}
+      onPointerUp={(event) => {
+        endPointer(event, false)
+      }}
+      onPointerCancel={(event) => {
+        endPointer(event, true)
+      }}
       onDoubleClick={toggleZoom}
     >
       {transform !== null && (
@@ -258,9 +311,19 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
     >
       {content}
       <div className="dmp-viewerBar">
-        <button type="button" className="dmp-viewerButton" onClick={showFit}>{t('fit')}</button>
-        <button type="button" className="dmp-viewerButton" onClick={showActual}>{t('actual')}</button>
-        <button ref={closeRef} type="button" className="dmp-viewerButton" aria-label={t('close')} onClick={onClose}>
+        <button type="button" className="dmp-viewerButton" onClick={showFit}>
+          {t('fit')}
+        </button>
+        <button type="button" className="dmp-viewerButton" onClick={showActual}>
+          {t('actual')}
+        </button>
+        <button
+          ref={closeRef}
+          type="button"
+          className="dmp-viewerButton"
+          aria-label={t('close')}
+          onClick={onClose}
+        >
           {t('close')}
         </button>
       </div>

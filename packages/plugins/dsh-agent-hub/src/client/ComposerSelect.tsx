@@ -47,11 +47,11 @@ interface ComposerSelectBaseProps<T> {
 
 type ComposerSelectFallbackProps<T> = [T] extends [string]
   ? { readonly fallbackLabel?: string | undefined; readonly trigger?: ReactNode }
-  :
-    | { readonly fallbackLabel: string; readonly trigger?: ReactNode }
+  : | { readonly fallbackLabel: string; readonly trigger?: ReactNode }
     | { readonly fallbackLabel?: string | undefined; readonly trigger: ReactNode }
 
-export type ComposerSelectProps<T = string> = ComposerSelectBaseProps<T> & ComposerSelectFallbackProps<T>
+export type ComposerSelectProps<T = string> = ComposerSelectBaseProps<T> &
+  ComposerSelectFallbackProps<T>
 
 /** 解析当前选中项或回退标签；非字符串值未命中且缺少 fallbackLabel 时返回 null，避免把对象拼成字符串。 */
 export function composerSelectLabel<T>(
@@ -60,7 +60,7 @@ export function composerSelectLabel<T>(
   equals: (left: T, right: T) => boolean = Object.is,
   fallbackLabel?: string,
 ): string | null {
-  const current = options.find(option => equals(option.value, value))
+  const current = options.find((option) => equals(option.value, value))
   if (current !== undefined) return current.label
   if (fallbackLabel !== undefined) return fallbackLabel
   return typeof value === 'string' ? value : null
@@ -90,9 +90,12 @@ export function ComposerMenu<T = string>(props: ComposerMenuProps<T>): ReactNode
       if (selected) selectedIds.push(id)
       items.push({
         id,
-        label: option.title === undefined
-          ? option.label
-          : <span title={option.title}>{option.label}</span>,
+        label:
+          option.title === undefined ? (
+            option.label
+          ) : (
+            <span title={option.title}>{option.label}</span>
+          ),
         ...(option.disabled === true ? { disabled: true } : {}),
       })
     })
@@ -108,36 +111,61 @@ export function ComposerMenu<T = string>(props: ComposerMenuProps<T>): ReactNode
       <style>{COMPOSER_STYLES}</style>
       <Menu
         open={open && !disabled}
-        onClose={() => { setOpen(false) }}
+        onClose={() => {
+          setOpen(false)
+        }}
         items={items}
         selectedIds={selectedIds}
         onSelect={select}
         portal
-        side='top'
+        side="top"
         minWidthFromAnchor
-        className='ahb-composerSelect'
-        anchor={(
-          <button type='button' className='ahb-composerSelectTrigger'
+        className="ahb-composerSelect"
+        anchor={
+          <button
+            type="button"
+            className="ahb-composerSelectTrigger"
             data-leading={leading === undefined ? undefined : ''}
-            disabled={disabled} aria-label={ariaLabel} title={title}
-            aria-haspopup='menu' aria-expanded={open}
-            onClick={() => { setOpen(value => !value) }}>
-            {leading === undefined ? null : <span className='ahb-composerLeading' aria-hidden='true'>{leading}</span>}
+            disabled={disabled}
+            aria-label={ariaLabel}
+            title={title}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={() => {
+              setOpen((value) => !value)
+            }}
+          >
+            {leading === undefined ? null : (
+              <span className="ahb-composerLeading" aria-hidden="true">
+                {leading}
+              </span>
+            )}
             {trigger}
-            <span className='ahb-composerChevron' data-open={open || undefined} aria-hidden='true'>
+            <span className="ahb-composerChevron" data-open={open || undefined} aria-hidden="true">
               <IconChevronDownOutlineRegular size={12} />
             </span>
           </button>
-        )}
+        }
       />
     </>
   )
 }
 
 export function ComposerSelect<T = string>(props: ComposerSelectProps<T>): ReactNode {
-  const { ariaLabel, title, value, options, disabled, leading, onChange, equals = Object.is } = props
+  const {
+    ariaLabel,
+    title,
+    value,
+    options,
+    disabled,
+    leading,
+    onChange,
+    equals = Object.is,
+  } = props
   const label = composerSelectLabel(value, options, equals, props.fallbackLabel)
-  const triggerNode = props.trigger ?? (label === null ? null : <span className='ahb-composerSelectLabel'>{label}</span>)
+  const triggerNode =
+    props.trigger ??
+    (label === null ? null : <span className="ahb-composerSelectLabel">{label}</span>)
   return (
     <ComposerMenu<T>
       ariaLabel={ariaLabel}

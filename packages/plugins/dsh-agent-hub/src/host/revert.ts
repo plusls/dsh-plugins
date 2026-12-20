@@ -11,8 +11,13 @@ function assistantRevertBoundary(events: readonly SessionEvent[], assistantIndex
     if (event.type === 'turn/end') {
       return event.data.turn === turn ? event.seq : assistant.seq
     }
-    if (event.type === 'turn/start' || event.type === 'assistant/message' || event.type === 'user/message'
-      || event.type === 'tool/call' || event.type === 'tool/result') {
+    if (
+      event.type === 'turn/start' ||
+      event.type === 'assistant/message' ||
+      event.type === 'user/message' ||
+      event.type === 'tool/call' ||
+      event.type === 'tool/result'
+    ) {
       return assistant.seq
     }
   }
@@ -25,12 +30,12 @@ function assistantRevertBoundary(events: readonly SessionEvent[], assistantIndex
  */
 export function resolveRevertBoundary(events: readonly SessionEvent[], messageId: string): number {
   const assistantIndex = events.findIndex(
-    event => event.type === 'assistant/message' && String(event.data.message.id) === messageId,
+    (event) => event.type === 'assistant/message' && String(event.data.message.id) === messageId,
   )
   if (assistantIndex >= 0) return assistantRevertBoundary(events, assistantIndex)
 
   const messageIndex = events.findIndex(
-    event => event.type === 'user/message' && String(event.data.id) === messageId,
+    (event) => event.type === 'user/message' && String(event.data.id) === messageId,
   )
   if (messageIndex < 0) throw new Error('session message not found: ' + messageId)
   const message = events[messageIndex]!
@@ -41,11 +46,21 @@ export function resolveRevertBoundary(events: readonly SessionEvent[], messageId
     (event, index) => index < messageIndex && event.type === 'turn/start',
   )
   if (turnStart < 0) throw new Error('user message has no turn to revert: ' + messageId)
-  if (events.some((event, index) => index > turnStart && index < messageIndex && event.type === 'turn/end')) {
+  if (
+    events.some(
+      (event, index) => index > turnStart && index < messageIndex && event.type === 'turn/end',
+    )
+  ) {
     throw new Error('user message is outside an open turn: ' + messageId)
   }
-  if (events.some((event, index) => index > turnStart && index < messageIndex
-    && (event.type === 'step/end' || event.type === 'assistant/message'))) {
+  if (
+    events.some(
+      (event, index) =>
+        index > turnStart &&
+        index < messageIndex &&
+        (event.type === 'step/end' || event.type === 'assistant/message'),
+    )
+  ) {
     throw new Error('user message is not in the first step of its turn: ' + messageId)
   }
   let boundary = events.findLastIndex(
@@ -55,19 +70,27 @@ export function resolveRevertBoundary(events: readonly SessionEvent[], messageId
   // 保留上一轮结束后的独立事件，但不继承携带这次输入的 inbox 队列记录。
   for (let index = boundary + 1; index < turnStart; index++) {
     const next = events[index]!
-    if ((next.type === 'user/message' && next.surfaceOp === 'append') || next.type === 'agent/inbox/spliced') break
+    if (
+      (next.type === 'user/message' && next.surfaceOp === 'append') ||
+      next.type === 'agent/inbox/spliced'
+    )
+      break
     boundary = index
   }
   return events[boundary]!.seq
 }
 
 /** 收集前缀中可作为恢复点的消息 id，供子会话继承父会话的 SQLite 恢复点记录。 */
-export function revertableMessageIdsThrough(events: readonly SessionEvent[], boundary: number): ReadonlySet<string> {
+export function revertableMessageIdsThrough(
+  events: readonly SessionEvent[],
+  boundary: number,
+): ReadonlySet<string> {
   const ids = new Set<string>()
   for (const event of events) {
     if (event.seq > boundary) break
     if (event.type === 'assistant/message') ids.add(String(event.data.message.id))
-    else if (event.type === 'user/message' && event.data.source.kind === 'user') ids.add(String(event.data.id))
+    else if (event.type === 'user/message' && event.data.source.kind === 'user')
+      ids.add(String(event.data.id))
   }
   return ids
 }

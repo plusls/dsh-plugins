@@ -2,7 +2,11 @@
 
 import { useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
-import { ADAPTER_ID_PATTERN, TIMELINE_KIND_PATTERN, type ExternalToolView } from '../shared/contract.ts'
+import {
+  ADAPTER_ID_PATTERN,
+  TIMELINE_KIND_PATTERN,
+  type ExternalToolView,
+} from '../shared/contract.ts'
 import type { JsonValue } from '../shared/schema/common.ts'
 
 export const TIMELINE_NODE_KIND = 'agent-hub-timeline'
@@ -16,8 +20,7 @@ export interface AdapterCustomNodeEvent {
 }
 
 export type TimelineNodeData =
-  | { readonly type: 'external-tool'; readonly view: ExternalToolView }
-  | AdapterCustomNodeEvent
+  { readonly type: 'external-tool'; readonly view: ExternalToolView } | AdapterCustomNodeEvent
 
 export interface HarnessExternalToolRenderProps {
   readonly adapterType: string
@@ -66,7 +69,9 @@ function validateVersion(version: number, label: string): void {
 
 export function subscribeHarnessExternalToolRenderers(listener: () => void): () => void {
   listeners.add(listener)
-  return () => { listeners.delete(listener) }
+  return () => {
+    listeners.delete(listener)
+  }
 }
 
 export function getHarnessExternalToolRenderer(
@@ -82,9 +87,10 @@ export function useHarnessExternalToolRenderer(
   toolName: string,
   version: number,
 ): HarnessExternalToolRenderer | undefined {
-  return useSyncExternalStore(
-    subscribeHarnessExternalToolRenderers,
-    () => adapterType === undefined ? undefined : getHarnessExternalToolRenderer(adapterType, toolName, version),
+  return useSyncExternalStore(subscribeHarnessExternalToolRenderers, () =>
+    adapterType === undefined
+      ? undefined
+      : getHarnessExternalToolRenderer(adapterType, toolName, version),
   )
 }
 
@@ -101,11 +107,18 @@ export function registerHarnessExternalToolRenderer(
   validateAdapterType(adapterType)
   if (toolName.length === 0) throw new TypeError('harness external tool name must not be empty')
   validateVersion(version, 'harness external tool version')
-  if (typeof renderer !== 'function') throw new TypeError('harness external tool renderer must be a function')
+  if (typeof renderer !== 'function')
+    throw new TypeError('harness external tool renderer must be a function')
   const key = rendererKey(adapterType, toolName, version)
   if (externalToolRenderers.has(key)) {
-    throw new Error('harness external tool renderer already registered for '
-      + adapterType + '/' + toolName + '/' + String(version))
+    throw new Error(
+      'harness external tool renderer already registered for ' +
+        adapterType +
+        '/' +
+        toolName +
+        '/' +
+        String(version),
+    )
   }
   externalToolRenderers.set(key, renderer)
   notify()
@@ -121,7 +134,9 @@ export function registerHarnessExternalToolRenderer(
 
 export function subscribeHarnessTimelineRenderers(listener: () => void): () => void {
   listeners.add(listener)
-  return () => { listeners.delete(listener) }
+  return () => {
+    listeners.delete(listener)
+  }
 }
 
 export function getHarnessTimelineRenderer(
@@ -137,9 +152,8 @@ export function useHarnessTimelineRenderer(
   kind: string,
   version: number,
 ): HarnessTimelineRenderer | undefined {
-  return useSyncExternalStore(
-    subscribeHarnessTimelineRenderers,
-    () => adapterType === undefined ? undefined : getHarnessTimelineRenderer(adapterType, kind, version),
+  return useSyncExternalStore(subscribeHarnessTimelineRenderers, () =>
+    adapterType === undefined ? undefined : getHarnessTimelineRenderer(adapterType, kind, version),
   )
 }
 
@@ -158,11 +172,18 @@ export function registerHarnessTimelineRenderer(
     throw new TypeError('invalid harness timeline kind: ' + JSON.stringify(kind))
   }
   validateVersion(version, 'harness timeline version')
-  if (typeof renderer !== 'function') throw new TypeError('harness timeline renderer must be a function')
+  if (typeof renderer !== 'function')
+    throw new TypeError('harness timeline renderer must be a function')
   const key = rendererKey(adapterType, kind, version)
   if (timelineRenderers.has(key)) {
-    throw new Error('harness timeline renderer already registered for '
-      + adapterType + '/' + kind + '/' + String(version))
+    throw new Error(
+      'harness timeline renderer already registered for ' +
+        adapterType +
+        '/' +
+        kind +
+        '/' +
+        String(version),
+    )
   }
   timelineRenderers.set(key, renderer)
   notify()

@@ -47,7 +47,8 @@ export const zh: ModelFormLocaleKey = {
 
 export const en: ModelFormLocaleKey = {
   title: 'Review model',
-  introduction: 'Auto review sends its review requests to this model. Leave every field empty to keep the current behaviour.',
+  introduction:
+    'Auto review sends its review requests to this model. Leave every field empty to keep the current behaviour.',
   provider: 'Provider',
   model: 'Model',
   effort: 'Reasoning effort',
@@ -60,7 +61,8 @@ export const en: ModelFormLocaleKey = {
   loading: 'Loading available models',
   unavailable: 'This page cannot read the plugin configuration',
   unavailableCatalog: 'Cannot read the available models',
-  unsupportedCatalog: 'This DSH version exposes no model catalog; set the provider and model fields in the configuration instead',
+  unsupportedCatalog:
+    'This DSH version exposes no model catalog; set the provider and model fields in the configuration instead',
   retry: 'Retry',
   clear: 'Clear',
   incomplete: 'Provider and Model must be selected together',

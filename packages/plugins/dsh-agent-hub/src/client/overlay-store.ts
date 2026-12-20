@@ -26,7 +26,9 @@ export function createOverlayStore<T>(): OverlayStore<T> {
     },
     subscribe: (listener: () => void): (() => void) => {
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      return () => {
+        listeners.delete(listener)
+      }
     },
     getSnapshot: () => pending,
   }

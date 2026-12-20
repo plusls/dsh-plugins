@@ -35,10 +35,11 @@ export class HubCommandHost {
 
   /** 取出本 turn 输入的 harness 命令；用完即从待投递表移除。 */
   takeInput(messages: readonly UserMessage[]): HarnessInput {
-    const command = messages.length === 1
-      ? this.pendingCommands.get(String(messages[0]!.id)) : undefined
-    if (messages.some(message => this.pendingCommands.has(String(message.id)))) {
-      if (messages.length !== 1 || command === undefined) throw new Error('a harness command turn cannot combine other input')
+    const command =
+      messages.length === 1 ? this.pendingCommands.get(String(messages[0]!.id)) : undefined
+    if (messages.some((message) => this.pendingCommands.has(String(message.id)))) {
+      if (messages.length !== 1 || command === undefined)
+        throw new Error('a harness command turn cannot combine other input')
     }
     for (const message of messages) this.pendingCommands.delete(String(message.id))
     if (command !== undefined) return command
@@ -85,7 +86,8 @@ export class HubCommandHost {
       return { kind: 'error', text: 'adapter does not support commands' }
     }
     if (signal.aborted) return { kind: 'error', text: 'command was cancelled' }
-    const line = request.arguments.length === 0 ? `/${request.name}` : `/${request.name} ${request.arguments}`
+    const line =
+      request.arguments.length === 0 ? `/${request.name}` : `/${request.name} ${request.arguments}`
     const source = {
       kind: 'agent-hub-command',
       name: request.name,
@@ -116,7 +118,11 @@ export class HubCommandHost {
       const reason = this.host.lastTurnReason()
       if (reason?.kind === 'completed') return { kind: 'success' }
       if (reason?.kind === 'error') return { kind: 'error', text: reason.error.message }
-      return { kind: 'error', text: reason === undefined ? 'command did not start a turn' : `command ended: ${reason.kind}` }
+      return {
+        kind: 'error',
+        text:
+          reason === undefined ? 'command did not start a turn' : `command ended: ${reason.kind}`,
+      }
     } catch (error: unknown) {
       return { kind: 'error', text: errorText(error) }
     } finally {

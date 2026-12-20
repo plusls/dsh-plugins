@@ -93,8 +93,15 @@ describe('usage days', () => {
     expect(dayLabel('2026-12-06T00:00:00+08:00')).toBe('12/6')
     expect(isTodayDay('2026-12-06T00:00:00+08:00', now)).toBe(true)
     expect(isTodayDay('2026-12-05T00:00:00+08:00', now)).toBe(false)
-    expect(todayOf([day({ time: '2026-12-06T00:00:00+08:00', input: 30, output: 3 }), day({ time: '2026-12-05T00:00:00+08:00' })], now)?.input)
-      .toBe(30)
+    expect(
+      todayOf(
+        [
+          day({ time: '2026-12-06T00:00:00+08:00', input: 30, output: 3 }),
+          day({ time: '2026-12-05T00:00:00+08:00' }),
+        ],
+        now,
+      )?.input,
+    ).toBe(30)
     expect(totalOf(day())).toBe(117)
     expect(todayOf([], now)).toBeUndefined()
   })

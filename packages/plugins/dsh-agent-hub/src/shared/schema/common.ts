@@ -10,7 +10,7 @@ export const jsonValueSchema: z.ZodType<JsonValue> = z.json()
 
 /** 非 null 的 JSON 值，用于不能用 null 表示缺失的恢复 token。 */
 export const nonNullJsonValueSchema: z.ZodType<JsonValue> = jsonValueSchema.refine(
-  value => value !== null,
+  (value) => value !== null,
   { message: 'expected a non-null JSON value' },
 )
 
@@ -22,7 +22,11 @@ export function isRecord(value: unknown): value is Readonly<Record<string, unkno
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function hasString(record: Readonly<Record<string, unknown>>, key: string, allowEmpty = false): boolean {
+function hasString(
+  record: Readonly<Record<string, unknown>>,
+  key: string,
+  allowEmpty = false,
+): boolean {
   const value = record[key]
   return typeof value === 'string' && (allowEmpty || value.length > 0)
 }
@@ -43,7 +47,9 @@ function isContentBlock(value: unknown): value is ContentBlock {
     case 'file':
       return isAttachment(value.attachment)
     case 'tool-call':
-      return hasString(value, 'id') && hasString(value, 'name') && typeof value.arguments === 'string'
+      return (
+        hasString(value, 'id') && hasString(value, 'name') && typeof value.arguments === 'string'
+      )
     case 'tool-addition':
     case 'tool-removal':
       return hasString(value, 'toolName')
@@ -52,11 +58,20 @@ function isContentBlock(value: unknown): value is ContentBlock {
   }
 }
 
-export function contentBlocksSchema(allowed?: ReadonlySet<string>): z.ZodType<readonly ContentBlock[]> {
-  return z.array(z.custom<ContentBlock>(value => {
-    if (!isContentBlock(value)) return false
-    return allowed === undefined || allowed.has(value.type)
-  }, { message: 'invalid content block' })).readonly()
+export function contentBlocksSchema(
+  allowed?: ReadonlySet<string>,
+): z.ZodType<readonly ContentBlock[]> {
+  return z
+    .array(
+      z.custom<ContentBlock>(
+        (value) => {
+          if (!isContentBlock(value)) return false
+          return allowed === undefined || allowed.has(value.type)
+        },
+        { message: 'invalid content block' },
+      ),
+    )
+    .readonly()
 }
 
 export const historyContentBlocksSchema = contentBlocksSchema(new Set(['text', 'image', 'file']))

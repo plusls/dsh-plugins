@@ -2,7 +2,13 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { installModelSelection, type Agent, type AgentOptions, type AgentSetup, type ModelSelection } from '@deepseek-ai/dsh-agent'
+import {
+  installModelSelection,
+  type Agent,
+  type AgentOptions,
+  type AgentSetup,
+  type ModelSelection,
+} from '@deepseek-ai/dsh-agent'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import { readHubSession } from './session-read.ts'
@@ -19,7 +25,9 @@ interface SessionTitleServiceLike {
 }
 
 /** 从原生会话日志读取最近一次模型选择；优先逻辑接近 DSH 的 modelSelection 投影。 */
-export function nativeSelectionFromEvents(events: readonly SessionEvent[]): ModelSelection | undefined {
+export function nativeSelectionFromEvents(
+  events: readonly SessionEvent[],
+): ModelSelection | undefined {
   let selection: ModelSelection | undefined
   for (const event of events) {
     if (event.type === 'model/selection') {
@@ -29,8 +37,9 @@ export function nativeSelectionFromEvents(events: readonly SessionEvent[]): Mode
       selection = {
         provider: config.provider,
         model: config.model,
-        ...config.reasoningEffort === undefined || adapterDefaults?.reasoningEffort === true
-          ? {} : { reasoningEffort: config.reasoningEffort },
+        ...(config.reasoningEffort === undefined || adapterDefaults?.reasoningEffort === true
+          ? {}
+          : { reasoningEffort: config.reasoningEffort }),
       }
     }
   }
@@ -47,10 +56,16 @@ export function permissionPresetFromEvents(events: readonly SessionEvent[]): str
 }
 
 function isPermissionPresetServiceLike(value: unknown): value is PermissionPresetServiceLike {
-  return typeof value === 'object' && value !== null
-    && 'current' in value && typeof value.current === 'function'
-    && 'resolve' in value && typeof value.resolve === 'function'
-    && 'set' in value && typeof value.set === 'function'
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'current' in value &&
+    typeof value.current === 'function' &&
+    'resolve' in value &&
+    typeof value.resolve === 'function' &&
+    'set' in value &&
+    typeof value.set === 'function'
+  )
 }
 
 export function permissionPresetServiceOf(ctx: Context): PermissionPresetServiceLike | undefined {
@@ -59,8 +74,12 @@ export function permissionPresetServiceOf(ctx: Context): PermissionPresetService
 }
 
 function isSessionTitleServiceLike(value: unknown): value is SessionTitleServiceLike {
-  return typeof value === 'object' && value !== null
-    && 'rename' in value && typeof value.rename === 'function'
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'rename' in value &&
+    typeof value.rename === 'function'
+  )
 }
 
 /** 原生会话当前权限预设名：live 会话交给权限服务推导，冷会话回退到日志中的预设事件。 */
@@ -112,9 +131,15 @@ export function nativeAgentOptionsOf(ctx: Context): AgentOptions {
   const defaults = agentDefaultModelOf(ctx)
   if (defaults === undefined) return {}
   return {
-    get provider() { return defaults.currentSelection().provider },
-    get model() { return defaults.currentSelection().model },
-    get reasoningEffort() { return defaults.currentSelection().reasoningEffort },
+    get provider() {
+      return defaults.currentSelection().provider
+    },
+    get model() {
+      return defaults.currentSelection().model
+    },
+    get reasoningEffort() {
+      return defaults.currentSelection().reasoningEffort
+    },
   }
 }
 
@@ -126,7 +151,9 @@ export async function composeNativeAgentSetup(
   const presets = ctx.get('agentPresets')
   if (presets === undefined) {
     return {
-      setup: (agentCtx) => { installModelSelection(agentCtx) },
+      setup: (agentCtx) => {
+        installModelSelection(agentCtx)
+      },
       resolvedPresetId: undefined,
     }
   }
@@ -167,7 +194,10 @@ export async function resolveNativeModelSelectionForCurrent(
     provider = current.provider
     model = current.model
   } else if (options.model.includes('/')) {
-    if (current !== undefined && await ctx.llm.isModelInCatalog(current.provider, options.model)) {
+    if (
+      current !== undefined &&
+      (await ctx.llm.isModelInCatalog(current.provider, options.model))
+    ) {
       provider = current.provider
       model = options.model
     } else {
@@ -183,17 +213,24 @@ export async function resolveNativeModelSelectionForCurrent(
     provider = current.provider
     model = options.model
   }
-  const reasoningEffort = options.reasoningEffort !== undefined
-    ? brandString<ReasoningEffortId>(options.reasoningEffort)
-    : options.model === undefined ? current?.reasoningEffort : undefined
+  const reasoningEffort =
+    options.reasoningEffort !== undefined
+      ? brandString<ReasoningEffortId>(options.reasoningEffort)
+      : options.model === undefined
+        ? current?.reasoningEffort
+        : undefined
   const selection: ModelSelection = {
     provider,
     model,
-    ...reasoningEffort === undefined ? {} : { reasoningEffort },
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
   }
-  if (!await ctx.llm.isModelInCatalog(selection.provider, selection.model)) {
-    throw new Error('model ' + JSON.stringify(selection.model)
-      + ' is unavailable for provider ' + JSON.stringify(selection.provider))
+  if (!(await ctx.llm.isModelInCatalog(selection.provider, selection.model))) {
+    throw new Error(
+      'model ' +
+        JSON.stringify(selection.model) +
+        ' is unavailable for provider ' +
+        JSON.stringify(selection.provider),
+    )
   }
   await ctx.llm.resolveCallConfig(selection)
   return selection
@@ -217,9 +254,15 @@ function expectAgent(value: unknown, sessionId: SessionId): Agent {
 }
 
 function isAgent(value: unknown): value is Agent {
-  return isRecord(value)
-    && 'id' in value && 'session' in value
-    && 'model' in value && 'inbox' in value && 'status' in value && 'ctx' in value
+  return (
+    isRecord(value) &&
+    'id' in value &&
+    'session' in value &&
+    'model' in value &&
+    'inbox' in value &&
+    'status' in value &&
+    'ctx' in value
+  )
 }
 
 function savedPresetOf(header: SessionHeader, events: readonly SessionEvent[]): string | undefined {
@@ -271,7 +314,7 @@ export async function resolveNativeAgent(
     resumeSessionId: sessionId,
     agentOptions,
     setup,
-    ...signal === undefined ? {} : { signal },
+    ...(signal === undefined ? {} : { signal }),
   })
   assertOrdinarySession(handle.agent.session)
   return { agent: handle.agent, resumed: true }

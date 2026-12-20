@@ -27,13 +27,25 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => locale.register(NS, 'zh', zh), 'claudeCodeSettings:zh dictionary')
   ctx.effect(() => locale.register(NS, 'en', en), 'claudeCodeSettings:en dictionary')
   const t = locale.bind(NS)
-  const form: ConfigForm<ClaudeCodeConfigValue> = ctx.configForms.get<ClaudeCodeConfigValue>(SETTINGS_NAMESPACE)
-  ctx.effect(() => ctx.configForms.whileServed([SETTINGS_NAMESPACE], () => slots.inject('settings.section', () => slots.register({
-    name: 'settings.section',
-    id: 'claude-code',
-    order: 100,
-    label: () => t('title'),
-    locale: NS,
-    inject: () => ({ form }),
-  }, ClaudeCodeSettings))), 'claudeCodeSettings: page')
+  const form: ConfigForm<ClaudeCodeConfigValue> =
+    ctx.configForms.get<ClaudeCodeConfigValue>(SETTINGS_NAMESPACE)
+  ctx.effect(
+    () =>
+      ctx.configForms.whileServed([SETTINGS_NAMESPACE], () =>
+        slots.inject('settings.section', () =>
+          slots.register(
+            {
+              name: 'settings.section',
+              id: 'claude-code',
+              order: 100,
+              label: () => t('title'),
+              locale: NS,
+              inject: () => ({ form }),
+            },
+            ClaudeCodeSettings,
+          ),
+        ),
+      ),
+    'claudeCodeSettings: page',
+  )
 }

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { effortOptions, modelOptions, routeAvailable, type CatalogGroup } from '../src/client/model-options.ts'
+import {
+  effortOptions,
+  modelOptions,
+  routeAvailable,
+  type CatalogGroup,
+} from '../src/client/model-options.ts'
 
 const groups: readonly CatalogGroup[] = [
   {
@@ -9,7 +14,13 @@ const groups: readonly CatalogGroup[] = [
       {
         id: 'flash',
         name: 'Flash',
-        reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' },
+        reasoning: {
+          efforts: [
+            { id: 'low', name: 'Low' },
+            { id: 'high', name: 'High' },
+          ],
+          defaultEffort: 'low',
+        },
       },
       { id: 'plain', name: 'Plain' },
     ],

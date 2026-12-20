@@ -11,7 +11,9 @@ it('reads the shared skill from the built package entry', () => {
     import { readSharedSkill } from ${JSON.stringify(entry.href)}
     console.log(JSON.stringify(readSharedSkill()))
   `
-  const skill = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' }))
+  const skill = JSON.parse(
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' }),
+  )
   expect(skill.path).toBe(fileURLToPath(source))
   expect(skill.name).toBe('dsh')
   expect(skill.content).toBe(readFileSync(source, 'utf8'))
@@ -25,24 +27,35 @@ it('exports only the public SDK contract from the built entry and declarations',
     import * as entry from ${JSON.stringify(entry.href)}
     console.log(JSON.stringify(Object.keys(entry).sort()))
   `
-  const keys: string[] = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' }))
-  expect(keys).toEqual(expect.arrayContaining([
-    'name',
-    'Config',
-    'apply',
-    'readSharedSkill',
-    'sharedSkillPath',
-    'HARNESS_PROTOCOL_VERSION',
-    'HUB_SESSION_PREFIX',
-    'harnessProviderId',
-    'negotiateCapabilities',
-  ]))
+  const keys: string[] = JSON.parse(
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' }),
+  )
+  expect(keys).toEqual(
+    expect.arrayContaining([
+      'name',
+      'Config',
+      'apply',
+      'readSharedSkill',
+      'sharedSkillPath',
+      'HARNESS_PROTOCOL_VERSION',
+      'HUB_SESSION_PREFIX',
+      'harnessProviderId',
+      'negotiateCapabilities',
+    ]),
+  )
   expect(keys).not.toContain('AgentHubService')
-  expect(keys.some(key => /Hub.*ToolView/.test(key))).toBe(false)
+  expect(keys.some((key) => /Hub.*ToolView/.test(key))).toBe(false)
 
   const dts = readFileSync(declarations, 'utf8')
   expect(dts).toContain('interface AgentHubService')
-  for (const member of ['registerAdapter', 'listAdapters', 'adapterStatus', 'sharedSkill', 'describeCatalog', 'startAgent']) {
+  for (const member of [
+    'registerAdapter',
+    'listAdapters',
+    'adapterStatus',
+    'sharedSkill',
+    'describeCatalog',
+    'startAgent',
+  ]) {
     expect(dts).toContain(member)
   }
   expect(dts).toContain("declare module '@deepseek-ai/cordis'")

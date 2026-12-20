@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  attachPasteTracking, creditTyping, isComposerTarget, PASTE_THRESHOLD, PASTE_TTL_MS, takeTyped, type PasteDocument,
+  attachPasteTracking,
+  creditTyping,
+  isComposerTarget,
+  PASTE_THRESHOLD,
+  PASTE_TTL_MS,
+  takeTyped,
+  type PasteDocument,
 } from '../src/client/paste.ts'
 
 describe('creditTyping', () => {
@@ -26,7 +32,9 @@ describe('creditTyping', () => {
 
 describe('isComposerTarget', () => {
   it('accepts an element inside the chat input', () => {
-    const input = { closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null) }
+    const input = {
+      closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null),
+    }
     expect(isComposerTarget(input)).toBe(true)
   })
 
@@ -58,8 +66,12 @@ function harness(): Harness {
   const listeners = new Map<string, (event: unknown) => void>()
   let selection = ''
   const document: PasteDocument = {
-    addEventListener: (type, listener) => { listeners.set(type, listener) },
-    removeEventListener: type => { listeners.delete(type) },
+    addEventListener: (type, listener) => {
+      listeners.set(type, listener)
+    },
+    removeEventListener: (type) => {
+      listeners.delete(type)
+    },
     getSelection: () => ({ toString: () => selection }),
   }
   release = attachPasteTracking(document)
@@ -72,7 +84,7 @@ function harness(): Harness {
       selection = ''
     },
     // 走真实模块的扣减，这样监听没接上时测试会失败。
-    grow: chars => takeTyped(chars),
+    grow: (chars) => takeTyped(chars),
   }
 }
 
@@ -87,14 +99,18 @@ describe('attachPasteTracking', () => {
 
   it('charges a paste made inside the composer', () => {
     const h = harness()
-    const input = { closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null) }
+    const input = {
+      closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null),
+    }
     h.paste(input, 'x'.repeat(100))
     expect(h.grow(100)).toBe(0)
   })
 
   it('does not leave credit behind when a paste replaces a selection', () => {
     const h = harness()
-    const input = { closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null) }
+    const input = {
+      closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null),
+    }
     // 粘贴 100 字替换掉 30 字选中内容，草稿只涨 70。
     h.paste(input, 'x'.repeat(100), 'y'.repeat(30))
     expect(h.grow(70)).toBe(0)
@@ -104,7 +120,9 @@ describe('attachPasteTracking', () => {
 
   it('drops a paste credit that was never consumed in time', () => {
     const h = harness()
-    const input = { closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null) }
+    const input = {
+      closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null),
+    }
     h.paste(input, 'x'.repeat(10))
     // 过期后的真实输入按输入计算，不再被旧额度吞掉。
     expect(takeTyped(5, Date.now() + PASTE_TTL_MS + 1)).toBe(5)
@@ -112,7 +130,9 @@ describe('attachPasteTracking', () => {
 
   it('expires a paste credit within the ttl if consumed normally', () => {
     const h = harness()
-    const input = { closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null) }
+    const input = {
+      closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null),
+    }
     h.paste(input, 'x'.repeat(10))
     expect(takeTyped(10, Date.now() + PASTE_TTL_MS - 1)).toBe(0)
   })
@@ -121,7 +141,9 @@ describe('attachPasteTracking', () => {
     const nowSpy = vi.spyOn(Date, 'now')
     try {
       const h = harness()
-      const input = { closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null) }
+      const input = {
+        closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null),
+      }
       nowSpy.mockReturnValue(1_000)
       h.paste(input, 'x'.repeat(10))
       nowSpy.mockReturnValue(1_000 + PASTE_TTL_MS + 1)
@@ -134,10 +156,15 @@ describe('attachPasteTracking', () => {
     }
   })
 
-  it('stops listening once the last user releases', () => {    const listeners = new Map<string, (event: unknown) => void>()
+  it('stops listening once the last user releases', () => {
+    const listeners = new Map<string, (event: unknown) => void>()
     const document: PasteDocument = {
-      addEventListener: (type, listener) => { listeners.set(type, listener) },
-      removeEventListener: type => { listeners.delete(type) },
+      addEventListener: (type, listener) => {
+        listeners.set(type, listener)
+      },
+      removeEventListener: (type) => {
+        listeners.delete(type)
+      },
       getSelection: () => null,
     }
     const stop = attachPasteTracking(document)

@@ -5,12 +5,7 @@ import { stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { realpathNormalize } from '@deepseek-ai/dsh-workspace'
-import type {
-  AgentHandle,
-  AgentOptions,
-  AgentSetup,
-  ModelSelection,
-} from '@deepseek-ai/dsh-agent'
+import type { AgentHandle, AgentOptions, AgentSetup, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
 import type { SessionEvent, SessionHeaderMeta, SessionId } from '@deepseek-ai/dsh-session'
 import type { Context } from '@deepseek-ai/cordis'
@@ -30,7 +25,11 @@ import {
   type HarnessProviderOptions,
 } from '../shared/contract.ts'
 import type { RegisteredAdapterInfo } from './models.ts'
-import type { CheckoutRecord, SessionAdapterConfig, StoredSessionRecord } from '../shared/schema/storage.ts'
+import type {
+  CheckoutRecord,
+  SessionAdapterConfig,
+  StoredSessionRecord,
+} from '../shared/schema/storage.ts'
 import type { HubRelations } from './relations.ts'
 import type { LiveAgentPublisher } from './live-agent-publisher.ts'
 import type { CheckoutManager } from './checkout-manager.ts'
@@ -43,11 +42,18 @@ import type { ServiceCallOptions } from './public-service.ts'
 
 type StartHubAgentPayload = import('../shared/schema/hub.ts').HubStartAgentPayload
 
-export type DshStartHubAgentOptions = Extract<StartHubAgentPayload, { runtime: { kind: 'dsh' } }> & ServiceCallOptions
-export type AdapterStartHubAgentOptions = Extract<StartHubAgentPayload, { runtime: { kind: 'adapter' } }> & ServiceCallOptions
+export type DshStartHubAgentOptions = Extract<StartHubAgentPayload, { runtime: { kind: 'dsh' } }> &
+  ServiceCallOptions
+export type AdapterStartHubAgentOptions = Extract<
+  StartHubAgentPayload,
+  { runtime: { kind: 'adapter' } }
+> &
+  ServiceCallOptions
 export type StartHubAgentOptions = DshStartHubAgentOptions | AdapterStartHubAgentOptions
 
-export function isDshStartAgentOptions(options: StartHubAgentOptions): options is DshStartHubAgentOptions {
+export function isDshStartAgentOptions(
+  options: StartHubAgentOptions,
+): options is DshStartHubAgentOptions {
   return options.runtime.kind === 'dsh'
 }
 
@@ -66,9 +72,11 @@ export interface StartBlankHubAgentOptions {
   readonly signal?: AbortSignal
 }
 
-export type DescribeHubCatalogOptions = import('../shared/schema/hub.ts').HubDescribeCatalogPayload & ServiceCallOptions
+export type DescribeHubCatalogOptions =
+  import('../shared/schema/hub.ts').HubDescribeCatalogPayload & ServiceCallOptions
 
-export type ImportHubSessionOptions = import('../shared/schema/hub.ts').HubImportSessionPayload & ServiceCallOptions
+export type ImportHubSessionOptions = import('../shared/schema/hub.ts').HubImportSessionPayload &
+  ServiceCallOptions
 
 export interface RevertHubAgentOptions {
   readonly messageId: string
@@ -168,11 +176,14 @@ export interface PublishCreatedInput {
   readonly setup?: AgentSetup | undefined
   readonly signal?: AbortSignal | undefined
 }
-export function requestedSelectionOf(input: { readonly model?: string | undefined; readonly reasoningEffort?: string | undefined }): RequestedSelection | undefined {
+export function requestedSelectionOf(input: {
+  readonly model?: string | undefined
+  readonly reasoningEffort?: string | undefined
+}): RequestedSelection | undefined {
   if (input.model === undefined && input.reasoningEffort === undefined) return undefined
   return {
-    ...input.model === undefined ? {} : { model: input.model },
-    ...input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort },
+    ...(input.model === undefined ? {} : { model: input.model }),
+    ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
   }
 }
 
@@ -204,10 +215,7 @@ export interface ManagedSession {
   readonly runtime: SessionRuntime
 }
 
-export function requireManagedSession(
-  relations: HubRelations,
-  sessionId: string,
-): ManagedSession {
+export function requireManagedSession(relations: HubRelations, sessionId: string): ManagedSession {
   const record = relations.sessionRecord(sessionId)
   if (record === undefined) throw new Error('session has no checkout binding: ' + sessionId)
   const checkout = relations.checkout(record.checkout_id)
@@ -251,7 +259,7 @@ export function recordedSelection(events: readonly SessionEvent[]): ModelSelecti
 
 export function optionsFor(providerId: string, base: AgentOptions | undefined): AgentOptions {
   return {
-    ...base?.maxTokens === undefined ? {} : { maxTokens: base.maxTokens },
+    ...(base?.maxTokens === undefined ? {} : { maxTokens: base.maxTokens }),
     provider: providerId,
   }
 }
@@ -264,7 +272,10 @@ export function requireCapability(
   if (!info.capabilities[key]) throw new Error('harness adapter does not support ' + operation)
 }
 
-export function validateOriginCapabilities(info: RegisteredAdapterInfo, origin: HarnessLaunchOrigin): void {
+export function validateOriginCapabilities(
+  info: RegisteredAdapterInfo,
+  origin: HarnessLaunchOrigin,
+): void {
   if (origin.kind === 'resume') requireCapability(info, 'resume', 'resuming a native session')
   if (origin.kind === 'import') requireCapability(info, 'resume', 'importing a native session')
   if (origin.kind === 'fork') requireCapability(info, 'fork', 'forking from a native session')
@@ -279,12 +290,16 @@ export function latestTurnBoundary(events: readonly SessionEvent[]): number | un
 }
 
 export function requireMessage(text: string): string {
-  if (typeof text !== 'string' || text.trim().length === 0) throw new TypeError('message must not be empty')
+  if (typeof text !== 'string' || text.trim().length === 0)
+    throw new TypeError('message must not be empty')
   return text
 }
 
 /** 动态读取 agentPresets 服务解析 preset id；服务未提供时返回请求值本身。 */
-export async function resolvePresetId(ctx: Context, requested: string | undefined): Promise<string | undefined> {
+export async function resolvePresetId(
+  ctx: Context,
+  requested: string | undefined,
+): Promise<string | undefined> {
   const presets = ctx.get('agentPresets')
   return presets === undefined ? requested : (await presets.resolve(requested)).id
 }
@@ -295,12 +310,15 @@ export function newSessionId(adapterId: string): SessionId {
 
 export async function canonicalExistingDirectory(cwd: string): Promise<string> {
   const canonical = await realpathNormalize(resolve(cwd))
-  if (!(await stat(canonical)).isDirectory()) throw new Error('cwd is not a directory: ' + canonical)
+  if (!(await stat(canonical)).isDirectory())
+    throw new Error('cwd is not a directory: ' + canonical)
   return canonical
 }
 
 function isMissingPathError(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
+  return (
+    typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
+  )
 }
 
 /**
@@ -338,7 +356,9 @@ export function pathWithinWorkspace(workspacePath: string, path: string): boolea
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
 }
 
-export function configRecord(config: HarnessLaunchConfig | undefined): SessionAdapterConfig | undefined {
+export function configRecord(
+  config: HarnessLaunchConfig | undefined,
+): SessionAdapterConfig | undefined {
   if (config === undefined) return undefined
   return {
     mode: config.mode,
@@ -346,11 +366,14 @@ export function configRecord(config: HarnessLaunchConfig | undefined): SessionAd
   }
 }
 
-export function configView(record: SessionAdapterConfig, selection: ModelSelection): HarnessConfigState {
+export function configView(
+  record: SessionAdapterConfig,
+  selection: ModelSelection,
+): HarnessConfigState {
   return {
     model: selection.model,
     reasoningEffort: selection.reasoningEffort ?? null,
-    ...record.mode === null ? {} : { mode: record.mode },
+    ...(record.mode === null ? {} : { mode: record.mode }),
     providerOptions: record.providerOptions,
   }
 }

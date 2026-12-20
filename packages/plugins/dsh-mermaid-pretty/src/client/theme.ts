@@ -10,7 +10,8 @@ export interface MermaidTheme {
   readonly css: string
 }
 
-const FONT_FAMILY = '-apple-system-body, ui-sans-serif, -apple-system, system-ui, "Segoe UI", Helvetica, "Apple Color Emoji", Arial, sans-serif, "Segoe UI Emoji", "Segoe UI Symbol"'
+const FONT_FAMILY =
+  '-apple-system-body, ui-sans-serif, -apple-system, system-ui, "Segoe UI", Helvetica, "Apple Color Emoji", Arial, sans-serif, "Segoe UI Emoji", "Segoe UI Symbol"'
 
 const LIGHT_CSS = `
 .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(0, 79, 153);}

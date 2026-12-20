@@ -42,26 +42,47 @@ const completedResult: ExternalToolResult = {
 describe('agent hub: external harness tools', () => {
   it('enforces strict external tool payloads and explicit null semantics', () => {
     expect(externalToolCallSchema.parse(shellCall)).toEqual(shellCall)
-    expect(externalToolCallSchema.parse({
-      id: 'custom-1',
-      kind: 'adapter_custom',
-      adapterCustomKindVersion: 1,
-      name: 'generate_image',
-      data: { prompt: 'a cat', nested: [1, null] },
-    })).toMatchObject({ kind: 'adapter_custom' })
-    expect(() => externalToolCallSchema.parse({ ...shellCall, data: { command: 'echo hi' } })).toThrow()
-    expect(() => externalToolCallSchema.parse({ ...shellCall, rawInput: { command: 'echo hi' } })).toThrow()
-    expect(externalToolOutcomeSchema.parse({ status: 'failed', output: null, error: 'boom', truncated: false }))
-      .toEqual({ status: 'failed', output: null, error: 'boom', truncated: false })
-    expect(() => externalToolOutcomeSchema.parse({ status: 'failed', output: null, error: null, truncated: false })).toThrow()
-    expect(() => timelineRecordSchema.parse({
-      timelineVersion: 1,
-      type: 'external-tool-result',
-      id: 'call-1',
-      kind: 'shell',
-      kindVersion: 1,
-      outcome: { status: 'completed', output: 'hi', error: null, truncated: false },
-    })).toThrow()
+    expect(
+      externalToolCallSchema.parse({
+        id: 'custom-1',
+        kind: 'adapter_custom',
+        adapterCustomKindVersion: 1,
+        name: 'generate_image',
+        data: { prompt: 'a cat', nested: [1, null] },
+      }),
+    ).toMatchObject({ kind: 'adapter_custom' })
+    expect(() =>
+      externalToolCallSchema.parse({ ...shellCall, data: { command: 'echo hi' } }),
+    ).toThrow()
+    expect(() =>
+      externalToolCallSchema.parse({ ...shellCall, rawInput: { command: 'echo hi' } }),
+    ).toThrow()
+    expect(
+      externalToolOutcomeSchema.parse({
+        status: 'failed',
+        output: null,
+        error: 'boom',
+        truncated: false,
+      }),
+    ).toEqual({ status: 'failed', output: null, error: 'boom', truncated: false })
+    expect(() =>
+      externalToolOutcomeSchema.parse({
+        status: 'failed',
+        output: null,
+        error: null,
+        truncated: false,
+      }),
+    ).toThrow()
+    expect(() =>
+      timelineRecordSchema.parse({
+        timelineVersion: 1,
+        type: 'external-tool-result',
+        id: 'call-1',
+        kind: 'shell',
+        kindVersion: 1,
+        outcome: { status: 'completed', output: 'hi', error: null, truncated: false },
+      }),
+    ).toThrow()
   })
 
   it('persists external tool call and result as unified timeline records without DSH tool surface events', async () => {
@@ -84,12 +105,16 @@ describe('agent hub: external harness tools', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'tools', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
+      const summary = await ctx.agentHub.startAgent({
+        message: 'tools',
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'new-checkout', cwd: root },
+      })
       await liveAgent(ctx, summary.sessionId).whenIdle()
-      expect(events.some(event => event.type === 'tool/call')).toBe(false)
-      expect(events.some(event => event.type === 'tool/result')).toBe(false)
+      expect(events.some((event) => event.type === 'tool/call')).toBe(false)
+      expect(events.some((event) => event.type === 'tool/result')).toBe(false)
       const stored = await storedEvents(ctx, summary.sessionId)
-      expect(timelineRecordEvents(stored).map(entry => entry.record)).toEqual([
+      expect(timelineRecordEvents(stored).map((entry) => entry.record)).toEqual([
         { timelineVersion: 1, type: 'external-tool-call', ...shellCall },
         { timelineVersion: 1, type: 'external-tool-result', ...completedResult },
         { timelineVersion: 1, type: 'external-tool-call', ...runningCall },
@@ -99,19 +124,31 @@ describe('agent hub: external harness tools', () => {
           id: 'call-2',
           kind: 'adapter_custom',
           adapterCustomKindVersion: 1,
-          outcome: { status: 'failed', output: null, error: 'external tool result was not reported', truncated: false },
+          outcome: {
+            status: 'failed',
+            output: null,
+            error: 'external tool result was not reported',
+            truncated: false,
+          },
           data: null,
         },
       ])
       expect(pluginRecords(stored, 'plugin:agent-hub/external-tool-call')).toHaveLength(0)
       expect(pluginRecords(stored, 'plugin:agent-hub/external-tool-result')).toHaveLength(0)
       const activity = await ctx.agentHub.getSessionActivity(summary.sessionId)
-      const toolEntries = activity.entries.filter(entry => entry.kind === 'tool')
+      const toolEntries = activity.entries.filter((entry) => entry.kind === 'tool')
       expect(toolEntries).toEqual([
         expect.objectContaining({ kind: 'tool', name: 'Bash', status: 'completed', summary: 'hi' }),
-        expect.objectContaining({ kind: 'tool', name: 'mystery_tool', status: 'failed', summary: 'external tool result was not reported' }),
+        expect.objectContaining({
+          kind: 'tool',
+          name: 'mystery_tool',
+          status: 'failed',
+          summary: 'external tool result was not reported',
+        }),
       ])
-      expect(activity.entries.some(entry => entry.kind === 'assistant' && entry.text === 'done')).toBe(true)
+      expect(
+        activity.entries.some((entry) => entry.kind === 'assistant' && entry.text === 'done'),
+      ).toBe(true)
     })
   })
 
@@ -124,10 +161,14 @@ describe('agent hub: external harness tools', () => {
       turn.end('aborted')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const summary = await ctx.agentHub.startAgent({ message: 'abort', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
+      const summary = await ctx.agentHub.startAgent({
+        message: 'abort',
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'new-checkout', cwd: root },
+      })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const stored = await storedEvents(ctx, summary.sessionId)
-      expect(timelineRecordEvents(stored).map(entry => entry.record)).toEqual([
+      expect(timelineRecordEvents(stored).map((entry) => entry.record)).toEqual([
         { timelineVersion: 1, type: 'external-tool-call', ...shellCall },
         {
           timelineVersion: 1,
@@ -153,9 +194,13 @@ describe('agent hub: external harness tools', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'no capability', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
+      const summary = await ctx.agentHub.startAgent({
+        message: 'no capability',
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'new-checkout', cwd: root },
+      })
       await liveAgent(ctx, summary.sessionId).whenIdle()
-      const turnEnd = events.findLast(event => event.type === 'turn/end')
+      const turnEnd = events.findLast((event) => event.type === 'turn/end')
       if (turnEnd?.type !== 'turn/end') throw new Error('missing turn/end')
       expect(turnEnd.data.reason).toMatchObject({
         kind: 'error',
@@ -167,39 +212,56 @@ describe('agent hub: external harness tools', () => {
   })
 
   it.each([
-    ['result before call', [
-      { kind: 'result' as const, result: completedResult },
-    ], /external tool result has no call/],
-    ['duplicate call id', [
-      { kind: 'call' as const, call: shellCall },
-      { kind: 'call' as const, call: shellCall },
-    ], /duplicate external tool call id/],
-    ['duplicate result', [
-      { kind: 'call' as const, call: shellCall },
-      { kind: 'result' as const, result: completedResult },
-      { kind: 'result' as const, result: completedResult },
-    ], /external tool already finished/],
-  ])('rejects an invalid external tool lifecycle as a turn error: %s', async (_label, actions, message) => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    adapter.behavior = (session, _input, _mode, context) => {
-      const turn = session.turn(context.turnId)
-      for (const action of actions) {
-        if (action.kind === 'call') turn.externalToolCall(action.call)
-        else turn.externalToolResult(action.result)
+    [
+      'result before call',
+      [{ kind: 'result' as const, result: completedResult }],
+      /external tool result has no call/,
+    ],
+    [
+      'duplicate call id',
+      [
+        { kind: 'call' as const, call: shellCall },
+        { kind: 'call' as const, call: shellCall },
+      ],
+      /duplicate external tool call id/,
+    ],
+    [
+      'duplicate result',
+      [
+        { kind: 'call' as const, call: shellCall },
+        { kind: 'result' as const, result: completedResult },
+        { kind: 'result' as const, result: completedResult },
+      ],
+      /external tool already finished/,
+    ],
+  ])(
+    'rejects an invalid external tool lifecycle as a turn error: %s',
+    async (_label, actions, message) => {
+      const root = await workspaceDir()
+      const adapter = new FakeAdapter()
+      adapter.behavior = (session, _input, _mode, context) => {
+        const turn = session.turn(context.turnId)
+        for (const action of actions) {
+          if (action.kind === 'call') turn.externalToolCall(action.call)
+          else turn.externalToolResult(action.result)
+        }
+        turn.end('completed')
       }
-      turn.end('completed')
-    }
-    await withCtx(await mount(root, adapter), async (ctx) => {
-      const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'invalid', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
-      await liveAgent(ctx, summary.sessionId).whenIdle()
-      const turnEnd = events.findLast(event => event.type === 'turn/end')
-      if (turnEnd?.type !== 'turn/end') throw new Error('missing turn/end')
-      expect(turnEnd.data.reason).toMatchObject({
-        kind: 'error',
-        error: { message: expect.stringMatching(message) },
+      await withCtx(await mount(root, adapter), async (ctx) => {
+        const events = recordEvents(ctx)
+        const summary = await ctx.agentHub.startAgent({
+          message: 'invalid',
+          runtime: { kind: 'adapter', adapterId: 'fake' },
+          target: { kind: 'new-checkout', cwd: root },
+        })
+        await liveAgent(ctx, summary.sessionId).whenIdle()
+        const turnEnd = events.findLast((event) => event.type === 'turn/end')
+        if (turnEnd?.type !== 'turn/end') throw new Error('missing turn/end')
+        expect(turnEnd.data.reason).toMatchObject({
+          kind: 'error',
+          error: { message: expect.stringMatching(message) },
+        })
       })
-    })
-  })
+    },
+  )
 })

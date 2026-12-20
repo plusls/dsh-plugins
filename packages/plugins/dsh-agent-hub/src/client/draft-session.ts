@@ -44,7 +44,11 @@ function settle(state: QueueState): void {
   }
 }
 
-function enqueue<T>(sessionId: string, task: () => Promise<T>, requireCleanBatch = false): Promise<T> {
+function enqueue<T>(
+  sessionId: string,
+  task: () => Promise<T>,
+  requireCleanBatch = false,
+): Promise<T> {
   const state = queueOf(sessionId)
   state.pending += 1
   const previous = state.tail
@@ -57,7 +61,10 @@ function enqueue<T>(sessionId: string, task: () => Promise<T>, requireCleanBatch
       throw error
     }
   })
-  state.tail = operation.then(() => undefined, () => undefined)
+  state.tail = operation.then(
+    () => undefined,
+    () => undefined,
+  )
   void state.tail.then(() => {
     state.pending -= 1
     if (state.pending === 0) {

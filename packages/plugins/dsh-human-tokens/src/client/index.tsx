@@ -76,32 +76,40 @@ function statsFrom(value: unknown): StatsResponse {
     today: dayFrom(fieldOf(value, 'today')),
     total: dayFrom(fieldOf(value, 'total')),
     producedChars: count(fieldOf(value, 'producedChars')),
-    days: Array.isArray(rawDays) ? rawDays.map(row => ({ day: textOf(row, 'day'), ...dayFrom(row) })) : [],
-    slots: Array.isArray(rawSlots) ? rawSlots.map(row => ({
-      slot: count(fieldOf(row, 'slot')),
-      readChars: count(fieldOf(row, 'readChars')),
-      rereadChars: count(fieldOf(row, 'rereadChars')),
-      typedChars: count(fieldOf(row, 'typedChars')),
-      activeReadMs: count(fieldOf(row, 'activeReadMs')),
-      activeRereadMs: count(fieldOf(row, 'activeRereadMs')),
-      activeTypingMs: count(fieldOf(row, 'activeTypingMs')),
-      switches: count(fieldOf(row, 'switches')),
-    })) : [],
-    sessions: Array.isArray(rawSessions) ? rawSessions.map(row => ({
-      sessionId: textOf(row, 'sessionId'),
-      project: textOf(row, 'project'),
-      readChars: count(fieldOf(row, 'readChars')),
-      completedChars: count(fieldOf(row, 'completedChars')),
-      messages: count(fieldOf(row, 'messages')),
-      lastAt: count(fieldOf(row, 'lastAt')),
-    })) : [],
-    projects: Array.isArray(rawProjects) ? rawProjects.map(row => ({
-      project: textOf(row, 'project'),
-      readChars: count(fieldOf(row, 'readChars')),
-      messages: count(fieldOf(row, 'messages')),
-      sessions: count(fieldOf(row, 'sessions')),
-      lastAt: count(fieldOf(row, 'lastAt')),
-    })) : [],
+    days: Array.isArray(rawDays)
+      ? rawDays.map((row) => ({ day: textOf(row, 'day'), ...dayFrom(row) }))
+      : [],
+    slots: Array.isArray(rawSlots)
+      ? rawSlots.map((row) => ({
+          slot: count(fieldOf(row, 'slot')),
+          readChars: count(fieldOf(row, 'readChars')),
+          rereadChars: count(fieldOf(row, 'rereadChars')),
+          typedChars: count(fieldOf(row, 'typedChars')),
+          activeReadMs: count(fieldOf(row, 'activeReadMs')),
+          activeRereadMs: count(fieldOf(row, 'activeRereadMs')),
+          activeTypingMs: count(fieldOf(row, 'activeTypingMs')),
+          switches: count(fieldOf(row, 'switches')),
+        }))
+      : [],
+    sessions: Array.isArray(rawSessions)
+      ? rawSessions.map((row) => ({
+          sessionId: textOf(row, 'sessionId'),
+          project: textOf(row, 'project'),
+          readChars: count(fieldOf(row, 'readChars')),
+          completedChars: count(fieldOf(row, 'completedChars')),
+          messages: count(fieldOf(row, 'messages')),
+          lastAt: count(fieldOf(row, 'lastAt')),
+        }))
+      : [],
+    projects: Array.isArray(rawProjects)
+      ? rawProjects.map((row) => ({
+          project: textOf(row, 'project'),
+          readChars: count(fieldOf(row, 'readChars')),
+          messages: count(fieldOf(row, 'messages')),
+          sessions: count(fieldOf(row, 'sessions')),
+          lastAt: count(fieldOf(row, 'lastAt')),
+        }))
+      : [],
   }
 }
 
@@ -131,8 +139,12 @@ async function fetchStats(day: string): Promise<StatsResponse> {
 /** 按浏览器当前日期取一次汇总并写入界面状态。 */
 function refreshStats(): Promise<void> {
   return fetchStats(dayKeyOf(new Date())).then(
-    stats => { store.setStats(stats) },
-    () => { store.setConnected(false) },
+    (stats) => {
+      store.setStats(stats)
+    },
+    () => {
+      store.setConnected(false)
+    },
   )
 }
 
@@ -147,7 +159,9 @@ export function apply(ctx: Context): void {
     element.dataset.humanTokens = ''
     element.textContent = STYLES
     globalThis.document.head.append(element)
-    return () => { element.remove() }
+    return () => {
+      element.remove()
+    }
   }, 'human-tokens: styles')
 
   const reader = createReader({ document: globalThis.document, window: globalThis.window })
@@ -155,19 +169,33 @@ export function apply(ctx: Context): void {
 
   const uploader = createUploader({
     takePending: () => reader.takePending(),
-    commit: taken => { reader.commit(taken) },
-    onStats: stats => { store.setStats(statsFrom(stats)) },
-    onFailure: () => { store.setConnected(false) },
-    send: async body => post(body),
-    beacon: body => navigator.sendBeacon(INGEST_ROUTE, new Blob([JSON.stringify(body)], { type: 'application/json' })),
+    commit: (taken) => {
+      reader.commit(taken)
+    },
+    onStats: (stats) => {
+      store.setStats(statsFrom(stats))
+    },
+    onFailure: () => {
+      store.setConnected(false)
+    },
+    send: async (body) => post(body),
+    beacon: (body) =>
+      navigator.sendBeacon(
+        INGEST_ROUTE,
+        new Blob([JSON.stringify(body)], { type: 'application/json' }),
+      ),
   })
   attachUploader(uploader)
 
   void refreshStats()
   // 页面空闲跨过午夜时没有新的上报批次来更新汇总，定时刷新让「今日」自然翻页。
   ctx.effect(() => {
-    const timer = globalThis.setInterval(() => { void refreshStats() }, 60_000)
-    return () => { globalThis.clearInterval(timer) }
+    const timer = globalThis.setInterval(() => {
+      void refreshStats()
+    }, 60_000)
+    return () => {
+      globalThis.clearInterval(timer)
+    }
   }, 'human-tokens: stats refresh')
   reader.start()
   uploader.start()
@@ -184,23 +212,53 @@ export function apply(ctx: Context): void {
   globalThis.addEventListener('pagehide', onLeave)
   globalThis.document.addEventListener('visibilitychange', onVisibility)
 
-  ctx.effect(() => () => {
-    reader.stop()
-    uploader.stop()
-    globalThis.removeEventListener('pagehide', onLeave)
-    globalThis.document.removeEventListener('visibilitychange', onVisibility)
-  }, 'human-tokens: sampler')
-  ctx.effect(() => ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-    name: 'sidebar.footer.action',
-    id: 'human-tokens',
-    order: 5,
-  }, Footer)), 'human-tokens: footer')
-  ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-    name: 'shell.overlay',
-    id: 'human-tokens-panel',
-  }, Panel)), 'human-tokens: panel')
-  ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-    name: 'conversation.input.dock',
-    id: 'human-tokens-input',
-  }, InputProbe)), 'human-tokens: input probe')
+  ctx.effect(
+    () => () => {
+      reader.stop()
+      uploader.stop()
+      globalThis.removeEventListener('pagehide', onLeave)
+      globalThis.document.removeEventListener('visibilitychange', onVisibility)
+    },
+    'human-tokens: sampler',
+  )
+  ctx.effect(
+    () =>
+      ctx.slots.inject('sidebar.footer.action', () =>
+        ctx.slots.register(
+          {
+            name: 'sidebar.footer.action',
+            id: 'human-tokens',
+            order: 5,
+          },
+          Footer,
+        ),
+      ),
+    'human-tokens: footer',
+  )
+  ctx.effect(
+    () =>
+      ctx.slots.inject('shell.overlay', () =>
+        ctx.slots.register(
+          {
+            name: 'shell.overlay',
+            id: 'human-tokens-panel',
+          },
+          Panel,
+        ),
+      ),
+    'human-tokens: panel',
+  )
+  ctx.effect(
+    () =>
+      ctx.slots.inject('conversation.input.dock', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.input.dock',
+            id: 'human-tokens-input',
+          },
+          InputProbe,
+        ),
+      ),
+    'human-tokens: input probe',
+  )
 }

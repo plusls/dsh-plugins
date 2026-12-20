@@ -6,7 +6,15 @@ import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import SessionController from '@deepseek-ai/dsh-api-session-controller'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { LlmAdapter, type GenerateOptions, type LlmModelInfo, type LlmResolvedModelInfo, type ReasoningEffortId, type StreamChunk, type ToolCallId } from '@deepseek-ai/dsh-llm'
+import {
+  LlmAdapter,
+  type GenerateOptions,
+  type LlmModelInfo,
+  type LlmResolvedModelInfo,
+  type ReasoningEffortId,
+  type StreamChunk,
+  type ToolCallId,
+} from '@deepseek-ai/dsh-llm'
 import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
 import SessionTitleService from '@deepseek-ai/dsh-session-title'
@@ -25,9 +33,13 @@ import {
 afterEach(cleanupRoots)
 
 let toolCounter = 0
-const requireFromSessionController = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-api-session-controller'))
+const requireFromSessionController = createRequire(
+  createRequire(import.meta.url).resolve('@deepseek-ai/dsh-api-session-controller'),
+)
 const sessionQueryModule: unknown = requireFromSessionController('@deepseek-ai/dsh-session-query')
-function isSessionQueryErrorConstructor(value: unknown): value is new (message: string, code: string) => Error {
+function isSessionQueryErrorConstructor(
+  value: unknown,
+): value is new (message: string, code: string) => Error {
   return typeof value === 'function'
 }
 function sessionQueryErrorConstructor(): new (message: string, code: string) => Error {
@@ -109,8 +121,12 @@ function agentPresetOf(header: SessionHeader, events: readonly SessionEvent[]): 
   for (const event of events) {
     if ((event.type as string) !== 'agent-preset/selected') continue
     const data: unknown = event.data
-    if (typeof data === 'object' && data !== null && 'agentPreset' in data
-      && typeof data.agentPreset === 'string') {
+    if (
+      typeof data === 'object' &&
+      data !== null &&
+      'agentPreset' in data &&
+      typeof data.agentPreset === 'string'
+    ) {
       preset = data.agentPreset
     }
   }
@@ -136,9 +152,15 @@ async function mountNativeFixture(options: FixtureOptions = {}): Promise<NativeF
       prepareCtx.llm.registerAdapter(['native-a', 'native-b'], adapter)
       prepareCtx.provide('shell', {
         sandboxMode: 'workspace-write',
-        resolve() { throw new Error('native test does not execute shell') },
-        run() { throw new Error('native test does not execute shell') },
-        start() { throw new Error('native test does not execute shell') },
+        resolve() {
+          throw new Error('native test does not execute shell')
+        },
+        run() {
+          throw new Error('native test does not execute shell')
+        },
+        start() {
+          throw new Error('native test does not execute shell')
+        },
       })
       await prepareCtx.plugin(PermissionPresetService, {})
       await prepareCtx.plugin(SessionTitleService, {
@@ -172,7 +194,9 @@ async function mountNativeFixture(options: FixtureOptions = {}): Promise<NativeF
           lookups: {
             configure: (key: string, resolver: (sessionId: SessionId) => unknown) => {
               resolvers.set(key, resolver)
-              return () => { resolvers.delete(key) }
+              return () => {
+                resolvers.delete(key)
+              }
             },
             get: (key: string) => {
               const resolver = resolvers.get(key)
@@ -245,7 +269,7 @@ async function mountNativeFixture(options: FixtureOptions = {}): Promise<NativeF
     },
   })
   const checkouts = mounted.ctx.agentHub.listCheckouts()
-  const checkout = checkouts.find(candidate => candidate.path === cwd) ?? checkouts[0]
+  const checkout = checkouts.find((candidate) => candidate.path === cwd) ?? checkouts[0]
   if (checkout === undefined) throw new Error('bootstrap did not bind the native checkout')
   const senderHandle = await mounted.ctx.agents.create({
     sessionId: senderId,
@@ -255,13 +279,22 @@ async function mountNativeFixture(options: FixtureOptions = {}): Promise<NativeF
   handles.push(senderHandle)
   if (wake) {
     const typert: unknown = mounted.ctx.get('typert')
-    const providerLookup = typeof typert === 'object' && typert !== null && 'lookups' in typert
-      && typeof typert.lookups === 'object' && typert.lookups !== null && 'get' in typert.lookups
-      && typeof typert.lookups.get === 'function'
-      ? typert.lookups.get('agent')
-      : undefined
-    if (typeof providerLookup !== 'object' || providerLookup === null
-      || !('resolve' in providerLookup) || typeof providerLookup.resolve !== 'function') {
+    const providerLookup =
+      typeof typert === 'object' &&
+      typert !== null &&
+      'lookups' in typert &&
+      typeof typert.lookups === 'object' &&
+      typert.lookups !== null &&
+      'get' in typert.lookups &&
+      typeof typert.lookups.get === 'function'
+        ? typert.lookups.get('agent')
+        : undefined
+    if (
+      typeof providerLookup !== 'object' ||
+      providerLookup === null ||
+      !('resolve' in providerLookup) ||
+      typeof providerLookup.resolve !== 'function'
+    ) {
       throw new Error('missing agent lookup for fixture wake')
     }
     await providerLookup.resolve(targetId)
@@ -297,30 +330,42 @@ function expectArray(value: unknown, label = 'array'): unknown[] {
 }
 
 function expectRecords(value: unknown, label = 'records'): Record<string, unknown>[] {
-  return expectArray(value, label).map(item => expectRecord(item, label + ' item'))
+  return expectArray(value, label).map((item) => expectRecord(item, label + ' item'))
 }
 
 function blocksText(blocks: readonly ContentBlock[]): string {
-  return blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('')
+  return blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('')
 }
 
-async function runHubTool(ctx: Context, name: string, args: Record<string, unknown>, agent?: Agent) {
+async function runHubTool(
+  ctx: Context,
+  name: string,
+  args: Record<string, unknown>,
+  agent?: Agent,
+) {
   const batch = await ctx.tools.execute({
     signal: new AbortController().signal,
-    ...agent === undefined ? {} : { agent },
-    calls: [{
-      type: 'tool-call',
-      id: brandString<ToolCallId>('native-tool-' + String(++toolCounter)),
-      name,
-      arguments: JSON.stringify(args),
-    }],
+    ...(agent === undefined ? {} : { agent }),
+    calls: [
+      {
+        type: 'tool-call',
+        id: brandString<ToolCallId>('native-tool-' + String(++toolCounter)),
+        name,
+        arguments: JSON.stringify(args),
+      },
+    ],
   })
   const outcome = batch.results[0]
   if (outcome === undefined) throw new Error('missing tool outcome')
   return outcome.result
 }
 
-async function callHubTool(ctx: Context, name: string, args: Record<string, unknown>, agent?: Agent): Promise<unknown> {
+async function callHubTool(
+  ctx: Context,
+  name: string,
+  args: Record<string, unknown>,
+  agent?: Agent,
+): Promise<unknown> {
   const result = await runHubTool(ctx, name, args, agent)
   if (result.isError) throw new Error(result.error.message)
   if (typeof result.value !== 'string') throw new Error('expected JSON string tool output')
@@ -328,7 +373,12 @@ async function callHubTool(ctx: Context, name: string, args: Record<string, unkn
   return parsed
 }
 
-async function callHubToolError(ctx: Context, name: string, args: Record<string, unknown>, agent?: Agent): Promise<string> {
+async function callHubToolError(
+  ctx: Context,
+  name: string,
+  args: Record<string, unknown>,
+  agent?: Agent,
+): Promise<string> {
   const result = await runHubTool(ctx, name, args, agent)
   if (!result.isError) throw new Error('expected tool failure from ' + name)
   return result.error.message
@@ -340,18 +390,24 @@ describe('native session management tools', () => {
     try {
       const initial = expectRecord(await callHubTool(fixture.ctx, 'hub_list_agents', {}))
       const initialAgents = expectRecords(initial['agents'])
-      expect(initialAgents.find(agent => agent['sessionId'] === fixture.sessionId)).toMatchObject({
-        sessionId: fixture.sessionId,
-        adapterId: null,
-        checkoutId: fixture.checkoutId,
-        status: 'idle',
-        cwd: fixture.cwd,
-        model: 'model-1',
-        archived: false,
-      })
-      expect(initialAgents.some(agent => agent['sessionId'] === String(fixture.sender.id))).toBe(false)
+      expect(initialAgents.find((agent) => agent['sessionId'] === fixture.sessionId)).toMatchObject(
+        {
+          sessionId: fixture.sessionId,
+          adapterId: null,
+          checkoutId: fixture.checkoutId,
+          status: 'idle',
+          cwd: fixture.cwd,
+          model: 'model-1',
+          archived: false,
+        },
+      )
+      expect(initialAgents.some((agent) => agent['sessionId'] === String(fixture.sender.id))).toBe(
+        false,
+      )
 
-      const state = expectRecord(await callHubTool(fixture.ctx, 'hub_session_state', { sessionId: fixture.sessionId }))
+      const state = expectRecord(
+        await callHubTool(fixture.ctx, 'hub_session_state', { sessionId: fixture.sessionId }),
+      )
       expect(state).toMatchObject({
         sessionId: fixture.sessionId,
         runtime: 'dsh',
@@ -362,13 +418,15 @@ describe('native session management tools', () => {
         config: { model: 'model-1', reasoningEffort: null, mode: 'workspace-write' },
       })
 
-      const configured = expectRecord(await callHubTool(fixture.ctx, 'hub_configure_agent', {
-        sessionId: fixture.sessionId,
-        title: 'Native Plan',
-        model: 'model-2',
-        reasoningEffort: 'high',
-        mode: 'danger-full-access',
-      }))
+      const configured = expectRecord(
+        await callHubTool(fixture.ctx, 'hub_configure_agent', {
+          sessionId: fixture.sessionId,
+          title: 'Native Plan',
+          model: 'model-2',
+          reasoningEffort: 'high',
+          mode: 'danger-full-access',
+        }),
+      )
       expect(configured).toMatchObject({
         sessionId: fixture.sessionId,
         title: 'Native Plan',
@@ -389,49 +447,76 @@ describe('native session management tools', () => {
         reasoningEffort: 'high',
       })
       expect(fixture.ctx.permissionPresets.current(target.session)).toBe('danger-full-access')
-      expect(await callHubToolError(fixture.ctx, 'hub_configure_agent', {
-        sessionId: fixture.sessionId,
-        providerOptions: {},
-      })).toContain('providerOptions')
-      expect(await callHubToolError(fixture.ctx, 'hub_revert_agent', {
-        sessionId: fixture.sessionId,
-        messageId: 'missing',
-      })).toContain('not supported for native')
+      expect(
+        await callHubToolError(fixture.ctx, 'hub_configure_agent', {
+          sessionId: fixture.sessionId,
+          providerOptions: {},
+        }),
+      ).toContain('providerOptions')
+      expect(
+        await callHubToolError(fixture.ctx, 'hub_revert_agent', {
+          sessionId: fixture.sessionId,
+          messageId: 'missing',
+        }),
+      ).toContain('not supported for native')
 
-      const sent = expectRecord(await callHubTool(fixture.ctx, 'hub_send_message', {
-        sessionId: fixture.sessionId,
-        text: 'hello native',
-      }, fixture.sender))
+      const sent = expectRecord(
+        await callHubTool(
+          fixture.ctx,
+          'hub_send_message',
+          {
+            sessionId: fixture.sessionId,
+            text: 'hello native',
+          },
+          fixture.sender,
+        ),
+      )
       expect(sent).toMatchObject({ disposition: 'started', status: 'running', resumed: false })
       await target.whenIdle()
       const events = await storedEvents(fixture.ctx, fixture.sessionId)
-      const delivered = events.findLast(event =>
-        event.type === 'user/message' && blocksText(event.data.content).includes('hello native'))
+      const delivered = events.findLast(
+        (event) =>
+          event.type === 'user/message' && blocksText(event.data.content).includes('hello native'),
+      )
       if (delivered?.type !== 'user/message') throw new Error('missing delivered native message')
       expect(delivered.data.source).toEqual({
         kind: 'agent-message',
         form: 'relay',
         senderSessionId: fixture.sender.id,
       })
-      expect(blocksText(delivered.data.content)).toContain('Session ' + String(fixture.sender.id) + ' sent a message: ')
+      expect(blocksText(delivered.data.content)).toContain(
+        'Session ' + String(fixture.sender.id) + ' sent a message: ',
+      )
 
-      const activity = expectRecord(await callHubTool(fixture.ctx, 'hub_session_activity', {
-        sessionId: fixture.sessionId,
-      }))
+      const activity = expectRecord(
+        await callHubTool(fixture.ctx, 'hub_session_activity', {
+          sessionId: fixture.sessionId,
+        }),
+      )
       const entries = expectRecords(activity['entries'], 'entries')
-      expect(entries.some(entry =>
-        entry['kind'] === 'message'
-        && typeof entry['text'] === 'string'
-        && entry['text'].includes('hello native')
-        && entry['senderSessionId'] === String(fixture.sender.id))).toBe(true)
-      expect(entries.some(entry => entry['kind'] === 'turn-end' && entry['reason'] === 'completed')).toBe(true)
+      expect(
+        entries.some(
+          (entry) =>
+            entry['kind'] === 'message' &&
+            typeof entry['text'] === 'string' &&
+            entry['text'].includes('hello native') &&
+            entry['senderSessionId'] === String(fixture.sender.id),
+        ),
+      ).toBe(true)
+      expect(
+        entries.some((entry) => entry['kind'] === 'turn-end' && entry['reason'] === 'completed'),
+      ).toBe(true)
 
-      expect(await callHubToolError(fixture.ctx, 'hub_session_state', {
-        sessionId: String(fixture.sender.id),
-      })).toContain('no checkout binding')
-      expect(await callHubToolError(fixture.ctx, 'hub_session_activity', {
-        sessionId: String(fixture.sender.id),
-      })).toContain('no checkout binding')
+      expect(
+        await callHubToolError(fixture.ctx, 'hub_session_state', {
+          sessionId: String(fixture.sender.id),
+        }),
+      ).toContain('no checkout binding')
+      expect(
+        await callHubToolError(fixture.ctx, 'hub_session_activity', {
+          sessionId: String(fixture.sender.id),
+        }),
+      ).toContain('no checkout binding')
     } finally {
       await fixture.dispose()
     }
@@ -443,15 +528,21 @@ describe('native session management tools', () => {
       expect(fixture.ctx.agents.get(brandString<SessionId>(fixture.sessionId))).toBeUndefined()
       expect(fixture.presetMounts).toHaveLength(0)
 
-      const listed = expectRecord(await callHubTool(fixture.ctx, 'hub_list_agents', { statuses: ['cold'] }))
-      expect(expectRecords(listed['agents']).find(agent => agent['sessionId'] === fixture.sessionId)).toMatchObject({
+      const listed = expectRecord(
+        await callHubTool(fixture.ctx, 'hub_list_agents', { statuses: ['cold'] }),
+      )
+      expect(
+        expectRecords(listed['agents']).find((agent) => agent['sessionId'] === fixture.sessionId),
+      ).toMatchObject({
         adapterId: null,
         status: 'cold',
         checkoutId: fixture.checkoutId,
       })
-      const state = expectRecord(await callHubTool(fixture.ctx, 'hub_session_state', {
-        sessionId: fixture.sessionId,
-      }))
+      const state = expectRecord(
+        await callHubTool(fixture.ctx, 'hub_session_state', {
+          sessionId: fixture.sessionId,
+        }),
+      )
       expect(state).toMatchObject({
         runtime: 'dsh',
         adapterId: null,
@@ -464,10 +555,17 @@ describe('native session management tools', () => {
         },
       })
 
-      const sent = expectRecord(await callHubTool(fixture.ctx, 'hub_send_message', {
-        sessionId: fixture.sessionId,
-        text: 'wake native',
-      }, fixture.sender))
+      const sent = expectRecord(
+        await callHubTool(
+          fixture.ctx,
+          'hub_send_message',
+          {
+            sessionId: fixture.sessionId,
+            text: 'wake native',
+          },
+          fixture.sender,
+        ),
+      )
       expect(sent).toMatchObject({ disposition: 'started', resumed: true })
       expect(fixture.lookupCalls).toContain(brandString<SessionId>(fixture.sessionId))
       expect(fixture.presetMounts.at(-1)).toMatchObject({ id: 'native-preset' })
@@ -485,10 +583,17 @@ describe('native session management tools', () => {
     try {
       expect(fixture.ctx.agents.get(brandString<SessionId>(fixture.sessionId))).toBeUndefined()
       expect(fixture.presetMounts).toHaveLength(0)
-      const sent = expectRecord(await callHubTool(fixture.ctx, 'hub_send_message', {
-        sessionId: fixture.sessionId,
-        text: 'fallback wake',
-      }, fixture.sender))
+      const sent = expectRecord(
+        await callHubTool(
+          fixture.ctx,
+          'hub_send_message',
+          {
+            sessionId: fixture.sessionId,
+            text: 'fallback wake',
+          },
+          fixture.sender,
+        ),
+      )
       expect(sent).toMatchObject({ disposition: 'started', resumed: true })
       expect(fixture.presetResolves).toContain('native-preset')
       expect(fixture.presetMounts.at(-1)).toMatchObject({ id: 'native-preset' })
@@ -504,16 +609,23 @@ describe('native session management tools', () => {
   it('starts a native DSH session through hub_start_agent with runtime dsh', async () => {
     const fixture = await mountNativeFixture({ withController: false, wake: false })
     try {
-      const started = expectRecord(await callHubTool(fixture.ctx, 'hub_start_agent', {
-        runtime: { kind: 'dsh' },
-        message: 'start native task',
-        title: 'Started Native',
-        target: { kind: 'checkout', checkoutId: fixture.checkoutId },
-        model: 'native-b/model-2',
-        reasoningEffort: 'high',
-        mode: 'danger-full-access',
-        agentPreset: 'native-preset',
-      }, fixture.sender))
+      const started = expectRecord(
+        await callHubTool(
+          fixture.ctx,
+          'hub_start_agent',
+          {
+            runtime: { kind: 'dsh' },
+            message: 'start native task',
+            title: 'Started Native',
+            target: { kind: 'checkout', checkoutId: fixture.checkoutId },
+            model: 'native-b/model-2',
+            reasoningEffort: 'high',
+            mode: 'danger-full-access',
+            agentPreset: 'native-preset',
+          },
+          fixture.sender,
+        ),
+      )
       const sessionId = started['sessionId']
       if (typeof sessionId !== 'string') throw new Error('missing started session id')
       expect(started).toMatchObject({
@@ -533,17 +645,32 @@ describe('native session management tools', () => {
         reasoningEffort: 'high',
       })
       expect(fixture.ctx.permissionPresets.current(target.session)).toBe('danger-full-access')
-      expect(fixture.presetMounts.some(entry => entry.id === 'native-preset'
-        && entry.agentCtx === target.ctx)).toBe(true)
+      expect(
+        fixture.presetMounts.some(
+          (entry) => entry.id === 'native-preset' && entry.agentCtx === target.ctx,
+        ),
+      ).toBe(true)
       const events = await storedEvents(fixture.ctx, sessionId)
-      expect(events.some(event =>
-        event.type === 'session/title' && event.data.title === 'Started Native')).toBe(true)
-      expect(events.some(event =>
-        event.type === 'user/message' && blocksText(event.data.content).includes('start native task'))).toBe(true)
-      const listed = expectRecord(await callHubTool(fixture.ctx, 'hub_list_agents', {
-        checkoutId: fixture.checkoutId,
-      }))
-      expect(expectRecords(listed['agents']).find(agent => agent['sessionId'] === sessionId)).toMatchObject({
+      expect(
+        events.some(
+          (event) => event.type === 'session/title' && event.data.title === 'Started Native',
+        ),
+      ).toBe(true)
+      expect(
+        events.some(
+          (event) =>
+            event.type === 'user/message' &&
+            blocksText(event.data.content).includes('start native task'),
+        ),
+      ).toBe(true)
+      const listed = expectRecord(
+        await callHubTool(fixture.ctx, 'hub_list_agents', {
+          checkoutId: fixture.checkoutId,
+        }),
+      )
+      expect(
+        expectRecords(listed['agents']).find((agent) => agent['sessionId'] === sessionId),
+      ).toMatchObject({
         adapterId: null,
         title: 'Started Native',
         createdBy: String(fixture.sender.id),
@@ -551,35 +678,53 @@ describe('native session management tools', () => {
       })
 
       const emptyCwd = await workspaceDir()
-      expect(await callHubToolError(fixture.ctx, 'hub_start_agent', {
-        runtime: { kind: 'dsh' },
-        message: 'bad preset',
-        target: { kind: 'new-checkout', cwd: emptyCwd },
-        mode: 'missing-preset',
-      })).toContain('unknown preset')
-      expect(fixture.ctx.agentHub.listCheckouts().some(checkout => checkout.path === emptyCwd)).toBe(false)
+      expect(
+        await callHubToolError(fixture.ctx, 'hub_start_agent', {
+          runtime: { kind: 'dsh' },
+          message: 'bad preset',
+          target: { kind: 'new-checkout', cwd: emptyCwd },
+          mode: 'missing-preset',
+        }),
+      ).toContain('unknown preset')
+      expect(
+        fixture.ctx.agentHub.listCheckouts().some((checkout) => checkout.path === emptyCwd),
+      ).toBe(false)
 
       const newCwd = await workspaceDir()
-      const fromCwd = expectRecord(await callHubTool(fixture.ctx, 'hub_start_agent', {
-        runtime: { kind: 'dsh' },
-        message: 'new checkout task',
-        target: { kind: 'new-checkout', cwd: newCwd },
-        title: 'New Checkout Native',
-      }, fixture.sender))
+      const fromCwd = expectRecord(
+        await callHubTool(
+          fixture.ctx,
+          'hub_start_agent',
+          {
+            runtime: { kind: 'dsh' },
+            message: 'new checkout task',
+            target: { kind: 'new-checkout', cwd: newCwd },
+            title: 'New Checkout Native',
+          },
+          fixture.sender,
+        ),
+      )
       const newCheckoutId = fromCwd['checkoutId']
       if (typeof newCheckoutId !== 'string') throw new Error('missing new checkout id')
-      expect(fixture.ctx.agentHub.listCheckouts().some(checkout =>
-        checkout.id === newCheckoutId && checkout.path === newCwd)).toBe(true)
+      expect(
+        fixture.ctx.agentHub
+          .listCheckouts()
+          .some((checkout) => checkout.id === newCheckoutId && checkout.path === newCwd),
+      ).toBe(true)
       await liveAgent(fixture.ctx, String(fromCwd['sessionId'])).whenIdle()
 
       const badCwd = await workspaceDir()
-      expect(await callHubToolError(fixture.ctx, 'hub_start_agent', {
-        runtime: { kind: 'dsh' },
-        message: 'bad model',
-        target: { kind: 'new-checkout', cwd: badCwd },
-        model: 'missing-provider/missing-model',
-      })).toContain('unavailable for provider')
-      expect(fixture.ctx.agentHub.listCheckouts().some(checkout => checkout.path === badCwd)).toBe(false)
+      expect(
+        await callHubToolError(fixture.ctx, 'hub_start_agent', {
+          runtime: { kind: 'dsh' },
+          message: 'bad model',
+          target: { kind: 'new-checkout', cwd: badCwd },
+          model: 'missing-provider/missing-model',
+        }),
+      ).toContain('unavailable for provider')
+      expect(
+        fixture.ctx.agentHub.listCheckouts().some((checkout) => checkout.path === badCwd),
+      ).toBe(false)
     } finally {
       await fixture.dispose()
     }
@@ -589,18 +734,25 @@ describe('native session management tools', () => {
     const fixture = await mountNativeFixture()
     try {
       const target = liveAgent(fixture.ctx, fixture.sessionId)
-      const local = expectRecord(await callHubTool(fixture.ctx, 'hub_configure_agent', {
-        sessionId: fixture.sessionId,
-        model: 'family/model-1',
-      }))
+      const local = expectRecord(
+        await callHubTool(fixture.ctx, 'hub_configure_agent', {
+          sessionId: fixture.sessionId,
+          model: 'family/model-1',
+        }),
+      )
       expect(local).toMatchObject({ runtime: 'dsh', config: { model: 'family/model-1' } })
-      expect(target.model.current()).toMatchObject({ provider: 'native-a', model: 'family/model-1' })
+      expect(target.model.current()).toMatchObject({
+        provider: 'native-a',
+        model: 'family/model-1',
+      })
 
-      const switched = expectRecord(await callHubTool(fixture.ctx, 'hub_configure_agent', {
-        sessionId: fixture.sessionId,
-        model: 'native-b/model-2',
-        reasoningEffort: 'high',
-      }))
+      const switched = expectRecord(
+        await callHubTool(fixture.ctx, 'hub_configure_agent', {
+          sessionId: fixture.sessionId,
+          model: 'native-b/model-2',
+          reasoningEffort: 'high',
+        }),
+      )
       expect(switched).toMatchObject({
         runtime: 'dsh',
         config: { model: 'model-2', reasoningEffort: 'high' },
@@ -611,10 +763,12 @@ describe('native session management tools', () => {
         reasoningEffort: 'high',
       })
 
-      expect(await callHubToolError(fixture.ctx, 'hub_configure_agent', {
-        sessionId: fixture.sessionId,
-        model: 'native-b/',
-      })).toContain('non-empty provider and model')
+      expect(
+        await callHubToolError(fixture.ctx, 'hub_configure_agent', {
+          sessionId: fixture.sessionId,
+          model: 'native-b/',
+        }),
+      ).toContain('non-empty provider and model')
     } finally {
       await fixture.dispose()
     }
@@ -625,25 +779,36 @@ describe('native session management tools', () => {
     try {
       const beforeAgents = fixture.ctx.agents.list().length
       const badCwd = await workspaceDir()
-      expect(await callHubToolError(fixture.ctx, 'hub_start_agent', {
-        runtime: { kind: 'dsh' },
-        message: 'bad model',
-        target: { kind: 'new-checkout', cwd: badCwd },
-        model: 'missing-provider/missing-model',
-      })).toContain('unavailable for provider')
+      expect(
+        await callHubToolError(fixture.ctx, 'hub_start_agent', {
+          runtime: { kind: 'dsh' },
+          message: 'bad model',
+          target: { kind: 'new-checkout', cwd: badCwd },
+          model: 'missing-provider/missing-model',
+        }),
+      ).toContain('unavailable for provider')
       expect(fixture.ctx.agents.list()).toHaveLength(beforeAgents)
-      expect(fixture.ctx.agentHub.listCheckouts().some(checkout => checkout.path === badCwd)).toBe(false)
+      expect(
+        fixture.ctx.agentHub.listCheckouts().some((checkout) => checkout.path === badCwd),
+      ).toBe(false)
 
       const startCwd = await workspaceDir()
-      const started = expectRecord(await callHubTool(fixture.ctx, 'hub_start_agent', {
-        runtime: { kind: 'dsh' },
-        message: 'controller started',
-        target: { kind: 'new-checkout', cwd: startCwd },
-        title: 'Controller Native',
-        agentPreset: 'native-controller-preset',
-        model: 'native-b/model-2',
-        mode: 'danger-full-access',
-      }, fixture.sender))
+      const started = expectRecord(
+        await callHubTool(
+          fixture.ctx,
+          'hub_start_agent',
+          {
+            runtime: { kind: 'dsh' },
+            message: 'controller started',
+            target: { kind: 'new-checkout', cwd: startCwd },
+            title: 'Controller Native',
+            agentPreset: 'native-controller-preset',
+            model: 'native-b/model-2',
+            mode: 'danger-full-access',
+          },
+          fixture.sender,
+        ),
+      )
       const sessionId = started['sessionId']
       if (typeof sessionId !== 'string') throw new Error('missing controller start session id')
       expect(started).toMatchObject({
@@ -657,8 +822,11 @@ describe('native session management tools', () => {
       const target = liveAgent(fixture.ctx, sessionId)
       await target.whenIdle()
       expect(fixture.presetResolves).toContain('native-controller-preset')
-      expect(fixture.presetMounts.some(entry => entry.id === 'native-controller-preset'
-        && entry.agentCtx === target.ctx)).toBe(true)
+      expect(
+        fixture.presetMounts.some(
+          (entry) => entry.id === 'native-controller-preset' && entry.agentCtx === target.ctx,
+        ),
+      ).toBe(true)
       expect(target.model.current()).toMatchObject({ provider: 'native-b', model: 'model-2' })
       expect(fixture.ctx.permissionPresets.current(target.session)).toBe('danger-full-access')
     } finally {
@@ -670,40 +838,72 @@ describe('native session management tools', () => {
     const fixture = await mountNativeFixture()
     try {
       fixture.adapter.hold = true
-      const started = expectRecord(await callHubTool(fixture.ctx, 'hub_send_message', {
-        sessionId: fixture.sessionId,
-        text: 'hold first',
-      }, fixture.sender))
+      const started = expectRecord(
+        await callHubTool(
+          fixture.ctx,
+          'hub_send_message',
+          {
+            sessionId: fixture.sessionId,
+            text: 'hold first',
+          },
+          fixture.sender,
+        ),
+      )
       expect(started).toMatchObject({ disposition: 'started', status: 'running', resumed: false })
       await waitFor(() => fixture.adapter.held.length === 1, 'held native stream')
       const target = liveAgent(fixture.ctx, fixture.sessionId)
       expect(target.status).toBe('running')
 
-      const queued = expectRecord(await callHubTool(fixture.ctx, 'hub_send_message', {
-        sessionId: fixture.sessionId,
-        text: 'queued text',
-        activeTurnBehavior: 'queue',
-      }, fixture.sender))
+      const queued = expectRecord(
+        await callHubTool(
+          fixture.ctx,
+          'hub_send_message',
+          {
+            sessionId: fixture.sessionId,
+            text: 'queued text',
+            activeTurnBehavior: 'queue',
+          },
+          fixture.sender,
+        ),
+      )
       expect(queued).toMatchObject({ disposition: 'queued', status: 'running' })
-      const steered = expectRecord(await callHubTool(fixture.ctx, 'hub_send_message', {
-        sessionId: fixture.sessionId,
-        text: 'steer text',
-        activeTurnBehavior: 'steer',
-      }, fixture.sender))
+      const steered = expectRecord(
+        await callHubTool(
+          fixture.ctx,
+          'hub_send_message',
+          {
+            sessionId: fixture.sessionId,
+            text: 'steer text',
+            activeTurnBehavior: 'steer',
+          },
+          fixture.sender,
+        ),
+      )
       expect(steered).toMatchObject({ disposition: 'steered', status: 'running' })
-      const queuedMessage = target.inbox.nextTurn.find(message => blocksText(message.content).includes('queued text'))
+      const queuedMessage = target.inbox.nextTurn.find((message) =>
+        blocksText(message.content).includes('queued text'),
+      )
       expect(queuedMessage?.source).toEqual({
         kind: 'agent-message',
         form: 'relay',
         senderSessionId: fixture.sender.id,
       })
-      expect(target.inbox.nextStep.some(message => blocksText(message.content).includes('steer text'))).toBe(true)
+      expect(
+        target.inbox.nextStep.some((message) => blocksText(message.content).includes('steer text')),
+      ).toBe(true)
 
-      const interrupted = expectRecord(await callHubTool(fixture.ctx, 'hub_send_message', {
-        sessionId: fixture.sessionId,
-        text: 'stop and replace',
-        activeTurnBehavior: 'interrupt',
-      }, fixture.sender))
+      const interrupted = expectRecord(
+        await callHubTool(
+          fixture.ctx,
+          'hub_send_message',
+          {
+            sessionId: fixture.sessionId,
+            text: 'stop and replace',
+            activeTurnBehavior: 'interrupt',
+          },
+          fixture.sender,
+        ),
+      )
       expect(interrupted).toMatchObject({ disposition: 'interrupted' })
 
       fixture.adapter.hold = false
@@ -718,22 +918,31 @@ describe('native session management tools', () => {
     const fixture = await mountNativeFixture()
     try {
       fixture.adapter.hold = true
-      await callHubTool(fixture.ctx, 'hub_send_message', {
-        sessionId: fixture.sessionId,
-        text: 'hold until cancel',
-      }, fixture.sender)
+      await callHubTool(
+        fixture.ctx,
+        'hub_send_message',
+        {
+          sessionId: fixture.sessionId,
+          text: 'hold until cancel',
+        },
+        fixture.sender,
+      )
       await waitFor(() => fixture.adapter.held.length === 1, 'held native stream')
       const target = liveAgent(fixture.ctx, fixture.sessionId)
       expect(target.status).toBe('running')
-      expect(await callHubToolError(fixture.ctx, 'hub_cancel_agent', {
-        sessionId: String(fixture.sender.id),
-      })).toContain('no checkout binding')
-      expect(await callHubTool(fixture.ctx, 'hub_cancel_agent', { sessionId: fixture.sessionId }))
-        .toEqual({ ok: true })
+      expect(
+        await callHubToolError(fixture.ctx, 'hub_cancel_agent', {
+          sessionId: String(fixture.sender.id),
+        }),
+      ).toContain('no checkout binding')
+      expect(
+        await callHubTool(fixture.ctx, 'hub_cancel_agent', { sessionId: fixture.sessionId }),
+      ).toEqual({ ok: true })
       await waitFor(() => target.status === 'idle', 'native idle after cancel')
       const events = await storedEvents(fixture.ctx, fixture.sessionId)
-      expect(events.some(event =>
-        event.type === 'turn/end' && event.data.reason.kind === 'aborted')).toBe(true)
+      expect(
+        events.some((event) => event.type === 'turn/end' && event.data.reason.kind === 'aborted'),
+      ).toBe(true)
     } finally {
       await fixture.dispose()
     }

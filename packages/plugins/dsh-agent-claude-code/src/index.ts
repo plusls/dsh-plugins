@@ -34,7 +34,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function optionalPath(value: unknown, field: string): string | null {
   if (value === null) return null
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new TypeError('Claude Code catalog query field ' + JSON.stringify(field) + ' must be a path or null')
+    throw new TypeError(
+      'Claude Code catalog query field ' + JSON.stringify(field) + ' must be a path or null',
+    )
   }
   return expandHomePath(value.trim())
 }
@@ -48,7 +50,9 @@ function parseCatalogQuery(body: unknown): ClaudeCatalogQuery {
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(rawEnv)) {
     if (!isEnvKey(key) || typeof value !== 'string') {
-      throw new TypeError('Claude Code catalog query env must map environment variable names to strings')
+      throw new TypeError(
+        'Claude Code catalog query env must map environment variable names to strings',
+      )
     }
     env[key] = value
   }
@@ -63,43 +67,70 @@ export async function apply(ctx: Context, config: ClaudeConfig): Promise<void> {
   ctx.inject(['connection'], (scope) => {
     const connection = scope.get('connection')
     if (connection === undefined) return
-    scope.effect(() => connection.fetch.register({
-      path: CATALOG_ROUTE,
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: async (request) => {
-        let body: unknown
-        try {
-          body = await request.json()
-        } catch {
-          return Response.json({ error: 'request body is not JSON' }, { status: 400, headers: { 'cache-control': 'no-store' } })
-        }
-        let query: ClaudeCatalogQuery
-        try {
-          query = parseCatalogQuery(body)
-        } catch (error: unknown) {
-          return Response.json({ error: messageOfError(error) }, { status: 400, headers: { 'cache-control': 'no-store' } })
-        }
-        try {
-          const result = await queryClaudeCatalog(query, request.signal, undefined, message => {
-            ctx.logger.warn(message)
-          })
-          return Response.json(result, { headers: { 'cache-control': 'no-store' } })
-        } catch (error: unknown) {
-          return Response.json({ error: messageOfError(error) }, { status: 500, headers: { 'cache-control': 'no-store' } })
-        }
-      },
-    }), 'agentClaudeCode.catalogRoute')
+    scope.effect(
+      () =>
+        connection.fetch.register({
+          path: CATALOG_ROUTE,
+          methods: ['POST'],
+          requestBody: 'buffered',
+          fetch: async (request) => {
+            let body: unknown
+            try {
+              body = await request.json()
+            } catch {
+              return Response.json(
+                { error: 'request body is not JSON' },
+                { status: 400, headers: { 'cache-control': 'no-store' } },
+              )
+            }
+            let query: ClaudeCatalogQuery
+            try {
+              query = parseCatalogQuery(body)
+            } catch (error: unknown) {
+              return Response.json(
+                { error: messageOfError(error) },
+                { status: 400, headers: { 'cache-control': 'no-store' } },
+              )
+            }
+            try {
+              const result = await queryClaudeCatalog(
+                query,
+                request.signal,
+                undefined,
+                (message) => {
+                  ctx.logger.warn(message)
+                },
+              )
+              return Response.json(result, { headers: { 'cache-control': 'no-store' } })
+            } catch (error: unknown) {
+              return Response.json(
+                { error: messageOfError(error) },
+                { status: 500, headers: { 'cache-control': 'no-store' } },
+              )
+            }
+          },
+        }),
+      'agentClaudeCode.catalogRoute',
+    )
   })
-  await installInstances({
-    registerAdapter: adapter => hub.registerAdapter(adapter),
-    refreshAdapterStatus: async id => {
-      await hub.adapterStatus(id)
-      ctx.emit('agent-hub/adapters-changed')
+  await installInstances(
+    {
+      registerAdapter: (adapter) => hub.registerAdapter(adapter),
+      refreshAdapterStatus: async (id) => {
+        await hub.adapterStatus(id)
+        ctx.emit('agent-hub/adapters-changed')
+      },
+      onVolatileUpdate: (listener) => ctx.on('loader/volatile-update', listener),
+      onDispose: (dispose, label) => {
+        ctx.effect(() => dispose, label)
+      },
+      warn: (message) => {
+        ctx.logger.warn(message)
+      },
+      error: (message) => {
+        ctx.logger.error(message)
+      },
     },
-    onVolatileUpdate: listener => ctx.on('loader/volatile-update', listener),
-    onDispose: (dispose, label) => { ctx.effect(() => dispose, label) },
-    warn: message => { ctx.logger.warn(message) },
-    error: message => { ctx.logger.error(message) },
-  }, () => config.instances.get())
+    () => config.instances.get(),
+  )
 }

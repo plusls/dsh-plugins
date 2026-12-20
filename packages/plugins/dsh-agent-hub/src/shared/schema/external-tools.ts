@@ -95,7 +95,10 @@ const shellResultDataSchema = z.strictObject({
 })
 const nullResultDataSchema = z.null()
 
-function standardCallSchema<Kind extends StandardToolKind, Data extends z.ZodTypeAny>(kind: Kind, data: Data) {
+function standardCallSchema<Kind extends StandardToolKind, Data extends z.ZodTypeAny>(
+  kind: Kind,
+  data: Data,
+) {
   return z.strictObject({
     id: nonEmptyStringSchema,
     kind: z.literal(kind),
@@ -105,7 +108,10 @@ function standardCallSchema<Kind extends StandardToolKind, Data extends z.ZodTyp
   })
 }
 
-function standardResultSchema<Kind extends StandardToolKind, Data extends z.ZodTypeAny>(kind: Kind, data: Data) {
+function standardResultSchema<Kind extends StandardToolKind, Data extends z.ZodTypeAny>(
+  kind: Kind,
+  data: Data,
+) {
   return z.strictObject({
     id: nonEmptyStringSchema,
     kind: z.literal(kind),
@@ -183,7 +189,10 @@ export const externalToolResultSchema = z.union([
 export type ExternalToolResult = z.infer<typeof externalToolResultSchema>
 
 const callRecordEnvelope = { timelineVersion: z.literal(1), type: z.literal('external-tool-call') }
-const resultRecordEnvelope = { timelineVersion: z.literal(1), type: z.literal('external-tool-result') }
+const resultRecordEnvelope = {
+  timelineVersion: z.literal(1),
+  type: z.literal('external-tool-result'),
+}
 
 /** 写入 plugin:agent-hub/timeline 的工具调用记录。 */
 export const externalToolCallTimelineRecordSchema = z.union([
@@ -213,7 +222,9 @@ export const externalToolResultTimelineRecordSchema = z.union([
   webSearchResultSchema.extend(resultRecordEnvelope),
   adapterCustomResultSchema.extend(resultRecordEnvelope),
 ])
-export type ExternalToolResultTimelineRecord = z.infer<typeof externalToolResultTimelineRecordSchema>
+export type ExternalToolResultTimelineRecord = z.infer<
+  typeof externalToolResultTimelineRecordSchema
+>
 
 /** 合并后的工具调用视图；result 为 null 表示调用仍在运行。 */
 export interface ExternalToolView {

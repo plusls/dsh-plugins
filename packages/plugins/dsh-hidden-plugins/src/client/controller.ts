@@ -3,7 +3,12 @@ import { hiddenBundles, type HiddenBundle } from './view.ts'
 
 /** 最近一次切换留下的提示。 */
 export type HiddenNotice =
-  | { readonly kind: 'failed'; readonly name: string; readonly error: ManagementError | undefined; readonly reason: string | undefined }
+  | {
+      readonly kind: 'failed'
+      readonly name: string
+      readonly error: ManagementError | undefined
+      readonly reason: string | undefined
+    }
   | { readonly kind: 'restart'; readonly name: string; readonly restartReason: string | undefined }
   | { readonly kind: 'overridden'; readonly name: string }
 
@@ -29,7 +34,13 @@ function messageOf(error: unknown): string {
 
 /** 读取隐藏组合包并执行开关的控制器。 */
 export class HiddenPluginsController {
-  private state: HiddenPluginsState = { status: 'idle', bundles: [], loadError: undefined, busy: [], notice: null }
+  private state: HiddenPluginsState = {
+    status: 'idle',
+    bundles: [],
+    loadError: undefined,
+    busy: [],
+    notice: null,
+  }
   private readonly listeners = new Set<() => void>()
   private generation = 0
   private disposed = false
@@ -37,7 +48,9 @@ export class HiddenPluginsController {
     getSnapshot: () => this.state,
     subscribe: (listener) => {
       this.listeners.add(listener)
-      return () => { this.listeners.delete(listener) }
+      return () => {
+        this.listeners.delete(listener)
+      }
     },
   }
 
@@ -79,7 +92,9 @@ export class HiddenPluginsController {
   private publish(next: HiddenPluginsState): void {
     if (this.disposed) return
     this.state = next
-    this.listeners.forEach(listener => { listener() })
+    this.listeners.forEach((listener) => {
+      listener()
+    })
   }
 
   private async load(): Promise<void> {
@@ -92,7 +107,12 @@ export class HiddenPluginsController {
         this.publish({ ...this.state, status: 'error', loadError: answer.error.message })
         return
       }
-      this.publish({ ...this.state, status: 'ready', bundles: hiddenBundles(answer.value), loadError: undefined })
+      this.publish({
+        ...this.state,
+        status: 'ready',
+        bundles: hiddenBundles(answer.value),
+        loadError: undefined,
+      })
     } catch (error) {
       if (this.disposed || generation !== this.generation) return
       this.publish({ ...this.state, status: 'error', loadError: messageOf(error) })
@@ -117,18 +137,21 @@ export class HiddenPluginsController {
         notice = this.failure(name, undefined, answer.error.message)
       } else {
         const result = answer.value
-        if (result.application === 'restart-required') notice = { kind: 'restart', name, restartReason: result.restartReason }
+        if (result.application === 'restart-required')
+          notice = { kind: 'restart', name, restartReason: result.restartReason }
         else if (result.application === 'overridden') notice = { kind: 'overridden', name }
-        else if (result.application === 'failed' || result.application === 'cancelled') notice = this.failure(name, result.error)
+        else if (result.application === 'failed' || result.application === 'cancelled')
+          notice = this.failure(name, result.error)
       }
       // 同时在切换多个组合包时，成功的结果不能清掉另一个请求刚发布的失败或重启提示。
       if (notice !== undefined) this.publish({ ...this.state, notice })
       await this.load()
     } catch (error) {
-      if (!this.disposed) this.publish({ ...this.state, notice: this.failure(name, undefined, messageOf(error)) })
+      if (!this.disposed)
+        this.publish({ ...this.state, notice: this.failure(name, undefined, messageOf(error)) })
     } finally {
       if (!this.disposed) {
-        this.publish({ ...this.state, busy: this.state.busy.filter(item => item !== name) })
+        this.publish({ ...this.state, busy: this.state.busy.filter((item) => item !== name) })
       }
     }
   }

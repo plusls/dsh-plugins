@@ -33,7 +33,8 @@ export type ConfigLocaleKey = keyof ConfigLocaleMessages
 export const zh: ConfigLocaleMessages = {
   summaryTitle: 'Magpie 统计配置',
   title: 'Magpie 统计配置',
-  intro: '插件只读 Magpie 网关的额度和用量接口。地址与凭证引用显式保存；gateway key 本身仍由 DSH 凭证服务保管，不写进配置。',
+  intro:
+    '插件只读 Magpie 网关的额度和用量接口。地址与凭证引用显式保存；gateway key 本身仍由 DSH 凭证服务保管，不写进配置。',
   importTitle: '从模型 provider 导入',
   loadingProviders: '正在读取模型 provider 配置',
   loadFailed: '读取失败',
@@ -61,7 +62,8 @@ export const zh: ConfigLocaleMessages = {
 export const en: ConfigLocaleMessages = {
   summaryTitle: 'Magpie stats settings',
   title: 'Magpie stats settings',
-  intro: 'The plugin only reads quota and usage from the Magpie gateway. The address and credential reference are saved explicitly; the gateway key itself stays in DSH credentials and is not written to configuration.',
+  intro:
+    'The plugin only reads quota and usage from the Magpie gateway. The address and credential reference are saved explicitly; the gateway key itself stays in DSH credentials and is not written to configuration.',
   importTitle: 'Import from a model provider',
   loadingProviders: 'Reading model provider configuration',
   loadFailed: 'Failed to load',
@@ -75,8 +77,10 @@ export const en: ConfigLocaleMessages = {
   basePlaceholder: 'Magpie gateway root address',
   keyPlaceholder: 'Credential reference name',
   hint: 'apiKeyRef names a DSH credential reference, not the token itself. Only http or https addresses without user info or query parameters are accepted.',
-  invalidBase: 'baseUrl must be an http or https address without user info, query parameters, or a fragment.',
-  invalidKey: 'apiKeyRef must start with a letter or underscore and contain only letters, digits, and underscores.',
+  invalidBase:
+    'baseUrl must be an http or https address without user info, query parameters, or a fragment.',
+  invalidKey:
+    'apiKeyRef must start with a letter or underscore and contain only letters, digits, and underscores.',
   save: 'Save',
   saving: 'Saving',
   clear: 'Clear',

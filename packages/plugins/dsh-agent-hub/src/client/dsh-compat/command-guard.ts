@@ -25,7 +25,10 @@ function liveOf(commandUi: object): object | undefined {
 }
 
 /** DSH 自带的客户端命令贡献和装饰对 adapter 运行时不参与可用性判断。 */
-function hideForAdapterSessions(entry: unknown, isAdapterRuntime: (sessionId: string) => boolean): unknown {
+function hideForAdapterSessions(
+  entry: unknown,
+  isAdapterRuntime: (sessionId: string) => boolean,
+): unknown {
   if (typeof entry !== 'object' || entry === null) return entry
   const available: unknown = Reflect.get(entry, 'available')
   if (typeof available !== 'function') return entry
@@ -71,9 +74,10 @@ export function installAdapterCommandGuard(
   const wrapRegistration = (name: 'register' | 'decorate'): void => {
     const original = methodOf(commandUi, name)
     if (!isCommandUiMethod(original)) return
-    const map = live === undefined
-      ? undefined
-      : Reflect.get(live, name === 'register' ? 'contributions' : 'decorations')
+    const map =
+      live === undefined
+        ? undefined
+        : Reflect.get(live, name === 'register' ? 'contributions' : 'decorations')
     const wrapper = function (this: unknown, entry: unknown): unknown {
       const wrapped = hideForAdapterSessions(entry, isAdapterRuntime)
       const dispose = original.call(this, wrapped)
@@ -105,11 +109,11 @@ export function installAdapterCommandGuard(
     }
     restores.push(replaceInstanceMethod(commandUi, name, wrapper))
   }
-  guardDraft('candidates', Promise.resolve([]), args => sessionIdOf(args[0]))
-  guardDraft('dispatch', 'handled', args => pickSessionId(args[0]))
-  guardDraft('matchSpace', undefined, args => sessionIdOf(args[0]))
-  guardDraft('matchClaim', Promise.resolve(undefined), args => sessionIdOf(args[0]))
-  guardDraft('matchEnter', Promise.resolve(undefined), args => sessionIdOf(args[0]))
+  guardDraft('candidates', Promise.resolve([]), (args) => sessionIdOf(args[0]))
+  guardDraft('dispatch', 'handled', (args) => pickSessionId(args[0]))
+  guardDraft('matchSpace', undefined, (args) => sessionIdOf(args[0]))
+  guardDraft('matchClaim', Promise.resolve(undefined), (args) => sessionIdOf(args[0]))
+  guardDraft('matchEnter', Promise.resolve(undefined), (args) => sessionIdOf(args[0]))
   return () => {
     for (const restore of restores.toReversed()) restore()
   }

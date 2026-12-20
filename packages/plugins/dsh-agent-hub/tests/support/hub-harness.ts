@@ -5,8 +5,23 @@ import { DatabaseSync } from 'node:sqlite'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { LlmAdapter, createUserMessage, expandAssistantStream, type ContentBlock, type GenerateOptions, type ReasoningEffortId, type StreamChunk, type ToolCallId } from '@deepseek-ai/dsh-llm'
-import { SessionSeq, type SessionEvent, type SessionHeaderMeta, type SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
+import {
+  LlmAdapter,
+  createUserMessage,
+  expandAssistantStream,
+  type ContentBlock,
+  type GenerateOptions,
+  type ReasoningEffortId,
+  type StreamChunk,
+  type ToolCallId,
+} from '@deepseek-ai/dsh-llm'
+import {
+  SessionSeq,
+  type SessionEvent,
+  type SessionHeaderMeta,
+  type SessionId,
+  type UserMessage,
+} from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { AskUserQuestionRequest } from '@deepseek-ai/dsh-user-questions'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
@@ -15,7 +30,15 @@ import LlmRuntime from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import { SessionQueryEngine, type SessionEventSearchPage, type SessionEventSearchRequest, type SessionSearchExecContext, type SessionSearchHit, type SessionSearchPage, type SessionSearchRequest } from '@deepseek-ai/dsh-session-query'
+import {
+  SessionQueryEngine,
+  type SessionEventSearchPage,
+  type SessionEventSearchRequest,
+  type SessionSearchExecContext,
+  type SessionSearchHit,
+  type SessionSearchPage,
+  type SessionSearchRequest,
+} from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
@@ -31,7 +54,11 @@ import '@deepseek-ai/dsh-working-directory'
 import * as AgentHubPlugin from '../../src/host/index.ts'
 import type { AgentHubService as HostAgentHubService } from '../../src/host/service.ts'
 import { TOOL_CLAIM_TIMEOUT_MS } from '../../src/host/agent.ts'
-import { checkoutRecordSchema, storedCheckoutRecordSchema, type CheckoutRecord } from '../../src/shared/schema/storage.ts'
+import {
+  checkoutRecordSchema,
+  storedCheckoutRecordSchema,
+  type CheckoutRecord,
+} from '../../src/shared/schema/storage.ts'
 import {
   DSH_SHARED_SKILL_NAME,
   HARNESS_MCP_SERVER_NAME,
@@ -41,9 +68,18 @@ import {
   negotiateCapabilities,
 } from '../../src/shared/contract.ts'
 import { validateInput } from '../../src/host/models.ts'
-import type { RouteRegistration, WorkspaceLike, WorkspaceRegistryLike } from '../../src/host/ambient.ts'
+import type {
+  RouteRegistration,
+  WorkspaceLike,
+  WorkspaceRegistryLike,
+} from '../../src/host/ambient.ts'
 import { HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_STATE_PATH } from '../../src/shared/hub-paths.ts'
-import { hubActionSchema, hubAdapterViewSchema, hubCheckoutSessionCreatedSchema, hubStateSchema } from '../../src/shared/schema/hub.ts'
+import {
+  hubActionSchema,
+  hubAdapterViewSchema,
+  hubCheckoutSessionCreatedSchema,
+  hubStateSchema,
+} from '../../src/shared/schema/hub.ts'
 import { timelineRecordSchema } from '../../src/shared/schema/timeline.ts'
 import type {
   HarnessAdapter,
@@ -93,12 +129,15 @@ export function hubTableRecords(root: string, table: HubTestTable): Map<string, 
   const db = new DatabaseSync(join(root, 'agent-hub.sqlite'))
   try {
     const rows = db.prepare('SELECT key, value FROM u_agent_hub_' + table).all()
-    return new Map(rows.map(row => {
-      const key = row['key']
-      const value = row['value']
-      if (typeof key !== 'string' || typeof value !== 'string') throw new TypeError('unexpected hub table row')
-      return [key, JSON.parse(value) as unknown]
-    }))
+    return new Map(
+      rows.map((row) => {
+        const key = row['key']
+        const value = row['value']
+        if (typeof key !== 'string' || typeof value !== 'string')
+          throw new TypeError('unexpected hub table row')
+        return [key, JSON.parse(value) as unknown]
+      }),
+    )
   } finally {
     db.close()
   }
@@ -130,19 +169,29 @@ export class EventQueue implements AsyncIterable<HarnessEvent>, AsyncIterator<Ha
     const item = this.items.shift()
     if (item !== undefined) return Promise.resolve({ value: item, done: false })
     if (this.closed) return Promise.resolve({ value: undefined, done: true })
-    return new Promise(resolve => { this.waiters.push(resolve) })
+    return new Promise((resolve) => {
+      this.waiters.push(resolve)
+    })
   }
 
-  [Symbol.asyncIterator](): AsyncIterator<HarnessEvent> { return this }
+  [Symbol.asyncIterator](): AsyncIterator<HarnessEvent> {
+    return this
+  }
 }
 
 export type TurnAssistant = Extract<HarnessEvent, { type: 'assistant' }>
 
 /** 绑定单个 Hub turn 的事件发射器，确保 turn 级事件都携带同一个 turnId。 */
 export class FakeTurn {
-  constructor(private readonly owner: FakeSession, readonly turnId: string) {}
+  constructor(
+    private readonly owner: FakeSession,
+    readonly turnId: string,
+  ) {}
 
-  assistant(content: readonly ContentBlock[], extra: Omit<TurnAssistant, 'type' | 'turnId' | 'content'> = {}): void {
+  assistant(
+    content: readonly ContentBlock[],
+    extra: Omit<TurnAssistant, 'type' | 'turnId' | 'content'> = {},
+  ): void {
     this.owner.push({ type: 'assistant', turnId: this.turnId, content, ...extra })
   }
 
@@ -181,7 +230,12 @@ export interface FakeSentInput {
 }
 
 export interface FakeBehavior {
-  (session: FakeSession, input: HarnessInput, mode: HarnessInputMode, context: HarnessSendContext): Promise<void> | void
+  (
+    session: FakeSession,
+    input: HarnessInput,
+    mode: HarnessInputMode,
+    context: HarnessSendContext,
+  ): Promise<void> | void
 }
 
 export class FakeSession implements HarnessSession {
@@ -207,14 +261,15 @@ export class FakeSession implements HarnessSession {
   ) {
     const providerOptions = launch.config.providerOptions
     const selectedModel = launch.model ?? owner.models[0]?.id ?? owner.defaultModel
-    const mode = owner.modes.length === 0
-      ? undefined
-      : launch.config.mode ?? owner.defaultMode ?? owner.modes[0]?.id
+    const mode =
+      owner.modes.length === 0
+        ? undefined
+        : (launch.config.mode ?? owner.defaultMode ?? owner.modes[0]?.id)
     this.config = {
       providerOptions: { ...providerOptions },
       model: selectedModel,
       reasoningEffort: launch.reasoningEffort ?? owner.defaultEffortFor(selectedModel),
-      ...mode === undefined ? {} : { mode },
+      ...(mode === undefined ? {} : { mode }),
     }
     if (owner.capabilities.modelSwitch === true && !owner.omitSessionMethods.includes('setModel')) {
       this.setModel = async (model, reasoningEffort) => {
@@ -234,7 +289,10 @@ export class FakeSession implements HarnessSession {
         return this.sessionInfo()
       }
     }
-    if (owner.capabilities.commands === true && !owner.omitSessionMethods.includes('listCommands')) {
+    if (
+      owner.capabilities.commands === true &&
+      !owner.omitSessionMethods.includes('listCommands')
+    ) {
       this.listCommands = async () => owner.commandList
     }
     if (owner.capabilities.skills === true && !owner.omitSessionMethods.includes('listSkills')) {
@@ -243,29 +301,36 @@ export class FakeSession implements HarnessSession {
   }
 
   configWith(changes: HarnessConfigChanges): HarnessConfigState {
-    const mode = this.owner.modes.length === 0
-      ? undefined
-      : changes.mode === undefined
-        ? this.config.mode
-        : changes.mode === null
-          ? this.owner.defaultMode ?? this.owner.modes[0]?.id
-          : changes.mode
+    const mode =
+      this.owner.modes.length === 0
+        ? undefined
+        : changes.mode === undefined
+          ? this.config.mode
+          : changes.mode === null
+            ? (this.owner.defaultMode ?? this.owner.modes[0]?.id)
+            : changes.mode
     return {
       ...this.config,
       providerOptions: changes.providerOptions ?? this.config.providerOptions,
       model: this.config.model,
       reasoningEffort: this.config.reasoningEffort,
-      ...mode === undefined ? {} : { mode },
+      ...(mode === undefined ? {} : { mode }),
     }
   }
 
   private sessionInfo(): HarnessSessionInfo {
-    const config = this.owner.describeConfigHook === undefined
-      ? this.config
-      : this.owner.describeConfigHook(this)
-    const catalog = this.owner.describeCatalogHook === undefined
-      ? { models: this.owner.models, modes: this.owner.modes, providerOptionsSchema: this.owner.providerOptionsSchema }
-      : this.owner.describeCatalogHook(this)
+    const config =
+      this.owner.describeConfigHook === undefined
+        ? this.config
+        : this.owner.describeConfigHook(this)
+    const catalog =
+      this.owner.describeCatalogHook === undefined
+        ? {
+            models: this.owner.models,
+            modes: this.owner.modes,
+            providerOptionsSchema: this.owner.providerOptionsSchema,
+          }
+        : this.owner.describeCatalogHook(this)
     return { config, catalog }
   }
 
@@ -273,7 +338,11 @@ export class FakeSession implements HarnessSession {
     return this.sessionInfo()
   }
 
-  async send(input: HarnessInput, mode: HarnessInputMode, context: HarnessSendContext): Promise<void> {
+  async send(
+    input: HarnessInput,
+    mode: HarnessInputMode,
+    context: HarnessSendContext,
+  ): Promise<void> {
     this.sent.push({ input, mode, context })
     this.latestTurnId = context.turnId
     if (mode === 'inject') return
@@ -297,9 +366,13 @@ export class FakeSession implements HarnessSession {
     return this.owner.activities
   }
 
-  async stopActivity(): Promise<void> { this.owner.stopCalls++ }
+  async stopActivity(): Promise<void> {
+    this.owner.stopCalls++
+  }
 
-  events(): AsyncIterable<HarnessEvent> { return this.queue }
+  events(): AsyncIterable<HarnessEvent> {
+    return this.queue
+  }
 
   async dispose(): Promise<void> {
     this.disposeCalls += 1
@@ -311,13 +384,20 @@ export class FakeSession implements HarnessSession {
     }
   }
 
-  turn(turnId: string): FakeTurn { return new FakeTurn(this, turnId) }
+  turn(turnId: string): FakeTurn {
+    return new FakeTurn(this, turnId)
+  }
 
-  push(event: HarnessEvent): void { this.queue.push(event) }
+  push(event: HarnessEvent): void {
+    this.queue.push(event)
+  }
 }
 
 export class FakeAdapter implements HarnessAdapter {
-  constructor(readonly id: string = 'fake', readonly type: string = 'fake') {}
+  constructor(
+    readonly id: string = 'fake',
+    readonly type: string = 'fake',
+  ) {}
   protocolVersion: HarnessAdapterInfo['protocolVersion'] = HARNESS_PROTOCOL_VERSION
   statusValue: HarnessStatus = { available: true, warnings: [], info: [] }
   capabilities: HarnessCapabilityRequest = {
@@ -329,7 +409,9 @@ export class FakeAdapter implements HarnessAdapter {
     externalTools: true,
     describeCatalog: true,
   }
-  models: HarnessModel[] = [{ id: 'fake-model', reasoningEfforts: [], defaultReasoningEffort: null }]
+  models: HarnessModel[] = [
+    { id: 'fake-model', reasoningEfforts: [], defaultReasoningEffort: null },
+  ]
   defaultModel = 'fake-model'
   modes: HarnessMode[] = []
   defaultMode?: string
@@ -348,26 +430,32 @@ export class FakeAdapter implements HarnessAdapter {
   readonly historyRequests: HarnessPersistence[] = []
   readonly archiveCalls: HarnessPersistence[] = []
   readonly unarchiveCalls: HarnessPersistence[] = []
-  listSessionsImpl: ((request: HarnessListSessionsRequest) => Promise<readonly HarnessSessionSummary[]>) | undefined
-  describeCatalogImpl: ((request: HarnessCatalogRequest, signal: AbortSignal) => Promise<HarnessCatalogInfo>) | undefined
-  readHistoryImpl: ((persistence: HarnessPersistence) => Promise<readonly HarnessHistoryMessage[]>) | undefined
+  listSessionsImpl:
+    ((request: HarnessListSessionsRequest) => Promise<readonly HarnessSessionSummary[]>) | undefined
+  describeCatalogImpl:
+    | ((request: HarnessCatalogRequest, signal: AbortSignal) => Promise<HarnessCatalogInfo>)
+    | undefined
+  readHistoryImpl:
+    ((persistence: HarnessPersistence) => Promise<readonly HarnessHistoryMessage[]>) | undefined
   archiveImpl: ((persistence: HarnessPersistence) => Promise<void>) | undefined
   unarchiveImpl: ((persistence: HarnessPersistence) => Promise<void>) | undefined
   listSessions?: (request: HarnessListSessionsRequest) => Promise<readonly HarnessSessionSummary[]>
   readonly catalogRequests: HarnessCatalogRequest[] = []
   readonly catalogSignals: AbortSignal[] = []
-  describeCatalog: (request: HarnessCatalogRequest, signal: AbortSignal) => Promise<HarnessCatalogInfo> = async (request) => {
+  describeCatalog: (
+    request: HarnessCatalogRequest,
+    signal: AbortSignal,
+  ) => Promise<HarnessCatalogInfo> = async (request) => {
     const modelId = request.model ?? this.defaultModel
-    const model = this.models.find(candidate => candidate.id === modelId) ?? this.models[0]
+    const model = this.models.find((candidate) => candidate.id === modelId) ?? this.models[0]
     const reasoningEffort = request.reasoningEffort ?? model?.defaultReasoningEffort ?? null
-    const mode = request.config.mode === null
-      ? (this.defaultMode ?? this.modes[0]?.id)
-      : request.config.mode
+    const mode =
+      request.config.mode === null ? (this.defaultMode ?? this.modes[0]?.id) : request.config.mode
     return {
       config: {
-        model: model?.id ?? (request.model ?? this.defaultModel),
+        model: model?.id ?? request.model ?? this.defaultModel,
         reasoningEffort,
-        ...mode === undefined ? {} : { mode },
+        ...(mode === undefined ? {} : { mode }),
         providerOptions: request.config.providerOptions ?? {},
       },
       catalog: {
@@ -430,10 +518,12 @@ export class FakeAdapter implements HarnessAdapter {
     }
   }
 
-  async status(): Promise<HarnessStatus> { return this.statusValue }
+  async status(): Promise<HarnessStatus> {
+    return this.statusValue
+  }
 
   defaultEffortFor(modelId: string): string | null {
-    return this.models.find(model => model.id === modelId)?.defaultReasoningEffort ?? null
+    return this.models.find((model) => model.id === modelId)?.defaultReasoningEffort ?? null
   }
 
   async describe(): Promise<HarnessAdapterInfo> {
@@ -441,7 +531,10 @@ export class FakeAdapter implements HarnessAdapter {
     return {
       protocolVersion: this.protocolVersion,
       displayName: 'Fake',
-      capabilities: { ...this.capabilities, modes: this.capabilities.modes ?? this.modes.length > 0 },
+      capabilities: {
+        ...this.capabilities,
+        modes: this.capabilities.modes ?? this.modes.length > 0,
+      },
     }
   }
 
@@ -495,7 +588,9 @@ export class FakeConnection {
   readonly fetch = {
     register: (route: RouteRegistration): (() => void) => {
       this.routes.set(route.path, route)
-      return () => { this.routes.delete(route.path) }
+      return () => {
+        this.routes.delete(route.path)
+      }
     },
   }
 }
@@ -539,8 +634,12 @@ export interface TestWorkspaceRegistry extends WorkspaceRegistryLike {
   readonly unarchiveCalls: string[]
 }
 
-export function testWorkspaceRegistry(options: TestWorkspaceRegistryOptions = {}): TestWorkspaceRegistry {
-  const archived = new Set<SessionId>((options.archived ?? []).map(id => brandString<SessionId>(String(id))))
+export function testWorkspaceRegistry(
+  options: TestWorkspaceRegistryOptions = {},
+): TestWorkspaceRegistry {
+  const archived = new Set<SessionId>(
+    (options.archived ?? []).map((id) => brandString<SessionId>(String(id))),
+  )
   const archiveCalls: { readonly id: string; readonly stop: boolean }[] = []
   const unarchiveCalls: string[] = []
   const created: TestWorkspaceEntity[] = []
@@ -554,7 +653,7 @@ export function testWorkspaceRegistry(options: TestWorkspaceRegistryOptions = {}
       id: seed.id ?? fallbackId,
       path: seed.path,
       title: seed.title ?? seed.path,
-      sessionIds: [...(seed.sessionIds ?? [])].map(id => brandString<SessionId>(String(id))),
+      sessionIds: [...(seed.sessionIds ?? [])].map((id) => brandString<SessionId>(String(id))),
       attachSession: async (sessionId: SessionId) => {
         if (!workspace.sessionIds.includes(sessionId)) workspace.sessionIds.push(sessionId)
         await onAttach?.(sessionId)
@@ -563,10 +662,13 @@ export function testWorkspaceRegistry(options: TestWorkspaceRegistryOptions = {}
     return workspace
   }
   const workspaces = (options.workspaces ?? []).map((seed, index) =>
-    makeEntity(seed, 'workspace-test-' + String(index + 1), seed.onAttach))
+    makeEntity(seed, 'workspace-test-' + String(index + 1), seed.onAttach),
+  )
   const archivedProvider = options.archivedProvider
   return {
-    get archivedSessionIds() { return archivedProvider === undefined ? [...archived] : archivedProvider() },
+    get archivedSessionIds() {
+      return archivedProvider === undefined ? [...archived] : archivedProvider()
+    },
     archiveSession: async (sessionId, archiveOptions) => {
       const error = options.archiveError?.(sessionId)
       if (error !== undefined) throw error
@@ -579,10 +681,10 @@ export function testWorkspaceRegistry(options: TestWorkspaceRegistryOptions = {}
       unarchiveCalls.push(String(sessionId))
       archived.delete(sessionId)
     },
-    get: (id: string) => workspaces.find(workspace => workspace.id === id),
+    get: (id: string) => workspaces.find((workspace) => workspace.id === id),
     list: () => workspaces,
-    resolveByPath: async path => workspaces.find(workspace => workspace.path === path),
-    create: async path => {
+    resolveByPath: async (path) => workspaces.find((workspace) => workspace.path === path),
+    create: async (path) => {
       const error = options.createError?.(path)
       if (error !== undefined) throw new Error(error)
       const index = created.length
@@ -613,7 +715,10 @@ export function defaultWorkspaceRegistry(): WorkspaceRegistryLike {
 
 /** 按生产 WorkspaceRegistry 的方式以 Cordis Service 提供注册表，让 ctx.get 返回重新追踪的 Proxy。 */
 class TestWorkspaceRegistryService extends Service implements WorkspaceRegistryLike {
-  constructor(ctx: Context, private readonly inner: WorkspaceRegistryLike) {
+  constructor(
+    ctx: Context,
+    private readonly inner: WorkspaceRegistryLike,
+  ) {
     super(ctx, 'workspaceRegistry')
   }
 
@@ -662,7 +767,11 @@ export interface TestSessionControllerRequest {
 export interface TestSessionControllerOptions {
   readonly handles?: AgentHandle[]
   readonly onHandle?: (handle: AgentHandle) => void
-  readonly requests?: { readonly sessionId: string; readonly cwd?: string; readonly workspaceId?: string }[]
+  readonly requests?: {
+    readonly sessionId: string
+    readonly cwd?: string
+    readonly workspaceId?: string
+  }[]
   readonly workspacePaths?: Readonly<Record<string, string>>
   readonly cwdBySession?: Map<string, string>
   readonly createId?: (request: TestSessionControllerRequest) => SessionId
@@ -682,7 +791,12 @@ export interface TestSessionController {
       readonly mode: 'queue' | 'steer'
       readonly content: readonly (
         | { readonly type: 'text'; readonly text: string }
-        | { readonly type: 'image'; readonly mediaType: string; readonly data: string; readonly name?: string }
+        | {
+            readonly type: 'image'
+            readonly mediaType: string
+            readonly data: string
+            readonly name?: string
+          }
         | { readonly type: 'file'; readonly receiptId: string }
       )[]
     },
@@ -690,14 +804,17 @@ export interface TestSessionController {
   ) => Promise<{ readonly accepted: true }>
 }
 
-export function provideSessionController(ctx: Context, options: TestSessionControllerOptions = {}): TestSessionController {
+export function provideSessionController(
+  ctx: Context,
+  options: TestSessionControllerOptions = {},
+): TestSessionController {
   const controller: TestSessionController = {
     prompt: async (request) => {
       const agent = ctx.agents.get(request.sessionId)
       if (agent === undefined) throw new Error('session not found: ' + String(request.sessionId))
-      const content = request.content.flatMap(part => part.type === 'text'
-        ? [{ type: 'text' as const, text: part.text }]
-        : [])
+      const content = request.content.flatMap((part) =>
+        part.type === 'text' ? [{ type: 'text' as const, text: part.text }] : [],
+      )
       agent.followup(createUserMessage({ content, source: { kind: 'user' } }))
       return { accepted: true as const }
     },
@@ -705,18 +822,25 @@ export function provideSessionController(ctx: Context, options: TestSessionContr
       if (options.requireSessionId === true && request.sessionId === undefined) {
         throw new Error('expected explicit session id')
       }
-      const sessionId = request.sessionId ?? options.createId?.(request)
-        ?? brandString<SessionId>('session-' + Math.random().toString(36).slice(2))
+      const sessionId =
+        request.sessionId ??
+        options.createId?.(request) ??
+        brandString<SessionId>('session-' + Math.random().toString(36).slice(2))
       if (options.reuseExisting !== false) {
         const existing = ctx.agents.get(sessionId)
         if (existing !== undefined) return { sessionId: existing.session.header.id }
       }
-      const workspace = request.workspaceId === undefined
-        ? undefined
-        : ctx.get('workspaceRegistry')?.list().find(candidate => String(candidate.id) === request.workspaceId)
-      const cwd = request.workspaceId === undefined
-        ? request.cwd
-        : options.workspacePaths?.[request.workspaceId] ?? workspace?.path ?? request.cwd
+      const workspace =
+        request.workspaceId === undefined
+          ? undefined
+          : ctx
+              .get('workspaceRegistry')
+              ?.list()
+              .find((candidate) => String(candidate.id) === request.workspaceId)
+      const cwd =
+        request.workspaceId === undefined
+          ? request.cwd
+          : (options.workspacePaths?.[request.workspaceId] ?? workspace?.path ?? request.cwd)
       if (cwd === undefined) throw new Error('expected cwd or workspaceId')
       const error = options.createError?.()
       if (error !== undefined) throw new Error(error)
@@ -727,8 +851,8 @@ export function provideSessionController(ctx: Context, options: TestSessionContr
       if (workspace !== undefined) await workspace.attachSession(handle.agent.session.header.id)
       options.requests?.push({
         sessionId: String(handle.agent.session.header.id),
-        ...request.cwd === undefined ? {} : { cwd: request.cwd },
-        ...request.workspaceId === undefined ? {} : { workspaceId: request.workspaceId },
+        ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
+        ...(request.workspaceId === undefined ? {} : { workspaceId: request.workspaceId }),
       })
       return { sessionId: handle.agent.session.header.id }
     },
@@ -742,7 +866,9 @@ export interface TestWorkingDirectory {
   readonly defaultDirectory?: string
   get: (session: { readonly header: { readonly id?: SessionId; readonly cwd?: string } }) => string
   set: (agent: Agent, path: string) => Promise<string>
-  ensure?: (agent: { readonly session: { readonly header: { readonly cwd?: string } } }) => Promise<string>
+  ensure?: (agent: {
+    readonly session: { readonly header: { readonly cwd?: string } }
+  }) => Promise<string>
 }
 
 export interface TestWorkingDirectoryOptions {
@@ -755,32 +881,45 @@ export interface TestWorkingDirectoryOptions {
   readonly includeEnsure?: boolean
 }
 
-export function provideWorkingDirectory(ctx: Context, options: TestWorkingDirectoryOptions): TestWorkingDirectory {
+export function provideWorkingDirectory(
+  ctx: Context,
+  options: TestWorkingDirectoryOptions,
+): TestWorkingDirectory {
   const setCalls = options.setCalls ?? []
   const service: TestWorkingDirectory = {
-    ...options.includeDefaultDirectory === true ? { defaultDirectory: options.fallback } : {},
-    get: (session) => options.cwdBySession?.get(String(session.header.id)) ?? session.header.cwd ?? options.fallback,
+    ...(options.includeDefaultDirectory === true ? { defaultDirectory: options.fallback } : {}),
+    get: (session) =>
+      options.cwdBySession?.get(String(session.header.id)) ??
+      session.header.cwd ??
+      options.fallback,
     set: async (agent, path) => {
       setCalls.push(path)
       options.cwdBySession?.set(String(agent.id), path)
-      if (options.appendChange === true) agent.session.append('workspace-root/change', { cwd: path })
+      if (options.appendChange === true)
+        agent.session.append('workspace-root/change', { cwd: path })
       if (options.injectNotice === true) {
-        agent.inject(createUserMessage({
-          content: [{ type: 'text', text: 'The working directory changed to ' + path }],
-          source: { kind: 'working-directory' },
-        }))
+        agent.inject(
+          createUserMessage({
+            content: [{ type: 'text', text: 'The working directory changed to ' + path }],
+            source: { kind: 'working-directory' },
+          }),
+        )
       }
       return path
     },
   }
   if (options.includeEnsure === true) {
-    service.ensure = async agent => agent.session.header.cwd ?? options.fallback
+    service.ensure = async (agent) => agent.session.header.cwd ?? options.fallback
   }
   ctx.provide('workingDirectory', service)
   return service
 }
 
-export async function mount(root: string, adapter?: FakeAdapter, options: MountOptions = {}): Promise<{ ctx: HostTestContext; adapter: FakeAdapter | undefined }> {
+export async function mount(
+  root: string,
+  adapter?: FakeAdapter,
+  options: MountOptions = {},
+): Promise<{ ctx: HostTestContext; adapter: FakeAdapter | undefined }> {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
@@ -796,7 +935,11 @@ export async function mount(root: string, adapter?: FakeAdapter, options: MountO
   await ctx.plugin(ToolRuntime)
   if (options.tools === 'ptc') {
     const serviceName: string = 'ptcRuntime'
-    ctx.provide(serviceName, { language: 'typescript', isolation: 'stub', programFormat: 'function-body' })
+    ctx.provide(serviceName, {
+      language: 'typescript',
+      isolation: 'stub',
+      programFormat: 'function-body',
+    })
     await ctx.plugin(PtcToolRegistry)
   } else await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
@@ -850,7 +993,11 @@ class HangingLlmAdapter extends LlmAdapter {
   }
 }
 
-export async function startHangingNativeAgent(ctx: Context, root: string, sessionId: SessionId): Promise<{
+export async function startHangingNativeAgent(
+  ctx: Context,
+  root: string,
+  sessionId: SessionId,
+): Promise<{
   readonly handle: AgentHandle
   readonly started: Promise<void>
 }> {
@@ -861,7 +1008,9 @@ export async function startHangingNativeAgent(ctx: Context, root: string, sessio
     meta: { cwd: root },
     agentOptions: { provider: 'hanging-native', model: 'hanging-model' },
   })
-  handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'hold' }], source: { kind: 'user' } }))
+  handle.agent.followup(
+    createUserMessage({ content: [{ type: 'text', text: 'hold' }], source: { kind: 'user' } }),
+  )
   return { handle, started: adapter.started.promise }
 }
 
@@ -876,17 +1025,24 @@ export async function createStoredSession(
   const data = await ctx.sessionData.create(sessionId, meta)
   let seq = data.seq
   if (title !== undefined) {
-    data.append([{
-      seq: SessionSeq(seq++),
-      time: Date.now(),
-      type: 'session/title',
-      data: { title, messageSeqs: [], source: { kind: 'user' } },
-    }])
+    data.append([
+      {
+        seq: SessionSeq(seq++),
+        time: Date.now(),
+        type: 'session/title',
+        data: { title, messageSeqs: [], source: { kind: 'user' } },
+      },
+    ])
   }
   const time = Date.now()
   data.append([
     { seq: SessionSeq(seq++), time, type: 'turn/start', data: { turn: 1 } },
-    { seq: SessionSeq(seq++), time, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    {
+      seq: SessionSeq(seq++),
+      time,
+      type: 'turn/end',
+      data: { turn: 1, reason: { kind: 'completed' } },
+    },
   ])
   await data.flush()
   await ctx.sessionPersistence.flush()
@@ -909,7 +1065,8 @@ export async function createCheckoutFixture(
   },
 ): Promise<CheckoutRecord> {
   const registry = ctx.get('workspaceRegistry')
-  if (registry === undefined) throw new TypeError('workspace registry is unavailable; cannot create checkout')
+  if (registry === undefined)
+    throw new TypeError('workspace registry is unavailable; cannot create checkout')
   const { relative, isAbsolute, sep } = await import('node:path')
   const inside = (root: string, path: string): boolean => {
     const rel = relative(root, path)
@@ -920,27 +1077,37 @@ export async function createCheckoutFixture(
     workspace = registry.get?.(brandString<WorkspaceId>(options.workspaceId))
     if (workspace === undefined) throw new TypeError('unknown workspace ' + options.workspaceId)
     if (!inside(workspace.path, options.path)) {
-      throw new TypeError('checkout path is outside workspace ' + options.workspaceId + ': ' + options.path)
+      throw new TypeError(
+        'checkout path is outside workspace ' + options.workspaceId + ': ' + options.path,
+      )
     }
   } else {
-    workspace = await registry.resolveByPath(options.path)
-      ?? registry.list().filter(candidate => inside(candidate.path, options.path))
-        .toSorted((left, right) => right.path.length - left.path.length)[0]
-      ?? await registry.create(options.path)
+    workspace =
+      (await registry.resolveByPath(options.path)) ??
+      registry
+        .list()
+        .filter((candidate) => inside(candidate.path, options.path))
+        .toSorted((left, right) => right.path.length - left.path.length)[0] ??
+      (await registry.create(options.path))
   }
   const sessionId = brandString<SessionId>('native-fixture-' + Math.random().toString(36).slice(2))
   const handle = await ctx.agents.create({ sessionId, meta: { cwd: options.path } })
   try {
     await workspace.attachSession(sessionId)
     const internals: unknown = ctx.agentHub
-    const checkouts: unknown = typeof internals === 'object' && internals !== null
-      ? Reflect.get(internals, 'checkouts') : undefined
-    const complete = typeof checkouts === 'object' && checkouts !== null
-      ? Reflect.get(checkouts, 'completeDraftOnTurnStart') : undefined
+    const checkouts: unknown =
+      typeof internals === 'object' && internals !== null
+        ? Reflect.get(internals, 'checkouts')
+        : undefined
+    const complete =
+      typeof checkouts === 'object' && checkouts !== null
+        ? Reflect.get(checkouts, 'completeDraftOnTurnStart')
+        : undefined
     if (typeof complete !== 'function') throw new Error('checkout fixture hook is unavailable')
     await Reflect.apply(complete, checkouts, [String(sessionId), handle.agent.session])
-    const found = (await ctx.agentHub.describe()).checkouts
-      .find(checkout => checkout.sessionIds.includes(String(sessionId)))
+    const found = (await ctx.agentHub.describe()).checkouts.find((checkout) =>
+      checkout.sessionIds.includes(String(sessionId)),
+    )
     if (found === undefined) throw new Error('checkout fixture was not created')
     let record: CheckoutRecord = {
       id: found.id,
@@ -952,13 +1119,19 @@ export async function createCheckoutFixture(
       title: found.title,
       firstSessionId: found.firstSessionId,
     }
-    if (options.title !== undefined) record = await ctx.agentHub.renameCheckout(record.id, options.title)
+    if (options.title !== undefined)
+      record = await ctx.agentHub.renameCheckout(record.id, options.title)
     if (options.kind !== undefined && options.kind !== record.kind) {
-      const relations: unknown = typeof internals === 'object' && internals !== null
-        ? Reflect.get(internals, 'relations') : undefined
-      const putCheckout = typeof relations === 'object' && relations !== null
-        ? Reflect.get(relations, 'putCheckout') : undefined
-      if (typeof putCheckout !== 'function') throw new Error('checkout fixture relation hook is unavailable')
+      const relations: unknown =
+        typeof internals === 'object' && internals !== null
+          ? Reflect.get(internals, 'relations')
+          : undefined
+      const putCheckout =
+        typeof relations === 'object' && relations !== null
+          ? Reflect.get(relations, 'putCheckout')
+          : undefined
+      if (typeof putCheckout !== 'function')
+        throw new Error('checkout fixture relation hook is unavailable')
       record = { ...record, kind: options.kind }
       await Reflect.apply(putCheckout, relations, [record])
     }
@@ -970,13 +1143,20 @@ export async function createCheckoutFixture(
 }
 
 export function registerEchoTool(ctx: Context): void {
-  ctx.tools.register(defineTool({
-    name: 'echo_value',
-    description: 'Echo a value.',
-    parameters: { value: { type: 'string', required: true, description: 'Value.' } },
-    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-    async execute(args) { return args.value },
-  }))
+  ctx.tools.register(
+    defineTool({
+      name: 'echo_value',
+      description: 'Echo a value.',
+      parameters: { value: { type: 'string', required: true, description: 'Value.' } },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }],
+      },
+      async execute(args) {
+        return args.value
+      },
+    }),
+  )
 }
 
 export function userMessage(text: string): UserMessage {
@@ -1002,11 +1182,15 @@ export function textOf(block: ContentBlock): string | undefined {
 }
 
 export function messageContent(input: HarnessInput): readonly ContentBlock[] {
-  return input.type === 'message' ? input.messages.flatMap(message => [...message.content]) : input.attachments
+  return input.type === 'message'
+    ? input.messages.flatMap((message) => [...message.content])
+    : input.attachments
 }
 
 export function inputText(input: HarnessInput): string {
-  return messageContent(input).map(block => textOf(block) ?? '').join('')
+  return messageContent(input)
+    .map((block) => textOf(block) ?? '')
+    .join('')
 }
 
 export async function allowedNext(): Promise<string> {
@@ -1026,19 +1210,25 @@ export function completeTurn(
 
 export function eventText(event: SessionEvent): string | undefined {
   if (event.type === 'assistant/message') {
-    return event.data.message.content.map(block => textOf(block) ?? '').join('')
+    return event.data.message.content.map((block) => textOf(block) ?? '').join('')
   }
-  if (event.type === 'user/message') return event.data.content.map(block => textOf(block) ?? '').join('')
+  if (event.type === 'user/message')
+    return event.data.content.map((block) => textOf(block) ?? '').join('')
   return undefined
 }
 
-export function askActivity(ctx: Context, sessionId: SessionId): Promise<readonly SessionActivity[]> {
+export function askActivity(
+  ctx: Context,
+  sessionId: SessionId,
+): Promise<readonly SessionActivity[]> {
   return ctx.waterfall('workspace/session-activity', { sessionId }, () => Promise.resolve([]))
 }
 
 export function recordEvents(ctx: Context): SessionEvent[] {
   const events: SessionEvent[] = []
-  ctx.on('session/event', (_session, event) => { events.push(event) })
+  ctx.on('session/event', (_session, event) => {
+    events.push(event)
+  })
   return events
 }
 
@@ -1072,7 +1262,7 @@ export interface TimelineRecordAt {
 }
 
 export function timelineRecordEvents(events: readonly SessionEvent[]): TimelineRecordAt[] {
-  return events.flatMap(event => {
+  return events.flatMap((event) => {
     const record = pluginRecordOf(event)
     if (record?.type !== TIMELINE_RECORD) return []
     const data = timelineRecordSchema.parse(record.data)
@@ -1080,7 +1270,10 @@ export function timelineRecordEvents(events: readonly SessionEvent[]): TimelineR
   })
 }
 
-export async function storedEvents(ctx: Context, sessionId: string): Promise<readonly SessionEvent[]> {
+export async function storedEvents(
+  ctx: Context,
+  sessionId: string,
+): Promise<readonly SessionEvent[]> {
   const id = brandString<SessionId>(sessionId)
   const live = ctx.sessions.get(id)
   if (live !== undefined) await ctx.sessions.flush(live)
@@ -1093,7 +1286,9 @@ export function errorChain(error: unknown): string {
     return [error.message, ...error.errors.map(errorChain)].join(' | ')
   }
   if (error instanceof Error) {
-    return error.cause === undefined ? error.message : error.message + ' | ' + errorChain(error.cause)
+    return error.cause === undefined
+      ? error.message
+      : error.message + ' | ' + errorChain(error.cause)
   }
   return String(error)
 }
@@ -1107,7 +1302,7 @@ export function lastTurnEnd(events: readonly SessionEvent[]) {
 }
 
 export function nextTick(): Promise<void> {
-  return new Promise(resolve => setImmediate(resolve))
+  return new Promise((resolve) => setImmediate(resolve))
 }
 
 export async function waitFor(condition: () => boolean, label: string): Promise<void> {
@@ -1127,6 +1322,98 @@ export async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
   }
 }
 
-
-export { AgentLoop, AgentRegistry, ApprovalService, CommandRuntime, Context, DSH_SHARED_SKILL_NAME, DatabaseSync, HARNESS_MCP_SERVER_NAME, HARNESS_MCP_TOOL_PREFIX, HARNESS_PROTOCOL_VERSION, HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_STATE_PATH, JsonlSessionPersistence, LlmRuntime, LocalAttachmentStore, NativeToolRegistry, PersistedSessionDataService, PtcToolRegistry, SessionProjectionRegistry, SessionSeq, SessionStore, SystemPrompt, TOOL_CLAIM_TIMEOUT_MS, ToolRuntime, UserQuestionService, access, brandString, checkoutRecordSchema, storedCheckoutRecordSchema, createUserMessage, defineTool, expandAssistantStream, harnessMcpToolName, hubActionSchema, hubAdapterViewSchema, hubCheckoutSessionCreatedSchema, hubStateSchema, join, mkdir, mkdtemp, negotiateCapabilities, pluginRecordOf, readFile, rm, timelineRecordSchema, tmpdir, validateInput }
-export type { AskUserQuestionRequest, AttachmentId, ContentBlock, HarnessAdapter, HarnessAdapterInfo, HarnessCapabilityRequest, HarnessCatalogInfo, HarnessCatalogRequest, HarnessCommand, HarnessConfigChanges, HarnessConfigState, ProviderOptionsSchema, HarnessEvent, HarnessHistoryMessage, HarnessInput, HarnessInputMode, HarnessInteractionResponse, HarnessLaunch, HarnessListSessionsRequest, HarnessMode, HarnessModel, HarnessPersistence, HarnessSendContext, HarnessSession, HarnessSessionInfo, HarnessSessionSummary, HarnessSkill, HarnessStatus, HarnessToolResult, HarnessTurnEndReason, ReasoningEffortId, RouteRegistration, SessionActivity, SessionEvent, SessionHeaderMeta, SessionId, AdapterCustomTimelineEntry, TimelineRecord, ExternalToolCall, ExternalToolResult, ToolCallId, UserMessage, WorkspaceRegistryLike }
+export {
+  AgentLoop,
+  AgentRegistry,
+  ApprovalService,
+  CommandRuntime,
+  Context,
+  DSH_SHARED_SKILL_NAME,
+  DatabaseSync,
+  HARNESS_MCP_SERVER_NAME,
+  HARNESS_MCP_TOOL_PREFIX,
+  HARNESS_PROTOCOL_VERSION,
+  HUB_ACTION_PATH,
+  HUB_EVENTS_PATH,
+  HUB_STATE_PATH,
+  JsonlSessionPersistence,
+  LlmRuntime,
+  LocalAttachmentStore,
+  NativeToolRegistry,
+  PersistedSessionDataService,
+  PtcToolRegistry,
+  SessionProjectionRegistry,
+  SessionSeq,
+  SessionStore,
+  SystemPrompt,
+  TOOL_CLAIM_TIMEOUT_MS,
+  ToolRuntime,
+  UserQuestionService,
+  access,
+  brandString,
+  checkoutRecordSchema,
+  storedCheckoutRecordSchema,
+  createUserMessage,
+  defineTool,
+  expandAssistantStream,
+  harnessMcpToolName,
+  hubActionSchema,
+  hubAdapterViewSchema,
+  hubCheckoutSessionCreatedSchema,
+  hubStateSchema,
+  join,
+  mkdir,
+  mkdtemp,
+  negotiateCapabilities,
+  pluginRecordOf,
+  readFile,
+  rm,
+  timelineRecordSchema,
+  tmpdir,
+  validateInput,
+}
+export type {
+  AskUserQuestionRequest,
+  AttachmentId,
+  ContentBlock,
+  HarnessAdapter,
+  HarnessAdapterInfo,
+  HarnessCapabilityRequest,
+  HarnessCatalogInfo,
+  HarnessCatalogRequest,
+  HarnessCommand,
+  HarnessConfigChanges,
+  HarnessConfigState,
+  ProviderOptionsSchema,
+  HarnessEvent,
+  HarnessHistoryMessage,
+  HarnessInput,
+  HarnessInputMode,
+  HarnessInteractionResponse,
+  HarnessLaunch,
+  HarnessListSessionsRequest,
+  HarnessMode,
+  HarnessModel,
+  HarnessPersistence,
+  HarnessSendContext,
+  HarnessSession,
+  HarnessSessionInfo,
+  HarnessSessionSummary,
+  HarnessSkill,
+  HarnessStatus,
+  HarnessToolResult,
+  HarnessTurnEndReason,
+  ReasoningEffortId,
+  RouteRegistration,
+  SessionActivity,
+  SessionEvent,
+  SessionHeaderMeta,
+  SessionId,
+  AdapterCustomTimelineEntry,
+  TimelineRecord,
+  ExternalToolCall,
+  ExternalToolResult,
+  ToolCallId,
+  UserMessage,
+  WorkspaceRegistryLike,
+}

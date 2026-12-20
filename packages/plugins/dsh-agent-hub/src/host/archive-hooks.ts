@@ -24,9 +24,9 @@ export function registerArchiveHooks(deps: ArchiveHooksDeps): void {
     if (activities.length === 0) return rest
     const own: SessionActivity = {
       kind: 'harness',
-      items: activities.map(activity => ({
+      items: activities.map((activity) => ({
         id: activity.id,
-        ...activity.label === undefined ? {} : { label: activity.label },
+        ...(activity.label === undefined ? {} : { label: activity.label }),
       })),
     }
     return [own, ...rest]
@@ -56,9 +56,15 @@ async function runArchiveHook(
   const entry = deps.adapters.entry(runtime.adapterId)
   if (entry === undefined) {
     if (hook === 'unarchive') {
-      throw new Error('cannot unarchive: harness adapter ' + JSON.stringify(runtime.adapterId) + ' is not registered')
+      throw new Error(
+        'cannot unarchive: harness adapter ' +
+          JSON.stringify(runtime.adapterId) +
+          ' is not registered',
+      )
     }
-    deps.ctx.logger.warn('agentHub: skipping native archive for ' + String(sessionId) + ': adapter is not registered')
+    deps.ctx.logger.warn(
+      'agentHub: skipping native archive for ' + String(sessionId) + ': adapter is not registered',
+    )
     return
   }
   if (!entry.info.capabilities.archive) return

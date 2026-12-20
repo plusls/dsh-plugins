@@ -29,11 +29,19 @@ export function installWorkspaceArchiveBridge(
   hooks: WorkspaceArchiveBridgeHooks,
 ): WorkspaceArchiveBridge {
   const original = methodOf(registry, 'archiveSession')
-  if (!isArchiveMethod(original)) throw new Error('workspaceRegistry.archiveSession is not a method')
+  if (!isArchiveMethod(original))
+    throw new Error('workspaceRegistry.archiveSession is not a method')
   const originalArchive = original
   const activeFirstSessions = new Set<string>()
-  const direct = async (sessionId: SessionId, options?: ArchiveSessionOptionsLike): Promise<void> => {
-    await originalArchive.call(registry, sessionId, options === undefined ? undefined : { ...options })
+  const direct = async (
+    sessionId: SessionId,
+    options?: ArchiveSessionOptionsLike,
+  ): Promise<void> => {
+    await originalArchive.call(
+      registry,
+      sessionId,
+      options === undefined ? undefined : { ...options },
+    )
   }
   const wrapped: WorkspaceRegistryLike['archiveSession'] = async function (sessionId, options) {
     const key = String(sessionId)

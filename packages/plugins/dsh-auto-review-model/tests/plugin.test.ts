@@ -49,7 +49,7 @@ async function harness(config: Record<string, string> = {}): Promise<Harness> {
   await ctx.plugin(plugin, config)
   return {
     seen,
-    dispatch: options => llm.stream(options),
+    dispatch: (options) => llm.stream(options),
     dispose: () => ctx.fiber.dispose(),
   }
 }

@@ -14,7 +14,8 @@ export function harnessAttachments(store: AttachmentStore): HarnessAttachments {
         parts.push(chunk)
         total += chunk.byteLength
       }
-      if (total !== attachment.bytes) throw new Error('attachment file byte length changed while reading')
+      if (total !== attachment.bytes)
+        throw new Error('attachment file byte length changed while reading')
       const data = new Uint8Array(total)
       let offset = 0
       for (const part of parts) {

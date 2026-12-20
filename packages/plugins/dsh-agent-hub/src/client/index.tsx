@@ -49,12 +49,12 @@ import { TIMELINE_NODE_KIND } from './timeline.ts'
 import { MessageRevertAction, type MessageRevertActionInjected } from './MessageRevertAction.tsx'
 import { createMessageRevertController } from './message-revert.ts'
 import { installAdapterCommandGuard, installDraftSendBridge } from './dsh-compat/index.ts'
-import { DraftProviderOptionsDock, HUB_DRAFT_PROVIDER_OPTIONS_SLOT } from './draft-provider-options.tsx'
+import {
+  DraftProviderOptionsDock,
+  HUB_DRAFT_PROVIDER_OPTIONS_SLOT,
+} from './draft-provider-options.tsx'
 
-export {
-  registerHarnessExternalToolRenderer,
-  registerHarnessTimelineRenderer,
-} from './timeline.ts'
+export { registerHarnessExternalToolRenderer, registerHarnessTimelineRenderer } from './timeline.ts'
 export type {
   HarnessExternalToolRenderProps,
   HarnessExternalToolRenderer,
@@ -67,7 +67,17 @@ export type { HubConfigChanges, HubSessionState } from './api.ts'
 export { HUB_DRAFT_PROVIDER_OPTIONS_SLOT } from './draft-provider-options.tsx'
 export type { DraftProviderOptionsOwnerProps } from './draft-provider-options.tsx'
 
-export const inject = ['slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'contextMenus', 'uiSession', 'uiSession.sessionStatus', 'uiConversation']
+export const inject = [
+  'slots',
+  'locale',
+  'sessions',
+  'workspaces',
+  'uiWorkspace',
+  'contextMenus',
+  'uiSession',
+  'uiSession.sessionStatus',
+  'uiConversation',
+]
 
 const NS = 'agentHub'
 const PANEL_ID = 'agent-hub'
@@ -92,28 +102,39 @@ export function apply(ctx: Context): void {
     openSession(sessionId)
   }
   ctx.inject(['conversation'], (scope) => {
-    scope.effect(() => installDraftSendBridge(scope, openCommittedSession), 'agentHub:draftSendBridge')
+    scope.effect(
+      () => installDraftSendBridge(scope, openCommittedSession),
+      'agentHub:draftSendBridge',
+    )
   })
   ctx.inject(['commandUi'], (scope) => {
-    scope.effect(() => installAdapterCommandGuard(
-      scope.get('commandUi'),
-      {
-        isAdapterDraft: sessionId => draftRuntimeIsAdapter(currentHubState(), sessionId),
-        isAdapterSession: sessionId => isHubAdapterSession(currentHubState(), sessionId),
-      },
-    ), 'agentHub:commandGuard')
+    scope.effect(
+      () =>
+        installAdapterCommandGuard(scope.get('commandUi'), {
+          isAdapterDraft: (sessionId) => draftRuntimeIsAdapter(currentHubState(), sessionId),
+          isAdapterSession: (sessionId) => isHubAdapterSession(currentHubState(), sessionId),
+        }),
+      'agentHub:commandGuard',
+    )
   })
   const revertController = createMessageRevertController({
     sessions,
     openSession,
     failureLabel: () => t('actionFailed'),
-    notifyFailure: (text) => { contextMenus.notify(text, false) },
+    notifyFailure: (text) => {
+      contextMenus.notify(text, false)
+    },
   })
   const revertInject = (): MessageRevertActionInjected => ({
     hooks: { reverting: revertController.reverting },
     revert: (sessionId, messageId) => revertController.revert(sessionId, messageId),
   })
-  ctx.effect(() => () => { revertController.dispose() }, 'agentHub:messageRevertController')
+  ctx.effect(
+    () => () => {
+      revertController.dispose()
+    },
+    'agentHub:messageRevertController',
+  )
   const exposeSlot = (
     key: Parameters<SlotRegistry['inject']>[0],
     callback: () => () => void,
@@ -121,205 +142,297 @@ export function apply(ctx: Context): void {
     ctx.effect(() => slots.inject(key, callback), 'agentHub:' + key)
   }
   // priority -1 低于内置 ui-workspace 的默认 0，单槽按最低 priority 渲染，从而替换内置 Sidebar。
-  exposeSlot('sidebar.workspaces', () => slots.register({
-    name: 'sidebar.workspaces',
-    priority: -1,
-    locale: NS,
-    inject: (): AgentHubSidebarInjected => ({
-      openSession,
-      hooks: { contextMenuOpener: contextMenus.opener },
-      createWorkspace: input => workspaces.create(input),
-      hasDirectoryFlow: () => slots.entries('sidebar.workspaces.directoryFlow').length > 0,
-      subscribeDirectoryFlow: listener => slots.subscribe('sidebar.workspaces.directoryFlow', listener),
-    }),
-  }, AgentHubSidebar))
+  exposeSlot('sidebar.workspaces', () =>
+    slots.register(
+      {
+        name: 'sidebar.workspaces',
+        priority: -1,
+        locale: NS,
+        inject: (): AgentHubSidebarInjected => ({
+          openSession,
+          hooks: { contextMenuOpener: contextMenus.opener },
+          createWorkspace: (input) => workspaces.create(input),
+          hasDirectoryFlow: () => slots.entries('sidebar.workspaces.directoryFlow').length > 0,
+          subscribeDirectoryFlow: (listener) =>
+            slots.subscribe('sidebar.workspaces.directoryFlow', listener),
+        }),
+      },
+      AgentHubSidebar,
+    ),
+  )
   // Hero 工作区控件由 Hub 接管：绑定 Checkout 或待创建 Checkout 的会话显示锁定标签，普通会话委托原生选择器。
-  exposeSlot('conversation.hero.workspace', () => slots.register({
-    name: 'conversation.hero.workspace',
-    priority: -1,
-    locale: NS,
-  }, HubWorkspacePicker))
-  exposeSlot('conversation.input.dock', () => slots.register({
-    name: 'conversation.input.dock',
-    id: 'agent-hub-new-checkout',
-    order: 1,
-    locale: NS,
-  }, NewCheckoutFields))
-  exposeSlot('conversation.input.dock', () => slots.register({
-    name: 'conversation.input.dock',
-    id: 'agent-hub-draft-provider-options',
-    order: 2,
-    children: {
-      [HUB_DRAFT_PROVIDER_OPTIONS_SLOT]: { kind: 'keyed', scope: 'session' },
-    },
-  }, DraftProviderOptionsDock))
-  ctx.effect(() => ctx.uiConversation.events.register(timelineNodeDefinition), 'agentHub:timelineDefinition')
-  exposeSlot('conversation.chat.node', () => slots.register({
-    name: 'conversation.chat.node',
-    key: TIMELINE_NODE_KIND,
-    locale: 'conversation',
-  }, TimelineNode))
-  exposeSlot('sidebar.panellist', () => slots.register({
-    name: 'sidebar.panellist',
-    id: PANEL_ID,
-    order: 40,
-    label: () => t('panel'),
-    locale: NS,
-  }, AgentHubIcon))
-  exposeSlot('main', () => slots.register({
-    name: 'main',
-    key: PANEL_ID,
-    locale: NS,
-  }, AgentHubPage))
-  exposeSlot('conversation.session.panel.section', () => slots.register({
-    name: 'conversation.session.panel.section',
-    id: PANEL_ID,
-    order: 350,
-    label: () => t('panel'),
-    locale: NS,
-  }, AgentHubSessionPanel))
-  exposeSlot('conversation.session.panel.section', () => slots.register({
-    name: 'conversation.session.panel.section',
-    id: 'agent-hub-checkout',
-    order: 210,
-    label: () => t('checkoutSection'),
-    locale: NS,
-    inject: (): AgentHubCheckoutSectionInjected => ({
-      openSession,
-      hooks: { contextMenuOpener: contextMenus.opener },
-    }),
-  }, AgentHubCheckoutSection))
-  exposeSlot('conversation.session.panel.section.actions', () => slots.register({
-    name: 'conversation.session.panel.section.actions',
-    key: 'agent-hub-checkout',
-    locale: NS,
-  }, AgentHubCheckoutProgress))
-  exposeSlot('shell.overlay', () => slots.register({
-    name: 'shell.overlay',
-    id: 'agent-hub-checkout-rename',
-    locale: NS,
-  }, CheckoutRenameOverlay))
-  exposeSlot('shell.overlay', () => slots.register({
-    name: 'shell.overlay',
-    id: 'agent-hub-checkout-archive',
-    locale: NS,
-  }, CheckoutArchiveOverlay))
-  exposeSlot('shell.overlay', () => slots.register({
-    name: 'shell.overlay',
-    id: 'agent-hub-workspace-dialog',
-    locale: NS,
-  }, WorkspaceDialogOverlay))
-  ctx.effect(() => contextMenus.register({
-    id: 'agent-hub.checkout',
-    target: 'agent-hub-checkout',
-    order: 100,
-    resolve: (target) => {
-      const actions: MenuAction[] = []
-      if (!target.archived) {
-        actions.push({
-          id: 'new-session',
-          label: t('newSession'),
-          failureLabel: t('actionFailed'),
-          run: async () => {
-            const created = await beginHubDraftSession({ kind: 'existing-checkout', checkoutId: target.checkoutId })
-            openSession(created.sessionId)
-          },
-        })
-      }
-      actions.push({
-        id: 'rename',
-        label: t('rename'),
-        run: () => {
-          requestCheckoutRename({
-            checkoutId: target.checkoutId,
-            title: target.title,
-            displayTitle: target.displayTitle,
-          })
+  exposeSlot('conversation.hero.workspace', () =>
+    slots.register(
+      {
+        name: 'conversation.hero.workspace',
+        priority: -1,
+        locale: NS,
+      },
+      HubWorkspacePicker,
+    ),
+  )
+  exposeSlot('conversation.input.dock', () =>
+    slots.register(
+      {
+        name: 'conversation.input.dock',
+        id: 'agent-hub-new-checkout',
+        order: 1,
+        locale: NS,
+      },
+      NewCheckoutFields,
+    ),
+  )
+  exposeSlot('conversation.input.dock', () =>
+    slots.register(
+      {
+        name: 'conversation.input.dock',
+        id: 'agent-hub-draft-provider-options',
+        order: 2,
+        children: {
+          [HUB_DRAFT_PROVIDER_OPTIONS_SLOT]: { kind: 'keyed', scope: 'session' },
         },
-      })
-      actions.push({
-        id: 'copy-path',
-        label: t('copyPath'),
-        failureLabel: t('actionFailed'),
-        run: async () => {
-          const copied = await writeClipboard(target.path)
-          if (!copied) throw new Error('clipboard write failed')
-          contextMenus.notify(t('pathCopied'), true)
-        },
-      })
-      actions.push({
-        id: 'archive',
-        label: target.archived ? t('unarchive') : t('archive'),
-        separatorBefore: true,
-        afterContent: true,
-        failureLabel: t('actionFailed'),
-        run: async () => {
-          await toggleCheckoutArchive(target, {
-            t,
-            sessionTitle: (sessionId) =>
-              sessions.list.getSnapshot().byId[brandString<SessionId>(sessionId)]?.displayTitle ?? sessionId,
-            notify: (text, success) => { contextMenus.notify(text, success) },
-          })
-        },
-      })
-      return actions
-    },
-  }), 'agentHub:checkoutContextMenu')
-  ctx.effect(() => contextMenus.register({
-    id: 'agent-hub.workspace',
-    target: 'agent-hub-workspace',
-    order: 100,
-    resolve: (target) => {
-      const workspaceId = brandString<WorkspaceId>(target.workspaceId)
-      return [
-        {
-          id: 'rename',
-          label: t('rename'),
-          icon: { key: 'workspace.rename' },
-          run: () => {
-            requestWorkspaceRename({
-              workspaceId: target.workspaceId,
-              title: target.title,
-              displayTitle: target.displayTitle,
-              submit: async (title) => { await workspaces.rename(workspaceId, title) },
+      },
+      DraftProviderOptionsDock,
+    ),
+  )
+  ctx.effect(
+    () => ctx.uiConversation.events.register(timelineNodeDefinition),
+    'agentHub:timelineDefinition',
+  )
+  exposeSlot('conversation.chat.node', () =>
+    slots.register(
+      {
+        name: 'conversation.chat.node',
+        key: TIMELINE_NODE_KIND,
+        locale: 'conversation',
+      },
+      TimelineNode,
+    ),
+  )
+  exposeSlot('sidebar.panellist', () =>
+    slots.register(
+      {
+        name: 'sidebar.panellist',
+        id: PANEL_ID,
+        order: 40,
+        label: () => t('panel'),
+        locale: NS,
+      },
+      AgentHubIcon,
+    ),
+  )
+  exposeSlot('main', () =>
+    slots.register(
+      {
+        name: 'main',
+        key: PANEL_ID,
+        locale: NS,
+      },
+      AgentHubPage,
+    ),
+  )
+  exposeSlot('conversation.session.panel.section', () =>
+    slots.register(
+      {
+        name: 'conversation.session.panel.section',
+        id: PANEL_ID,
+        order: 350,
+        label: () => t('panel'),
+        locale: NS,
+      },
+      AgentHubSessionPanel,
+    ),
+  )
+  exposeSlot('conversation.session.panel.section', () =>
+    slots.register(
+      {
+        name: 'conversation.session.panel.section',
+        id: 'agent-hub-checkout',
+        order: 210,
+        label: () => t('checkoutSection'),
+        locale: NS,
+        inject: (): AgentHubCheckoutSectionInjected => ({
+          openSession,
+          hooks: { contextMenuOpener: contextMenus.opener },
+        }),
+      },
+      AgentHubCheckoutSection,
+    ),
+  )
+  exposeSlot('conversation.session.panel.section.actions', () =>
+    slots.register(
+      {
+        name: 'conversation.session.panel.section.actions',
+        key: 'agent-hub-checkout',
+        locale: NS,
+      },
+      AgentHubCheckoutProgress,
+    ),
+  )
+  exposeSlot('shell.overlay', () =>
+    slots.register(
+      {
+        name: 'shell.overlay',
+        id: 'agent-hub-checkout-rename',
+        locale: NS,
+      },
+      CheckoutRenameOverlay,
+    ),
+  )
+  exposeSlot('shell.overlay', () =>
+    slots.register(
+      {
+        name: 'shell.overlay',
+        id: 'agent-hub-checkout-archive',
+        locale: NS,
+      },
+      CheckoutArchiveOverlay,
+    ),
+  )
+  exposeSlot('shell.overlay', () =>
+    slots.register(
+      {
+        name: 'shell.overlay',
+        id: 'agent-hub-workspace-dialog',
+        locale: NS,
+      },
+      WorkspaceDialogOverlay,
+    ),
+  )
+  ctx.effect(
+    () =>
+      contextMenus.register({
+        id: 'agent-hub.checkout',
+        target: 'agent-hub-checkout',
+        order: 100,
+        resolve: (target) => {
+          const actions: MenuAction[] = []
+          if (!target.archived) {
+            actions.push({
+              id: 'new-session',
+              label: t('newSession'),
+              failureLabel: t('actionFailed'),
+              run: async () => {
+                const created = await beginHubDraftSession({
+                  kind: 'existing-checkout',
+                  checkoutId: target.checkoutId,
+                })
+                openSession(created.sessionId)
+              },
             })
-          },
+          }
+          actions.push({
+            id: 'rename',
+            label: t('rename'),
+            run: () => {
+              requestCheckoutRename({
+                checkoutId: target.checkoutId,
+                title: target.title,
+                displayTitle: target.displayTitle,
+              })
+            },
+          })
+          actions.push({
+            id: 'copy-path',
+            label: t('copyPath'),
+            failureLabel: t('actionFailed'),
+            run: async () => {
+              const copied = await writeClipboard(target.path)
+              if (!copied) throw new Error('clipboard write failed')
+              contextMenus.notify(t('pathCopied'), true)
+            },
+          })
+          actions.push({
+            id: 'archive',
+            label: target.archived ? t('unarchive') : t('archive'),
+            separatorBefore: true,
+            afterContent: true,
+            failureLabel: t('actionFailed'),
+            run: async () => {
+              await toggleCheckoutArchive(target, {
+                t,
+                sessionTitle: (sessionId) =>
+                  sessions.list.getSnapshot().byId[brandString<SessionId>(sessionId)]
+                    ?.displayTitle ?? sessionId,
+                notify: (text, success) => {
+                  contextMenus.notify(text, success)
+                },
+              })
+            },
+          })
+          return actions
         },
-        {
-          id: 'copy-path',
-          label: t('copyPath'),
-          icon: { key: 'workspace.copy' },
-          failureLabel: t('actionFailed'),
-          run: async () => {
-            const copied = await writeClipboard(target.path)
-            if (!copied) throw new Error('clipboard write failed')
-            contextMenus.notify(t('pathCopied'), true)
-          },
+      }),
+    'agentHub:checkoutContextMenu',
+  )
+  ctx.effect(
+    () =>
+      contextMenus.register({
+        id: 'agent-hub.workspace',
+        target: 'agent-hub-workspace',
+        order: 100,
+        resolve: (target) => {
+          const workspaceId = brandString<WorkspaceId>(target.workspaceId)
+          return [
+            {
+              id: 'rename',
+              label: t('rename'),
+              icon: { key: 'workspace.rename' },
+              run: () => {
+                requestWorkspaceRename({
+                  workspaceId: target.workspaceId,
+                  title: target.title,
+                  displayTitle: target.displayTitle,
+                  submit: async (title) => {
+                    await workspaces.rename(workspaceId, title)
+                  },
+                })
+              },
+            },
+            {
+              id: 'copy-path',
+              label: t('copyPath'),
+              icon: { key: 'workspace.copy' },
+              failureLabel: t('actionFailed'),
+              run: async () => {
+                const copied = await writeClipboard(target.path)
+                if (!copied) throw new Error('clipboard write failed')
+                contextMenus.notify(t('pathCopied'), true)
+              },
+            },
+            {
+              id: 'delete',
+              label: t('deleteWorkspace'),
+              icon: { key: 'workspace.delete' },
+              danger: true,
+              separatorBefore: true,
+              run: () => {
+                requestWorkspaceDelete({
+                  workspaceId: target.workspaceId,
+                  displayTitle: target.displayTitle,
+                  path: target.path,
+                  submit: async () => {
+                    await workspaces.delete(workspaceId)
+                  },
+                })
+              },
+            },
+          ]
         },
-        {
-          id: 'delete',
-          label: t('deleteWorkspace'),
-          icon: { key: 'workspace.delete' },
-          danger: true,
-          separatorBefore: true,
-          run: () => {
-            requestWorkspaceDelete({
-              workspaceId: target.workspaceId,
-              displayTitle: target.displayTitle,
-              path: target.path,
-              submit: async () => { await workspaces.delete(workspaceId) },
-            })
-          },
-        },
-      ]
-    },
-  }), 'agentHub:workspaceContextMenu')
-  exposeSlot('conversation.input.right', () => slots.register({
-    name: 'conversation.input.right',
-    id: 'agent-hub-runtime',
-    order: 10,
-    locale: NS,
-  }, RuntimeSelect))
+      }),
+    'agentHub:workspaceContextMenu',
+  )
+  exposeSlot('conversation.input.right', () =>
+    slots.register(
+      {
+        name: 'conversation.input.right',
+        id: 'agent-hub-runtime',
+        order: 10,
+        locale: NS,
+      },
+      RuntimeSelect,
+    ),
+  )
   // Hub Session 的模型目录与权限模式都不在 DSH 原生控件中，主视图切到 Hub Session 时
   // 用更低 priority 占用对应槽；其他 Session 仍渲染原生选择器。
   ctx.effect(() => {
@@ -341,42 +454,62 @@ export function apply(ctx: Context): void {
       const active = [...mainViewSessionIds(sessions.list.getSnapshot())][0]
       const state = currentHubState()
       const hub = active !== undefined && isHubAdapterSession(state, active)
-      const draftAdapter = active !== undefined
-        && draftOfSession(state, active)?.runtime.kind === 'adapter'
+      const draftAdapter =
+        active !== undefined && draftOfSession(state, active)?.runtime.kind === 'adapter'
       if (hub || draftAdapter) {
         if (modelSeat === undefined) {
-          modelSeat = slots.inject('conversation.input.model', () => slots.register({
-            name: 'conversation.input.model',
-            priority: -1,
-            locale: NS,
-          }, HubModelSelect))
+          modelSeat = slots.inject('conversation.input.model', () =>
+            slots.register(
+              {
+                name: 'conversation.input.model',
+                priority: -1,
+                locale: NS,
+              },
+              HubModelSelect,
+            ),
+          )
         }
         if (permissionSeat === undefined) {
-          permissionSeat = slots.inject('conversation.input.permission', () => slots.register({
-            name: 'conversation.input.permission',
-            priority: -1,
-            locale: NS,
-          }, HubPermissionSelect))
+          permissionSeat = slots.inject('conversation.input.permission', () =>
+            slots.register(
+              {
+                name: 'conversation.input.permission',
+                priority: -1,
+                locale: NS,
+              },
+              HubPermissionSelect,
+            ),
+          )
         }
       }
       if (hub) {
         if (userRevertSeat === undefined) {
-          userRevertSeat = slots.inject('conversation.chat.user-actions', () => slots.register({
-            name: 'conversation.chat.user-actions',
-            id: 'rewind-retract',
-            priority: -1,
-            locale: NS,
-            inject: revertInject,
-          }, MessageRevertAction))
+          userRevertSeat = slots.inject('conversation.chat.user-actions', () =>
+            slots.register(
+              {
+                name: 'conversation.chat.user-actions',
+                id: 'rewind-retract',
+                priority: -1,
+                locale: NS,
+                inject: revertInject,
+              },
+              MessageRevertAction,
+            ),
+          )
         }
         if (assistantRevertSeat === undefined) {
-          assistantRevertSeat = slots.inject('conversation.chat.assistant-actions', () => slots.register({
-            name: 'conversation.chat.assistant-actions',
-            id: 'agent-hub-revert',
-            order: 20,
-            locale: NS,
-            inject: revertInject,
-          }, MessageRevertAction))
+          assistantRevertSeat = slots.inject('conversation.chat.assistant-actions', () =>
+            slots.register(
+              {
+                name: 'conversation.chat.assistant-actions',
+                id: 'agent-hub-revert',
+                order: 20,
+                locale: NS,
+                inject: revertInject,
+              },
+              MessageRevertAction,
+            ),
+          )
         }
       } else {
         if (userRevertSeat !== undefined) {
@@ -420,19 +553,24 @@ export function apply(ctx: Context): void {
       const state = sessions.list.getSnapshot()
       const active = mainViewSessionId(state)
       const hub = currentHubState()
-      const bound = active !== undefined && (
-        checkoutOfSession(hub, active) !== undefined
-        || draftOfSession(hub, active)?.target.kind === 'existing-checkout'
-      )
+      const bound =
+        active !== undefined &&
+        (checkoutOfSession(hub, active) !== undefined ||
+          draftOfSession(hub, active)?.target.kind === 'existing-checkout')
       if (bound) {
         if (shadow === undefined) {
-          shadow = slots.inject('conversation.hero.options', () => slots.register({
-            name: 'conversation.hero.options',
-            id: 'forge-panel.worktree',
-            priority: -1,
-            order: 0,
-            locale: NS,
-          }, () => null))
+          shadow = slots.inject('conversation.hero.options', () =>
+            slots.register(
+              {
+                name: 'conversation.hero.options',
+                id: 'forge-panel.worktree',
+                priority: -1,
+                order: 0,
+                locale: NS,
+              },
+              () => null,
+            ),
+          )
         }
       } else {
         closeShadow()

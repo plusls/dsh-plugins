@@ -32,7 +32,13 @@ describe('Mermaid 全屏查看数学', () => {
   it('滚轮缩放保持鼠标下的内容点不动', () => {
     const before = { scale: 2, tx: -100, ty: -100 }
     const point = { x: 300, y: 300 }
-    const after = zoomAt(before, { width: 1000, height: 1000 }, { width: 800, height: 800 }, point, 2)
+    const after = zoomAt(
+      before,
+      { width: 1000, height: 1000 },
+      { width: 800, height: 800 },
+      point,
+      2,
+    )
     expect(after.scale).toBe(4)
     const contentXBefore = (point.x - before.tx) / before.scale
     const contentXAfter = (point.x - after.tx) / after.scale
@@ -59,7 +65,13 @@ describe('Mermaid 全屏查看数学', () => {
     const huge = zoomAt({ scale: 4, tx: 0, ty: 0 }, content, viewport, { x: 400, y: 300 }, 1000)
     expect(huge.scale).toBe(8)
 
-    const panned = panBy({ scale: 2, tx: -100, ty: -100 }, { width: 1000, height: 1000 }, viewport, -5000, -5000)
+    const panned = panBy(
+      { scale: 2, tx: -100, ty: -100 },
+      { width: 1000, height: 1000 },
+      viewport,
+      -5000,
+      -5000,
+    )
     expect(panned.tx).toBe(viewport.width - 2000)
     expect(panned.ty).toBe(viewport.height - 2000)
 

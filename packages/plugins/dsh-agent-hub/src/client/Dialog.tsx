@@ -15,8 +15,18 @@ export interface DialogProps {
 }
 
 export function Dialog(props: DialogProps): ReactNode {
-  const { title, closeLabel, onClose, closeDisabled = false, wide = false, children, footer } = props
-  const close = (): void => { if (!closeDisabled) onClose() }
+  const {
+    title,
+    closeLabel,
+    onClose,
+    closeDisabled = false,
+    wide = false,
+    children,
+    footer,
+  } = props
+  const close = (): void => {
+    if (!closeDisabled) onClose()
+  }
   return (
     <>
       <style>{CHECKOUT_DIALOG_STYLES}</style>
@@ -28,7 +38,7 @@ export function Dialog(props: DialogProps): ReactNode {
         {...(wide ? { className: 'ahb-dialogWide' } : {})}
         footer={footer}
       >
-        <div className='ahb-dialogBody'>{children}</div>
+        <div className="ahb-dialogBody">{children}</div>
       </Modal>
     </>
   )

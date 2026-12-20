@@ -14,15 +14,20 @@ export interface HiddenPluginsFace {
   readonly resolveText: (text: LocalizedText) => string
 }
 
-
 /** 没有可用包图标时的默认图案，与包图标同一主题。 */
 function EyeMark(): ReactNode {
   return (
-    <svg className='dhp-mark' viewBox='0 0 36 36' width='32' height='32' aria-hidden='true'>
-      <path d='M4.5 18s5.2-8.5 13.5-8.5S31.5 18 31.5 18 26.3 26.5 18 26.5 4.5 18 4.5 18Z' fill='none' stroke='#3B82C4' strokeWidth='2.2' strokeLinejoin='round' />
-      <circle cx='18' cy='18' r='4.2' fill='none' stroke='#3B82C4' strokeWidth='2.2' />
-      <circle cx='18' cy='18' r='1.9' fill='#2F9E6B' />
-      <path d='M7.5 28.5 28.5 7.5' stroke='#2F9E6B' strokeWidth='2.2' strokeLinecap='round' />
+    <svg className="dhp-mark" viewBox="0 0 36 36" width="32" height="32" aria-hidden="true">
+      <path
+        d="M4.5 18s5.2-8.5 13.5-8.5S31.5 18 31.5 18 26.3 26.5 18 26.5 4.5 18 4.5 18Z"
+        fill="none"
+        stroke="#3B82C4"
+        strokeWidth="2.2"
+        strokeLinejoin="round"
+      />
+      <circle cx="18" cy="18" r="4.2" fill="none" stroke="#3B82C4" strokeWidth="2.2" />
+      <circle cx="18" cy="18" r="1.9" fill="#2F9E6B" />
+      <path d="M7.5 28.5 28.5 7.5" stroke="#2F9E6B" strokeWidth="2.2" strokeLinecap="round" />
     </svg>
   )
 }
@@ -30,10 +35,22 @@ function EyeMark(): ReactNode {
 /** 列表读取失败时的警示图案。 */
 function WarningMark(): ReactNode {
   return (
-    <svg className='dhp-failureIcon' viewBox='0 0 24 24' width='16' height='16' fill='none' aria-hidden='true'>
-      <path d='M12 3 22 20H2L12 3Z' stroke='currentColor' strokeWidth='1.8' strokeLinejoin='round' />
-      <path d='M12 9v5' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' />
-      <circle cx='12' cy='17' r='1' fill='currentColor' />
+    <svg
+      className="dhp-failureIcon"
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M12 3 22 20H2L12 3Z"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinejoin="round"
+      />
+      <path d="M12 9v5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      <circle cx="12" cy="17" r="1" fill="currentColor" />
     </svg>
   )
 }
@@ -42,17 +59,45 @@ function WarningMark(): ReactNode {
 function BundleArtwork({ src }: { readonly src: string | undefined }): ReactNode {
   const [failed, setFailed] = useState<string | undefined>(undefined)
   if (src === undefined || src === failed) return <EyeMark />
-  return <img className='dhp-image' src={src} alt='' width={32} height={32} onError={() => { setFailed(src) }} />
+  return (
+    <img
+      className="dhp-image"
+      src={src}
+      alt=""
+      width={32}
+      height={32}
+      onError={() => {
+        setFailed(src)
+      }}
+    />
+  )
 }
 
 /** 最近一次切换结果的提示条。 */
-function NoticeLine({ notice, t }: { readonly notice: HiddenNotice; readonly t: HiddenPluginsFace['t'] }): ReactNode {
+function NoticeLine({
+  notice,
+  t,
+}: {
+  readonly notice: HiddenNotice
+  readonly t: HiddenPluginsFace['t']
+}): ReactNode {
   const role = notice.kind === 'failed' ? 'alert' : 'status'
-  return <p className='dhp-banner' data-tone={notice.kind} role={role}>{noticeText(notice, t)}</p>
+  return (
+    <p className="dhp-banner" data-tone={notice.kind} role={role}>
+      {noticeText(notice, t)}
+    </p>
+  )
 }
 
 /** 一个隐藏组合包：图标、说明、包名和开关。 */
-function BundleRow({ bundle, busy, listReady, t, resolveText, onToggle }: {
+function BundleRow({
+  bundle,
+  busy,
+  listReady,
+  t,
+  resolveText,
+  onToggle,
+}: {
   readonly bundle: HiddenBundle
   readonly busy: boolean
   readonly listReady: boolean
@@ -62,51 +107,80 @@ function BundleRow({ bundle, busy, listReady, t, resolveText, onToggle }: {
 }): ReactNode {
   const title = bundle.meta?.title === undefined ? bundle.name : resolveText(bundle.meta.title)
   const rawDescription = bundle.meta?.description
-  const description = rawDescription === undefined ? bundle.description : resolveText(rawDescription)
-  const reason = bundle.readOnlyReason === undefined
-    ? (!bundle.enabled && bundle.error !== undefined ? errorText(bundle.error, t) : undefined)
-    : readOnlyText(bundle.readOnlyReason, t)
+  const description =
+    rawDescription === undefined ? bundle.description : resolveText(rawDescription)
+  const reason =
+    bundle.readOnlyReason === undefined
+      ? !bundle.enabled && bundle.error !== undefined
+        ? errorText(bundle.error, t)
+        : undefined
+      : readOnlyText(bundle.readOnlyReason, t)
   const disabled = !canToggle(bundle, busy, listReady)
-  const toggle = useCallback(() => { onToggle(bundle.name, !bundle.enabled) }, [bundle.enabled, bundle.name, onToggle])
+  const toggle = useCallback(() => {
+    onToggle(bundle.name, !bundle.enabled)
+  }, [bundle.enabled, bundle.name, onToggle])
   const [expanded, setExpanded] = useState(false)
   return (
-    <li className='dhp-row' data-hidden-plugin={bundle.name}>
-      <span className='dhp-icon' aria-hidden='true'><BundleArtwork src={bundle.meta?.icon} /></span>
-      <div className='dhp-main'>
-        <div className='dhp-titleRow'>
-          <span className='dhp-title'>{title}</span>
-          {bundle.version === undefined ? null : <span className='dhp-version'>{'v' + bundle.version}</span>}
-        </div>
-        {description === undefined || description === ''
-          ? null
-          : (
-            <>
-              <span className='dhp-desc' data-expanded={expanded}>{description}</span>
-              <button type='button' className='dhp-descToggle' aria-expanded={expanded}
-                onClick={() => { setExpanded(current => !current) }}>
-                {t(expanded ? 'collapseDescription' : 'expandDescription')}
-              </button>
-            </>
+    <li className="dhp-row" data-hidden-plugin={bundle.name}>
+      <span className="dhp-icon" aria-hidden="true">
+        <BundleArtwork src={bundle.meta?.icon} />
+      </span>
+      <div className="dhp-main">
+        <div className="dhp-titleRow">
+          <span className="dhp-title">{title}</span>
+          {bundle.version === undefined ? null : (
+            <span className="dhp-version">{'v' + bundle.version}</span>
           )}
-        <code className='dhp-name'>{bundle.name}</code>
-        {reason === undefined ? null : <span className='dhp-reason' role='status'>{reason}</span>}
-        {bundle.meta?.error === undefined ? null : <span className='dhp-reason' role='status'>{t('metadataError', { error: bundle.meta.error })}</span>}
+        </div>
+        {description === undefined || description === '' ? null : (
+          <>
+            <span className="dhp-desc" data-expanded={expanded}>
+              {description}
+            </span>
+            <button
+              type="button"
+              className="dhp-descToggle"
+              aria-expanded={expanded}
+              onClick={() => {
+                setExpanded((current) => !current)
+              }}
+            >
+              {t(expanded ? 'collapseDescription' : 'expandDescription')}
+            </button>
+          </>
+        )}
+        <code className="dhp-name">{bundle.name}</code>
+        {reason === undefined ? null : (
+          <span className="dhp-reason" role="status">
+            {reason}
+          </span>
+        )}
+        {bundle.meta?.error === undefined ? null : (
+          <span className="dhp-reason" role="status">
+            {t('metadataError', { error: bundle.meta.error })}
+          </span>
+        )}
       </div>
-      <span className='dhp-end'>
-        <span className='dhp-progress' role='status'>
-          {busy ? <><span className='dhp-spinner' aria-hidden='true' /><span className='dhp-sr'>{t('applying', { name: title })}</span></> : null}
+      <span className="dhp-end">
+        <span className="dhp-progress" role="status">
+          {busy ? (
+            <>
+              <span className="dhp-spinner" aria-hidden="true" />
+              <span className="dhp-sr">{t('applying', { name: title })}</span>
+            </>
+          ) : null}
         </span>
         <button
-          type='button'
-          role='switch'
+          type="button"
+          role="switch"
           aria-checked={bundle.enabled}
           aria-label={t('toggle', { name: title })}
-          {...reason === undefined ? {} : { title: reason }}
+          {...(reason === undefined ? {} : { title: reason })}
           disabled={disabled}
-          className='dhp-switch'
+          className="dhp-switch"
           onClick={toggle}
         >
-          <span className='dhp-thumb' />
+          <span className="dhp-thumb" />
         </button>
       </span>
     </li>
@@ -120,42 +194,60 @@ function BundleRow({ bundle, busy, listReady, t, resolveText, onToggle }: {
 export function HiddenTab(props: HiddenPluginsFace): ReactNode {
   const { store, ensure, retry, setEnabled, t, resolveText } = props
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
-  useEffect(() => { ensure() }, [ensure])
-  const toggle = useCallback((name: string, enabled: boolean) => { setEnabled(name, enabled) }, [setEnabled])
+  useEffect(() => {
+    ensure()
+  }, [ensure])
+  const toggle = useCallback(
+    (name: string, enabled: boolean) => {
+      setEnabled(name, enabled)
+    },
+    [setEnabled],
+  )
   const firstLoad = state.status === 'idle' || state.status === 'loading'
   return (
-    <section className='dhp-root' data-hidden-plugins>
+    <section className="dhp-root" data-hidden-plugins>
       <style>{STYLES}</style>
-      <h3 className='dhp-heading'>{t('heading')}</h3>
-      <p className='dhp-intro'>{t('intro')}</p>
+      <h3 className="dhp-heading">{t('heading')}</h3>
+      <p className="dhp-intro">{t('intro')}</p>
       {state.notice === null ? null : <NoticeLine notice={state.notice} t={t} />}
-      {firstLoad ? <p className='dhp-status' role='status'>{t('loading')}</p> : null}
-      {state.status === 'error'
-        ? (
-          <div className='dhp-failure'>
-            <WarningMark />
-            <div className='dhp-failureHead'>
-              <p className='dhp-failureText' role='alert'>
-                {state.loadError === undefined || state.loadError === '' ? t('loadFailed') : t('loadFailedReason', { reason: state.loadError })}
-              </p>
-              <button type='button' className='dhp-button' onClick={retry}>{t('retry')}</button>
-            </div>
+      {firstLoad ? (
+        <p className="dhp-status" role="status">
+          {t('loading')}
+        </p>
+      ) : null}
+      {state.status === 'error' ? (
+        <div className="dhp-failure">
+          <WarningMark />
+          <div className="dhp-failureHead">
+            <p className="dhp-failureText" role="alert">
+              {state.loadError === undefined || state.loadError === ''
+                ? t('loadFailed')
+                : t('loadFailedReason', { reason: state.loadError })}
+            </p>
+            <button type="button" className="dhp-button" onClick={retry}>
+              {t('retry')}
+            </button>
           </div>
-        )
-        : null}
-      {state.status === 'ready' && state.bundles.length === 0
-        ? <p className='dhp-status'>{t('empty')}</p>
-        : null}
-      {state.bundles.length === 0
-        ? null
-        : (
-          <ul className='dhp-list' aria-busy={state.status === 'loading'}>
-            {state.bundles.map(bundle => (
-              <BundleRow key={bundle.name} bundle={bundle} busy={state.busy.includes(bundle.name)}
-                listReady={state.status === 'ready'} t={t} resolveText={resolveText} onToggle={toggle} />
-            ))}
-          </ul>
-        )}
+        </div>
+      ) : null}
+      {state.status === 'ready' && state.bundles.length === 0 ? (
+        <p className="dhp-status">{t('empty')}</p>
+      ) : null}
+      {state.bundles.length === 0 ? null : (
+        <ul className="dhp-list" aria-busy={state.status === 'loading'}>
+          {state.bundles.map((bundle) => (
+            <BundleRow
+              key={bundle.name}
+              bundle={bundle}
+              busy={state.busy.includes(bundle.name)}
+              listReady={state.status === 'ready'}
+              t={t}
+              resolveText={resolveText}
+              onToggle={toggle}
+            />
+          ))}
+        </ul>
+      )}
     </section>
   )
 }

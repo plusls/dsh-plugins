@@ -147,7 +147,7 @@ export function negotiateCapabilities(
   }
   const hostInputs = host.inputs ?? ['text']
   const requestedInputs = requested.inputs ?? ['text']
-  const inputs = [...new Set(requestedInputs)].filter(kind => hostInputs.includes(kind))
+  const inputs = [...new Set(requestedInputs)].filter((kind) => hostInputs.includes(kind))
   return { ...flags, inputs }
 }
 
@@ -158,7 +158,10 @@ export interface HarnessPersistenceStore {
 }
 
 export interface HarnessInteractions {
-  request: (request: HarnessInteractionRequest, signal: AbortSignal) => Promise<HarnessInteractionResponse>
+  request: (
+    request: HarnessInteractionRequest,
+    signal: AbortSignal,
+  ) => Promise<HarnessInteractionResponse>
 }
 
 export interface HarnessToolDefinition {
@@ -198,10 +201,10 @@ export type HarnessLaunchOrigin =
   | { readonly kind: 'resume' }
   | { readonly kind: 'fork'; readonly parentSessionId: string }
   | {
-    readonly kind: 'revert'
-    readonly parentSessionId: string
-    readonly token: import('./schema/common.ts').JsonValue
-  }
+      readonly kind: 'revert'
+      readonly parentSessionId: string
+      readonly token: import('./schema/common.ts').JsonValue
+    }
   | { readonly kind: 'import' }
 
 /** 新建会话可用的启动来源；resume 只用于恢复既有会话。 */
@@ -283,7 +286,10 @@ export interface HarnessAdapter {
   status: () => Promise<HarnessStatus>
   describe: () => Promise<HarnessAdapterInfo>
   /** 必备能力：创建会话前返回目录与默认配置，且不得留下持久化会话或恢复句柄。 */
-  describeCatalog: (request: HarnessCatalogRequest, signal: AbortSignal) => Promise<HarnessCatalogInfo>
+  describeCatalog: (
+    request: HarnessCatalogRequest,
+    signal: AbortSignal,
+  ) => Promise<HarnessCatalogInfo>
   openSession: (launch: HarnessLaunch) => Promise<HarnessSession>
   listSessions?: (request: HarnessListSessionsRequest) => Promise<readonly HarnessSessionSummary[]>
   readHistory?: (persistence: HarnessPersistence) => Promise<readonly HarnessHistoryMessage[]>

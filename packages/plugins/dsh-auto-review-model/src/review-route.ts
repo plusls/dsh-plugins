@@ -48,7 +48,10 @@ export function resolveReviewerRoute(config: ReviewerRouteConfig): ReviewerRoute
  * @param route - 要改写成的 provider、model 与可选推理强度。
  * @returns 可以重新交给 ctx.llm.stream 的新请求。
  */
-export function rewriteReviewRequest(options: GenerateOptions, route: ReviewerRoute): GenerateOptions {
+export function rewriteReviewRequest(
+  options: GenerateOptions,
+  route: ReviewerRoute,
+): GenerateOptions {
   const rewritten: GenerateOptions = {
     ...options,
     provider: route.provider,

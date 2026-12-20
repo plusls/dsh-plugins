@@ -36,7 +36,11 @@ export function fitTransform(content: Size, viewport: Size, padding = 32): Trans
   const availableWidth = Math.max(1, viewport.width - padding * 2)
   const availableHeight = Math.max(1, viewport.height - padding * 2)
   // 适应屏幕必须允许缩得比交互下限还小，否则超宽图会被裁掉。
-  const scale = Math.min(MAX_SCALE, availableWidth / content.width, availableHeight / content.height)
+  const scale = Math.min(
+    MAX_SCALE,
+    availableWidth / content.width,
+    availableHeight / content.height,
+  )
   return centered(scale, content, viewport)
 }
 
@@ -49,17 +53,25 @@ export function naturalTransform(content: Size, viewport: Size): Transform {
 export function clampPan(transform: Transform, content: Size, viewport: Size): Transform {
   const scaledWidth = content.width * transform.scale
   const scaledHeight = content.height * transform.scale
-  const tx = scaledWidth <= viewport.width
-    ? (viewport.width - scaledWidth) / 2
-    : clamp(transform.tx, viewport.width - scaledWidth, 0)
-  const ty = scaledHeight <= viewport.height
-    ? (viewport.height - scaledHeight) / 2
-    : clamp(transform.ty, viewport.height - scaledHeight, 0)
+  const tx =
+    scaledWidth <= viewport.width
+      ? (viewport.width - scaledWidth) / 2
+      : clamp(transform.tx, viewport.width - scaledWidth, 0)
+  const ty =
+    scaledHeight <= viewport.height
+      ? (viewport.height - scaledHeight) / 2
+      : clamp(transform.ty, viewport.height - scaledHeight, 0)
   return { scale: transform.scale, tx, ty }
 }
 
 /** 以视口内某个点为锚缩放，缩放后该点下的图表内容保持不动。 */
-export function zoomAt(transform: Transform, content: Size, viewport: Size, point: Point, factor: number): Transform {
+export function zoomAt(
+  transform: Transform,
+  content: Size,
+  viewport: Size,
+  point: Point,
+  factor: number,
+): Transform {
   const fitScale = fitTransform(content, viewport).scale
   const scale = clamp(transform.scale * factor, Math.min(MIN_SCALE, fitScale), MAX_SCALE)
   const ratio = scale / transform.scale
@@ -69,6 +81,16 @@ export function zoomAt(transform: Transform, content: Size, viewport: Size, poin
 }
 
 /** 拖拽平移一段距离。 */
-export function panBy(transform: Transform, content: Size, viewport: Size, dx: number, dy: number): Transform {
-  return clampPan({ scale: transform.scale, tx: transform.tx + dx, ty: transform.ty + dy }, content, viewport)
+export function panBy(
+  transform: Transform,
+  content: Size,
+  viewport: Size,
+  dx: number,
+  dy: number,
+): Transform {
+  return clampPan(
+    { scale: transform.scale, tx: transform.tx + dx, ty: transform.ty + dy },
+    content,
+    viewport,
+  )
 }

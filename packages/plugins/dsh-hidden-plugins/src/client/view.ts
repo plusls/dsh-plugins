@@ -22,9 +22,12 @@ export interface HiddenBundle {
  */
 export function hiddenBundles(bundles: readonly RemoteBundle[]): HiddenBundle[] {
   return bundles
-    .filter(bundle => (bundle.optional && HIDDEN_BUNDLES.has(bundle.name))
-      || (bundle.listedByDefault === false && bundle.error?.code !== 'unsupported-platform'))
-    .map(bundle => ({
+    .filter(
+      (bundle) =>
+        (bundle.optional && HIDDEN_BUNDLES.has(bundle.name)) ||
+        (bundle.listedByDefault === false && bundle.error?.code !== 'unsupported-platform'),
+    )
+    .map((bundle) => ({
       name: bundle.name,
       version: bundle.version,
       meta: bundle.meta,

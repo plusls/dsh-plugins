@@ -9,7 +9,10 @@ export type { CatalogSnapshot }
 
 export interface CatalogCallbacks {
   read: () => Promise<CatalogSnapshot>
-  execute: (request: { name: string; arguments: string; attachments: readonly ContentBlock[] }, signal: AbortSignal) => Promise<CommandResult>
+  execute: (
+    request: { name: string; arguments: string; attachments: readonly ContentBlock[] },
+    signal: AbortSignal,
+  ) => Promise<CommandResult>
 }
 
 export class HarnessCatalog {
@@ -27,27 +30,34 @@ export class HarnessCatalog {
     const snapshot = await this.callbacks.read()
     if (this.closed) return
     const definitions: CommandDefinition[] = [
-      ...snapshot.commands.map(command => this.definition(command.name, command.description,
-        command.inputHint === undefined && command.acceptsAttachments !== true ? undefined : {
-          hint: command.inputHint ?? 'attachments',
-          ...command.acceptsAttachments === true ? { attachments: true } : {},
-        })),
-      ...snapshot.skills.map(skill => this.definition(skill.name, skill.description, undefined)),
+      ...snapshot.commands.map((command) =>
+        this.definition(
+          command.name,
+          command.description,
+          command.inputHint === undefined && command.acceptsAttachments !== true
+            ? undefined
+            : {
+                hint: command.inputHint ?? 'attachments',
+                ...(command.acceptsAttachments === true ? { attachments: true } : {}),
+              },
+        ),
+      ),
+      ...snapshot.skills.map((skill) => this.definition(skill.name, skill.description, undefined)),
     ]
     const previous = this.disposers
     this.disposers = []
     this.ownedNames.clear()
     for (const dispose of previous) dispose()
     try {
-      this.disposers = definitions.map(definition => this.ctx.commands.register(definition))
+      this.disposers = definitions.map((definition) => this.ctx.commands.register(definition))
     } catch (error: unknown) {
       for (const dispose of this.disposers) dispose()
       this.disposers = []
       throw error
     }
     this.ownedNames = new Set([
-      ...snapshot.commands.map(command => command.name),
-      ...snapshot.skills.map(skill => skill.name),
+      ...snapshot.commands.map((command) => command.name),
+      ...snapshot.skills.map((skill) => skill.name),
     ])
   }
 
@@ -71,12 +81,16 @@ export class HarnessCatalog {
     const definition: CommandDefinition = {
       name,
       description,
-      ...input === undefined || (Object.keys(input).length === 0) ? {} : { input },
-      handler: async (invocation) => await this.callbacks.execute({
-        name,
-        arguments: invocation.rawInput.trimStart(),
-        attachments: invocation.attachments,
-      }, invocation.signal),
+      ...(input === undefined || Object.keys(input).length === 0 ? {} : { input }),
+      handler: async (invocation) =>
+        await this.callbacks.execute(
+          {
+            name,
+            arguments: invocation.rawInput.trimStart(),
+            attachments: invocation.attachments,
+          },
+          invocation.signal,
+        ),
     }
     return definition
   }

@@ -6,7 +6,12 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { catalogCall, type ClientServices } from './context.ts'
 import { en, zh, type ModelFormLocaleKey } from './locales.ts'
-import { ModelForm, type CatalogSnapshot, type ModelFormFace, type StoredConfig } from './ModelForm.tsx'
+import {
+  ModelForm,
+  type CatalogSnapshot,
+  type ModelFormFace,
+  type StoredConfig,
+} from './ModelForm.tsx'
 
 export type { CatalogSnapshot, ModelFormFace, StoredConfig } from './ModelForm.tsx'
 export type { ModelFormLocaleKey } from './locales.ts'
@@ -62,9 +67,11 @@ function createCatalog(services: ClientServices, ctx: Context): ModelFormFace['c
     try {
       const response = await call()
       if (current !== generation) return
-      publish(response.ok
-        ? { status: 'ready', groups: response.value.groups }
-        : { status: 'error', groups: [] })
+      publish(
+        response.ok
+          ? { status: 'ready', groups: response.value.groups }
+          : { status: 'error', groups: [] },
+      )
     } catch {
       if (current !== generation) return
       publish({ status: 'error', groups: [] })
@@ -73,19 +80,37 @@ function createCatalog(services: ClientServices, ctx: Context): ModelFormFace['c
   void load()
   for (const event of ['llm/adapters-updated', 'llm/models-updated']) {
     ctx.effect(
-      () => services.remote.$on(event, () => { void load() }),
+      () =>
+        services.remote.$on(event, () => {
+          void load()
+        }),
       `dsh-auto-review-model: ${event}`,
     )
   }
-  ctx.effect(() => ctx.on('connection/reset', () => { void load() }), 'dsh-auto-review-model: connection reset')
-  ctx.effect(() => () => { listeners.clear() }, 'dsh-auto-review-model: catalog listeners')
+  ctx.effect(
+    () =>
+      ctx.on('connection/reset', () => {
+        void load()
+      }),
+    'dsh-auto-review-model: connection reset',
+  )
+  ctx.effect(
+    () => () => {
+      listeners.clear()
+    },
+    'dsh-auto-review-model: catalog listeners',
+  )
   return {
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      return () => {
+        listeners.delete(listener)
+      }
     },
-    reload: () => { void load() },
+    reload: () => {
+      void load()
+    },
   }
 }
 
@@ -100,21 +125,35 @@ export function apply(ctx: Context): void {
     remote: ctx.remote,
     configForms: ctx.configForms,
   }
-  ctx.effect(() => services.locale.register(LOCALE_NS, 'zh', { ...zh }), 'dsh-auto-review-model: zh dictionary')
-  ctx.effect(() => services.locale.register(LOCALE_NS, 'en', { ...en }), 'dsh-auto-review-model: en dictionary')
+  ctx.effect(
+    () => services.locale.register(LOCALE_NS, 'zh', { ...zh }),
+    'dsh-auto-review-model: zh dictionary',
+  )
+  ctx.effect(
+    () => services.locale.register(LOCALE_NS, 'en', { ...en }),
+    'dsh-auto-review-model: en dictionary',
+  )
   const translate = services.locale.bind(LOCALE_NS)
   const face: ModelFormFace = {
     form: services.configForms.get<StoredConfig>(NAMESPACE),
     catalog: createCatalog(services, ctx),
     t: (key: keyof ModelFormLocaleKey) => translate(key),
   }
-  ctx.effect(() => services.configForms.whileServed([NAMESPACE], () => services.slots.inject(
-    'plugins.bundle.config',
-    () => services.slots.register({
-      name: 'plugins.bundle.config',
-      key: PACKAGE_NAME,
-      locale: LOCALE_NS,
-      inject: () => face,
-    }, ModelForm),
-  )), 'dsh-auto-review-model: configuration page')
+  ctx.effect(
+    () =>
+      services.configForms.whileServed([NAMESPACE], () =>
+        services.slots.inject('plugins.bundle.config', () =>
+          services.slots.register(
+            {
+              name: 'plugins.bundle.config',
+              key: PACKAGE_NAME,
+              locale: LOCALE_NS,
+              inject: () => face,
+            },
+            ModelForm,
+          ),
+        ),
+      ),
+    'dsh-auto-review-model: configuration page',
+  )
 }

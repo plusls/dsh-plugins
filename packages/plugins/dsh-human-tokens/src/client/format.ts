@@ -20,7 +20,7 @@ export function duration(ms: number): string {
  * @returns 最后一段；路径为空时返回空字符串。
  */
 export function basenameOf(path: string): string {
-  const parts = path.split(/[\\/]/).filter(part => part.length > 0)
+  const parts = path.split(/[\\/]/).filter((part) => part.length > 0)
   return parts[parts.length - 1] ?? path
 }
 
@@ -31,7 +31,7 @@ export function basenameOf(path: string): string {
  * @returns 用斜杠连起来的尾部片段。
  */
 export function tailPathOf(path: string, count = 2): string {
-  const parts = path.split(/[\\/]/).filter(part => part.length > 0)
+  const parts = path.split(/[\\/]/).filter((part) => part.length > 0)
   return parts.length === 0 ? path : parts.slice(-count).join('/')
 }
 

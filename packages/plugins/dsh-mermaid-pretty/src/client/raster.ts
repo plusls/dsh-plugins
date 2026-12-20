@@ -20,7 +20,11 @@ export class ClipboardInsecureContextError extends Error {
 export type ClipboardImageSupport = 'supported' | 'insecure' | 'unsupported'
 
 /** 判断当前页面能否用异步剪贴板写入图片。 */
-export function clipboardImageSupport(secure: boolean, hasWrite: boolean, hasClipboardItem: boolean): ClipboardImageSupport {
+export function clipboardImageSupport(
+  secure: boolean,
+  hasWrite: boolean,
+  hasClipboardItem: boolean,
+): ClipboardImageSupport {
   if (!secure) return 'insecure'
   if (!hasWrite || !hasClipboardItem) return 'unsupported'
   return 'supported'
@@ -34,13 +38,28 @@ function rasterScale(diagram: RenderedDiagram): number {
 }
 
 /** 用 2 倍像素密度把图表画到 canvas，再导出 PNG。 */
-export async function diagramToPngBlob(diagram: RenderedDiagram, background: string): Promise<Blob> {
+export async function diagramToPngBlob(
+  diagram: RenderedDiagram,
+  background: string,
+): Promise<Blob> {
   const image = new Image()
   const url = URL.createObjectURL(new Blob([diagram.svg], { type: 'image/svg+xml;charset=utf-8' }))
   try {
     await new Promise<void>((resolve, reject) => {
-      image.addEventListener('load', () => { resolve() }, { once: true })
-      image.addEventListener('error', () => { reject(new Error('Failed to load diagram image')) }, { once: true })
+      image.addEventListener(
+        'load',
+        () => {
+          resolve()
+        },
+        { once: true },
+      )
+      image.addEventListener(
+        'error',
+        () => {
+          reject(new Error('Failed to load diagram image'))
+        },
+        { once: true },
+      )
       image.src = url
     })
     const scale = rasterScale(diagram)
@@ -64,7 +83,10 @@ export async function diagramToPngBlob(diagram: RenderedDiagram, background: str
 }
 
 /** 复制图片前先检查浏览器是否提供图片剪贴板 API。 */
-export async function copyDiagramImage(diagram: RenderedDiagram, background: string): Promise<void> {
+export async function copyDiagramImage(
+  diagram: RenderedDiagram,
+  background: string,
+): Promise<void> {
   const support = clipboardImageSupport(
     window.isSecureContext,
     navigator.clipboard?.write !== undefined,
@@ -75,7 +97,9 @@ export async function copyDiagramImage(diagram: RenderedDiagram, background: str
     throw new ClipboardUnsupportedError()
   }
   // 直接把 Promise 交给 ClipboardItem：Safari 要求在用户手势内同步调用 write。
-  await navigator.clipboard.write([new ClipboardItem({ 'image/png': diagramToPngBlob(diagram, background) })])
+  await navigator.clipboard.write([
+    new ClipboardItem({ 'image/png': diagramToPngBlob(diagram, background) }),
+  ])
 }
 
 /** 复制 Mermaid 源码。 */
@@ -103,7 +127,11 @@ export async function copyDiagramCode(code: string): Promise<void> {
 }
 
 /** 下载图表 PNG。 */
-export async function downloadDiagramImage(diagram: RenderedDiagram, background: string, filename = 'mermaid-diagram.png'): Promise<void> {
+export async function downloadDiagramImage(
+  diagram: RenderedDiagram,
+  background: string,
+  filename = 'mermaid-diagram.png',
+): Promise<void> {
   const blob = await diagramToPngBlob(diagram, background)
   const url = URL.createObjectURL(blob)
   try {
@@ -112,6 +140,8 @@ export async function downloadDiagramImage(diagram: RenderedDiagram, background:
     anchor.download = filename
     anchor.click()
   } finally {
-    setTimeout(() => { URL.revokeObjectURL(url) }, 1000)
+    setTimeout(() => {
+      URL.revokeObjectURL(url)
+    }, 1000)
   }
 }

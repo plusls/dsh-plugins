@@ -105,8 +105,16 @@ export function ratioOf(span: Interval): number {
 
 function emptyProgress(sample: BlockSample, now: number): BlockProgress {
   return {
-    key: sample.key, stateId: '', message: sample.message, sessionId: sample.sessionId, chars: sample.chars, intervals: [],
-    readChars: 0, visibleMs: 0, visible: sample.visible, lastSeen: now,
+    key: sample.key,
+    stateId: '',
+    message: sample.message,
+    sessionId: sample.sessionId,
+    chars: sample.chars,
+    intervals: [],
+    readChars: 0,
+    visibleMs: 0,
+    visible: sample.visible,
+    lastSeen: now,
   }
 }
 
@@ -154,7 +162,7 @@ export function advanceBlock(
   const visibleMs = base.visibleMs + (sample.visible ? input.elapsedMs : 0)
   const cap = Math.min(1, intervalsLength(intervals)) * sample.chars
   const credited = input.attentionMs > 0 && canAdvance(base, sample)
-  const step = credited ? READ_SPEED * input.attentionMs / 1000 : 0
+  const step = credited ? (READ_SPEED * input.attentionMs) / 1000 : 0
   const readChars = Math.min(base.readChars + step, cap)
   return { ...base, ...observation, intervals, visibleMs, readChars }
 }
@@ -173,7 +181,7 @@ export function poolWeightOf(block: BlockSample): number {
  */
 export function attentionOf(block: BlockSample, elapsedMs: number, totalWeight: number): number {
   if (elapsedMs <= 0 || totalWeight <= 0) return 0
-  return elapsedMs * poolWeightOf(block) / totalWeight
+  return (elapsedMs * poolWeightOf(block)) / totalWeight
 }
 
 /**
@@ -186,7 +194,8 @@ export function canAdvance(previous: BlockProgress | undefined, sample: BlockSam
   if (previous === undefined || !previous.visible || !sample.visible) return false
   if (sample.visiblePx < MIN_VISIBLE_PX) return false
   if (previous.visibleMs < DROP_MS) return false
-  const cap = Math.min(1, intervalsLength(mergeIntervals(previous.intervals, sample.span))) * sample.chars
+  const cap =
+    Math.min(1, intervalsLength(mergeIntervals(previous.intervals, sample.span))) * sample.chars
   return previous.readChars < cap
 }
 
@@ -244,7 +253,14 @@ export interface SampledElement extends SampledNode {
   readonly parentElement: SampledElement | null
   getAttribute: (name: string) => string | null
   hasAttribute: (name: string) => boolean
-  getBoundingClientRect: () => { top: number; bottom: number; left: number; right: number; height: number; width: number }
+  getBoundingClientRect: () => {
+    top: number
+    bottom: number
+    left: number
+    right: number
+    height: number
+    width: number
+  }
   closest: (selector: string) => SampledElement | null
   querySelector: (selector: string) => SampledElement | null
   querySelectorAll: (selector: string) => Iterable<SampledElement>
@@ -279,7 +295,7 @@ export interface BlockElement extends SampledElement {}
  */
 export function blockUnits<E extends BlockElement>(nodes: readonly E[], fallback: E): E[] {
   const known = new Set<BlockElement>(nodes)
-  const outermost = nodes.filter(node => {
+  const outermost = nodes.filter((node) => {
     let parent = node.parentElement
     while (parent !== null && parent !== fallback) {
       if (known.has(parent)) return false
@@ -372,8 +388,11 @@ export interface KeyedElement {
  * @param element - 消息行元素。
  * @returns 标识信息；没有 key 时返回 undefined。
  */
-export function rowIdentity(element: KeyedElement): { key: string; kind: string; groupPart: string | null } | undefined {
-  const key = element.getAttribute('data-chat-flow-key') ?? element.getAttribute('data-chat-node-key')
+export function rowIdentity(
+  element: KeyedElement,
+): { key: string; kind: string; groupPart: string | null } | undefined {
+  const key =
+    element.getAttribute('data-chat-flow-key') ?? element.getAttribute('data-chat-node-key')
   if (key === null || key === '') return undefined
   return {
     key,

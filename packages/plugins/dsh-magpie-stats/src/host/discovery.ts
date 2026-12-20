@@ -43,7 +43,7 @@ export function providerCandidates(
   entries: readonly ProviderDirectoryEntry[],
   views: readonly ProviderSettingsView[],
 ): ProviderImportCandidate[] {
-  const viewByNs = new Map(views.map(view => [view.ns, view.value]))
+  const viewByNs = new Map(views.map((view) => [view.ns, view.value]))
   const seen = new Set<string>()
   const candidates: ProviderImportCandidate[] = []
   for (const entry of entries) {

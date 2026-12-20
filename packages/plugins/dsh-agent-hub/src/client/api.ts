@@ -1,9 +1,6 @@
 /** 浏览器端 Hub HTTP 客户端：请求直接发送强类型 payload，同源响应按 JSON 解析。 */
 
-import type {
-  HarnessConfigChanges,
-  HarnessSessionSummary,
-} from '../shared/contract.ts'
+import type { HarnessConfigChanges, HarnessSessionSummary } from '../shared/contract.ts'
 import type {
   HubAction,
   HubAdapterView,
@@ -24,7 +21,12 @@ import type {
 } from '../shared/schema/hub.ts'
 import type { CheckoutRecord } from '../shared/schema/storage.ts'
 import type { SessionRuntimeTarget } from '../shared/schema/session-runtime.ts'
-import { HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_SESSION_PATH, HUB_STATE_PATH } from '../shared/hub-paths.ts'
+import {
+  HUB_ACTION_PATH,
+  HUB_EVENTS_PATH,
+  HUB_SESSION_PATH,
+  HUB_STATE_PATH,
+} from '../shared/hub-paths.ts'
 
 export { HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_SESSION_PATH, HUB_STATE_PATH }
 
@@ -119,16 +121,14 @@ async function failure(response: Response, operation: string): Promise<never> {
   } catch {
     throw new HubHttpError(response.status, fallback)
   }
-  const message = isRecord(body) && typeof body['error'] === 'string' && body['error'].length > 0
-    ? body['error'] : fallback
+  const message =
+    isRecord(body) && typeof body['error'] === 'string' && body['error'].length > 0
+      ? body['error']
+      : fallback
   throw new HubHttpError(response.status, message)
 }
 
-async function requestJson<T>(
-  url: string,
-  init: RequestInit,
-  operation: string,
-): Promise<T> {
+async function requestJson<T>(url: string, init: RequestInit, operation: string): Promise<T> {
   const response = await fetch(url, init)
   if (!response.ok) return await failure(response, operation)
   // 同源响应按调用方声明类型直接解析，不在浏览器重复校验。
@@ -136,49 +136,63 @@ async function requestJson<T>(
   return payload
 }
 
-async function postAction<T>(
-  body: HubAction,
-  operation: string,
-  signal?: AbortSignal,
-): Promise<T> {
-  const result = await requestJson<T>(HUB_ACTION_PATH, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-    ...signal === undefined ? {} : { signal },
-  }, operation)
+async function postAction<T>(body: HubAction, operation: string, signal?: AbortSignal): Promise<T> {
+  const result = await requestJson<T>(
+    HUB_ACTION_PATH,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      ...(signal === undefined ? {} : { signal }),
+    },
+    operation,
+  )
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(HUB_STATE_CHANGED_EVENT))
   return result
 }
 
 export async function fetchHubState(signal?: AbortSignal): Promise<HubState> {
-  return await requestJson<HubState>(HUB_STATE_PATH, {
-    headers: { accept: 'application/json' },
-    ...signal === undefined ? {} : { signal },
-  }, 'Agent Hub state')
+  return await requestJson<HubState>(
+    HUB_STATE_PATH,
+    {
+      headers: { accept: 'application/json' },
+      ...(signal === undefined ? {} : { signal }),
+    },
+    'Agent Hub state',
+  )
 }
 
 export async function refreshHubAdapters(): Promise<HubState> {
   return await postAction<HubState>({ type: 'refreshAdapters' }, 'Agent Hub refresh adapters')
 }
 
-export async function fetchHubSession(sessionId: string, signal?: AbortSignal): Promise<HubSessionState> {
+export async function fetchHubSession(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<HubSessionState> {
   const query = new URLSearchParams({ sessionId })
-  return await requestJson<HubSessionState>(HUB_SESSION_PATH + '?' + query.toString(), {
-    headers: { accept: 'application/json' },
-    ...signal === undefined ? {} : { signal },
-  }, 'Agent Hub session state')
+  return await requestJson<HubSessionState>(
+    HUB_SESSION_PATH + '?' + query.toString(),
+    {
+      headers: { accept: 'application/json' },
+      ...(signal === undefined ? {} : { signal }),
+    },
+    'Agent Hub session state',
+  )
 }
 
 export async function configureHubSession(
   sessionId: string,
   changes: HubConfigChanges,
 ): Promise<HubSessionState> {
-  const next = await postAction<HubSessionState>({
-    type: 'configure',
-    sessionId,
-    changes,
-  }, 'Agent Hub configure')
+  const next = await postAction<HubSessionState>(
+    {
+      type: 'configure',
+      sessionId,
+      changes,
+    },
+    'Agent Hub configure',
+  )
   hubSessionStateObserver?.(sessionId, next)
   return next
 }
@@ -187,26 +201,40 @@ export async function selectHubModel(
   sessionId: string,
   selection: { model: string; reasoningEffort?: string },
 ): Promise<HubSessionState> {
-  const next = await postAction<HubSessionState>({
-    type: 'selectModel',
-    sessionId,
-    model: selection.model,
-    ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
-  }, 'Agent Hub select model')
+  const next = await postAction<HubSessionState>(
+    {
+      type: 'selectModel',
+      sessionId,
+      model: selection.model,
+      ...(selection.reasoningEffort === undefined
+        ? {}
+        : { reasoningEffort: selection.reasoningEffort }),
+    },
+    'Agent Hub select model',
+  )
   hubSessionStateObserver?.(sessionId, next)
   return next
 }
 
 export async function listHubSessions(adapterId: string): Promise<readonly HubSessionSummary[]> {
-  return await postAction<readonly HubSessionSummary[]>({ type: 'listSessions', adapterId }, 'Agent Hub native session list')
+  return await postAction<readonly HubSessionSummary[]>(
+    { type: 'listSessions', adapterId },
+    'Agent Hub native session list',
+  )
 }
 
 export async function importHubSession(options: HubImportSessionOptions): Promise<HubAgentView> {
   return await postAction<HubAgentView>({ type: 'importSession', ...options }, 'Agent Hub import')
 }
 
-export async function revertHubSession(sessionId: string, messageId: string): Promise<HubAgentView> {
-  return await postAction<HubAgentView>({ type: 'revert', sessionId, messageId }, 'Agent Hub revert')
+export async function revertHubSession(
+  sessionId: string,
+  messageId: string,
+): Promise<HubAgentView> {
+  return await postAction<HubAgentView>(
+    { type: 'revert', sessionId, messageId },
+    'Agent Hub revert',
+  )
 }
 
 export async function beginHubDraftSession(
@@ -253,7 +281,10 @@ export async function fetchHubDraftCatalog(
   )
 }
 
-export async function setHubDraftCheckoutTitle(sessionId: string, title: string | null): Promise<void> {
+export async function setHubDraftCheckoutTitle(
+  sessionId: string,
+  title: string | null,
+): Promise<void> {
   await postAction<{ readonly ok: true }>(
     { type: 'setDraftCheckoutTitle', sessionId, title },
     'Agent Hub set draft checkout title',
@@ -277,14 +308,17 @@ export async function submitHubDraftPrompt(
       requestId: request.requestId,
       mode: request.mode,
       content: [...request.content],
-      ...request.clientTimeZone === undefined ? {} : { clientTimeZone: request.clientTimeZone },
+      ...(request.clientTimeZone === undefined ? {} : { clientTimeZone: request.clientTimeZone }),
     },
     'Agent Hub submit draft prompt',
   )
 }
 
 export async function renameHubCheckout(id: string, title: string | null): Promise<CheckoutRecord> {
-  return await postAction<CheckoutRecord>({ type: 'renameCheckout', id, title }, 'Agent Hub checkout rename')
+  return await postAction<CheckoutRecord>(
+    { type: 'renameCheckout', id, title },
+    'Agent Hub checkout rename',
+  )
 }
 
 export async function previewHubCheckoutArchive(id: string): Promise<HubCheckoutArchivePreview> {
@@ -299,10 +333,13 @@ export async function setHubCheckoutArchived(
   archived: boolean,
   options: { readonly stopActivity?: boolean } = {},
 ): Promise<CheckoutRecord> {
-  return await postAction<CheckoutRecord>({
-    type: 'setCheckoutArchived',
-    id,
-    archived,
-    ...options.stopActivity === true ? { stopActivity: true } : {},
-  }, 'Agent Hub checkout archive')
+  return await postAction<CheckoutRecord>(
+    {
+      type: 'setCheckoutArchived',
+      id,
+      archived,
+      ...(options.stopActivity === true ? { stopActivity: true } : {}),
+    },
+    'Agent Hub checkout archive',
+  )
 }

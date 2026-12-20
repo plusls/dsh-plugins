@@ -26,7 +26,10 @@ export interface TranslatedAssistant {
 
 export type TranslatedTurnEnd =
   | { readonly reason: 'completed' | 'aborted' | 'max-tokens' | 'refusal' }
-  | { readonly reason: 'error'; readonly error: { readonly message: string; readonly code: string | null } }
+  | {
+      readonly reason: 'error'
+      readonly error: { readonly message: string; readonly code: string | null }
+    }
 
 export type ToolNameResolver = (emittedName: string) => string | undefined
 
@@ -40,7 +43,7 @@ function stringOf(record: Readonly<Record<string, unknown>>, key: string): strin
 }
 
 export function containsToolCall(blocks: readonly ContentBlock[]): boolean {
-  return blocks.some(block => block.type === 'tool-call')
+  return blocks.some((block) => block.type === 'tool-call')
 }
 
 function toolInputArguments(input: unknown): string {
@@ -60,13 +63,14 @@ function nullableNonEmptyString(value: unknown): string | null {
   return nonEmptyString(value) ?? null
 }
 
-type ExternalJsonValue = null | boolean | number | string | ExternalJsonValue[] | { [key: string]: ExternalJsonValue }
+type ExternalJsonValue =
+  null | boolean | number | string | ExternalJsonValue[] | { [key: string]: ExternalJsonValue }
 
 function sanitizeJson(value: unknown): ExternalJsonValue | undefined {
   if (value === null) return null
   if (typeof value === 'string' || typeof value === 'boolean') return value
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
-  if (Array.isArray(value)) return value.map(item => sanitizeJson(item) ?? null)
+  if (Array.isArray(value)) return value.map((item) => sanitizeJson(item) ?? null)
   if (typeof value === 'object') {
     const result: Record<string, ExternalJsonValue> = {}
     for (const [key, item] of Object.entries(value)) {
@@ -79,7 +83,7 @@ function sanitizeJson(value: unknown): ExternalJsonValue | undefined {
 }
 
 function jsonValueOf(value: unknown): ExternalJsonValue {
-  return value === undefined ? null : sanitizeJson(value) ?? null
+  return value === undefined ? null : (sanitizeJson(value) ?? null)
 }
 
 function standardToolCallOf(
@@ -115,7 +119,8 @@ function standardToolCallOf(
         name,
         data: {
           path,
-          offset: typeof offset === 'number' && Number.isInteger(offset) && offset >= 0 ? offset : null,
+          offset:
+            typeof offset === 'number' && Number.isInteger(offset) && offset >= 0 ? offset : null,
           limit: typeof limit === 'number' && Number.isInteger(limit) && limit > 0 ? limit : null,
         },
       }
@@ -135,7 +140,8 @@ function standardToolCallOf(
       const path = nonEmptyString(record['file_path'])
       const oldText = record['old_string']
       const newText = record['new_string']
-      if (path === undefined || typeof oldText !== 'string' || typeof newText !== 'string') return undefined
+      if (path === undefined || typeof oldText !== 'string' || typeof newText !== 'string')
+        return undefined
       return {
         id,
         kind: 'edit_replace',
@@ -217,7 +223,9 @@ function toDshBlock(raw: unknown): ContentBlock | undefined {
     }
     case 'thinking': {
       const thinking = stringOf(block, 'thinking')
-      return thinking === undefined || thinking.length === 0 ? undefined : { type: 'reasoning', text: thinking }
+      return thinking === undefined || thinking.length === 0
+        ? undefined
+        : { type: 'reasoning', text: thinking }
     }
     default:
       return undefined
@@ -248,7 +256,10 @@ function parseUsage(raw: unknown): AssistantUsage | undefined {
 }
 
 /** 翻译 SDK assistant 消息；含工具调用时由 Hub 当作标准 assistant/tool-call 内容。 */
-export function translateAssistant(message: unknown, resolveName: ToolNameResolver): TranslatedAssistant {
+export function translateAssistant(
+  message: unknown,
+  resolveName: ToolNameResolver,
+): TranslatedAssistant {
   const top = asRecord(message)
   const body = asRecord(top?.['message'])
   const rawContent = body?.['content']
@@ -294,7 +305,9 @@ export function translateAssistant(message: unknown, resolveName: ToolNameResolv
   }
 }
 
-export function translateStreamDelta(message: unknown): { block: 'text' | 'reasoning'; index: number; text: string } | undefined {
+export function translateStreamDelta(
+  message: unknown,
+): { block: 'text' | 'reasoning'; index: number; text: string } | undefined {
   const top = asRecord(message)
   const event = asRecord(top?.['event'])
   if (event === undefined || stringOf(event, 'type') !== 'content_block_delta') return undefined
@@ -339,7 +352,12 @@ function toolResultText(content: unknown): string {
 function toolResultOutcome(content: unknown, failed: boolean): ExternalToolOutcome {
   const text = toolResultText(content)
   if (failed) {
-    return { status: 'failed', output: null, error: text.length === 0 ? 'Tool failed' : text, truncated: false }
+    return {
+      status: 'failed',
+      output: null,
+      error: text.length === 0 ? 'Tool failed' : text,
+      truncated: false,
+    }
   }
   return { status: 'completed', output: text, error: null, truncated: false }
 }
@@ -350,10 +368,19 @@ export interface TranslatedToolResult {
 }
 
 /** 把结果侧字段补全为与调用同 kind、同版本的 Hub 外部工具结果。 */
-export function externalToolResultFor(call: ExternalToolCall, outcome: ExternalToolOutcome): ExternalToolResult {
+export function externalToolResultFor(
+  call: ExternalToolCall,
+  outcome: ExternalToolOutcome,
+): ExternalToolResult {
   switch (call.kind) {
     case 'shell':
-      return { id: call.id, kind: 'shell', kindVersion: 1, outcome, data: { exitCode: shellExitCode(outcome) } }
+      return {
+        id: call.id,
+        kind: 'shell',
+        kindVersion: 1,
+        outcome,
+        data: { exitCode: shellExitCode(outcome) },
+      }
     case 'read':
       return { id: call.id, kind: 'read', kindVersion: 1, outcome, data: null }
     case 'write':
@@ -406,14 +433,24 @@ export function translateToolResults(message: unknown): TranslatedToolResult[] {
     if (block === undefined || stringOf(block, 'type') !== 'tool_result') continue
     const callId = stringOf(block, 'tool_use_id')
     if (callId === undefined || callId.length === 0) continue
-    results.push({ callId, outcome: toolResultOutcome(block['content'], block['is_error'] === true) })
+    results.push({
+      callId,
+      outcome: toolResultOutcome(block['content'], block['is_error'] === true),
+    })
   }
   return results
 }
 
 export function translateResult(message: unknown): TranslatedTurnEnd {
   const result = asRecord(message)
-  if (result === undefined) return { reason: 'error', error: { message: 'Claude Code returned an invalid result event', code: 'CLAUDE_CODE_INVALID_RESULT' } }
+  if (result === undefined)
+    return {
+      reason: 'error',
+      error: {
+        message: 'Claude Code returned an invalid result event',
+        code: 'CLAUDE_CODE_INVALID_RESULT',
+      },
+    }
   const subtype = stringOf(result, 'subtype') ?? 'unknown'
   const stopReason = stringOf(result, 'stop_reason')
   if (subtype === 'success' && result['is_error'] !== true) {
@@ -425,12 +462,15 @@ export function translateResult(message: unknown): TranslatedTurnEnd {
     ? result['errors'].filter((entry): entry is string => typeof entry === 'string')
     : []
   const resultText = typeof result['result'] === 'string' ? result['result'] : undefined
-  const text = [resultText, ...errors].filter((entry): entry is string => entry !== undefined && entry.length > 0).join('\n')
+  const text = [resultText, ...errors]
+    .filter((entry): entry is string => entry !== undefined && entry.length > 0)
+    .join('\n')
   return {
     reason: 'error',
     error: {
       message: text.length > 0 ? text : `Claude Code turn failed (${subtype})`,
-      code: subtype === 'success' ? 'CLAUDE_CODE_ERROR_RESULT' : `CLAUDE_CODE_${subtype.toUpperCase()}`,
+      code:
+        subtype === 'success' ? 'CLAUDE_CODE_ERROR_RESULT' : `CLAUDE_CODE_${subtype.toUpperCase()}`,
     },
   }
 }

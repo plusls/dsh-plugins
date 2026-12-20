@@ -20,8 +20,10 @@ export interface MermaidRenderer {
 
 function isRuntime(value: unknown): value is MermaidRuntime {
   if (typeof value !== 'object' || value === null) return false
-  return typeof Reflect.get(value, 'initialize') === 'function'
-    && typeof Reflect.get(value, 'render') === 'function'
+  return (
+    typeof Reflect.get(value, 'initialize') === 'function' &&
+    typeof Reflect.get(value, 'render') === 'function'
+  )
 }
 
 function loadedRuntime(): MermaidRuntime | null {
@@ -41,21 +43,29 @@ export function loadRuntime(url: string): Promise<MermaidRuntime> {
     script.src = url
     script.async = true
     script.dataset.mermaidPretty = ''
-    script.addEventListener('load', () => {
-      const runtime = loadedRuntime()
-      if (runtime === null) {
+    script.addEventListener(
+      'load',
+      () => {
+        const runtime = loadedRuntime()
+        if (runtime === null) {
+          script.remove()
+          pendingRuntime = undefined
+          reject(new Error('Mermaid runtime loaded without a global object'))
+          return
+        }
+        resolve(runtime)
+      },
+      { once: true },
+    )
+    script.addEventListener(
+      'error',
+      () => {
         script.remove()
         pendingRuntime = undefined
-        reject(new Error('Mermaid runtime loaded without a global object'))
-        return
-      }
-      resolve(runtime)
-    }, { once: true })
-    script.addEventListener('error', () => {
-      script.remove()
-      pendingRuntime = undefined
-      reject(new Error('Failed to load Mermaid runtime'))
-    }, { once: true })
+        reject(new Error('Failed to load Mermaid runtime'))
+      },
+      { once: true },
+    )
     document.head.append(script)
   })
   return pendingRuntime
@@ -84,7 +94,8 @@ export function prepareSvg(svg: string): RenderedDiagram {
       continue
     }
     for (const attribute of Array.from(element.attributes)) {
-      if (/^on/i.test(attribute.name) || isExecutableUrl(attribute.value)) element.removeAttribute(attribute.name)
+      if (/^on/i.test(attribute.name) || isExecutableUrl(attribute.value))
+        element.removeAttribute(attribute.name)
     }
   }
   const svgElement = root.querySelector('svg')
@@ -94,7 +105,10 @@ export function prepareSvg(svg: string): RenderedDiagram {
   let height = 0
   const viewBox = svgElement.getAttribute('viewBox')
   if (viewBox !== null) {
-    const parts = viewBox.trim().split(/[\s,]+/).map(Number)
+    const parts = viewBox
+      .trim()
+      .split(/[\s,]+/)
+      .map(Number)
     if (parts.length === 4 && parts.every(Number.isFinite)) {
       width = parts[2] ?? 0
       height = parts[3] ?? 0
@@ -132,8 +146,13 @@ export function createMermaidRenderer(): MermaidRenderer {
       cache.delete(oldest)
     }
   }
-  const getCached = (theme: MermaidThemeName, code: string): RenderedDiagram | undefined => cache.get(cacheKey(theme, code))
-  const render = (theme: MermaidThemeName, code: string, runtimeUrl: string): Promise<RenderedDiagram> => {
+  const getCached = (theme: MermaidThemeName, code: string): RenderedDiagram | undefined =>
+    cache.get(cacheKey(theme, code))
+  const render = (
+    theme: MermaidThemeName,
+    code: string,
+    runtimeUrl: string,
+  ): Promise<RenderedDiagram> => {
     const key = cacheKey(theme, code)
     const cached = cache.get(key)
     if (cached !== undefined) return Promise.resolve(cached)
@@ -150,7 +169,10 @@ export function createMermaidRenderer(): MermaidRenderer {
       remember(key, diagram)
       return diagram
     })
-    queue = task.then(() => undefined, () => undefined)
+    queue = task.then(
+      () => undefined,
+      () => undefined,
+    )
     return task
   }
   return { getCached, render }

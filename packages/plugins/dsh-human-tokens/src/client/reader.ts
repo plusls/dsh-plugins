@@ -9,9 +9,27 @@
  */
 
 import {
-  advanceBlock, attentionOf, BLOCK_SELECTOR, blockUnits, countsAsReading, countsBlockUnit, countsSubtree,
-  FORGET_AFTER_MS, hasProgressRoom, IDLE_MS, isElementNode, messageKeyOf, MIN_VISIBLE_PX, poolWeightOf, rowIdentity, TEXT_NODE,
-  type BlockProgress, type BlockSample, type Interval, type SampledElement, type SubtreeFacts,
+  advanceBlock,
+  attentionOf,
+  BLOCK_SELECTOR,
+  blockUnits,
+  countsAsReading,
+  countsBlockUnit,
+  countsSubtree,
+  FORGET_AFTER_MS,
+  hasProgressRoom,
+  IDLE_MS,
+  isElementNode,
+  messageKeyOf,
+  MIN_VISIBLE_PX,
+  poolWeightOf,
+  rowIdentity,
+  TEXT_NODE,
+  type BlockProgress,
+  type BlockSample,
+  type Interval,
+  type SampledElement,
+  type SubtreeFacts,
 } from './measure.ts'
 
 /** 单批最多带多少条消息产出记录，与 Host 的校验上限一致；剩下的留到下一批。 */
@@ -20,8 +38,14 @@ const MAX_PRODUCED_PER_BATCH = 2000
 /** 计入活跃操作的事件类型。它们只用于刷新最后操作时间。 */
 // 不监听 scroll：DSH 的自动跟随滚动由程序改写 scrollTop 触发，会冒充用户操作，让挂机永不空闲。
 const ACTIVITY_EVENTS = [
-  'keydown', 'pointerdown', 'pointermove', 'wheel',
-  'touchstart', 'touchmove', 'input', 'compositionupdate',
+  'keydown',
+  'pointerdown',
+  'pointermove',
+  'wheel',
+  'touchstart',
+  'touchmove',
+  'input',
+  'compositionupdate',
 ] as const
 
 /** 一个段落在待上报批次里的样子。 */
@@ -66,7 +90,13 @@ export function quantizeReading(pending: PendingReading): PendingReading {
     const delta = Math.floor(block.delta)
     const activeMs = Math.floor(block.activeMs)
     if (delta > 0 || activeMs > 0) {
-      blocks.push({ ...block, progress: Math.floor(block.progress), delta, activeMs, firstProgress: block.firstProgress && delta > 0 })
+      blocks.push({
+        ...block,
+        progress: Math.floor(block.progress),
+        delta,
+        activeMs,
+        firstProgress: block.firstProgress && delta > 0,
+      })
     }
   }
   const produced: PendingProduced[] = []
@@ -100,7 +130,11 @@ export interface Reader {
 
 /** 事件监听需要的最小接口。 */
 export interface SampledEventTarget {
-  addEventListener: (type: string, listener: () => void, options?: { capture?: boolean; passive?: boolean }) => void
+  addEventListener: (
+    type: string,
+    listener: () => void,
+    options?: { capture?: boolean; passive?: boolean },
+  ) => void
   removeEventListener: (type: string, listener: () => void, options?: { capture?: boolean }) => void
 }
 
@@ -182,7 +216,11 @@ function visibleArea(rect: DOMRectLike, band: Interval, width: number): number {
  * @param portRect - 聊天区滚动容器的矩形。
  * @returns 裁掉输入区之后的纵向范围。
  */
-function clampForComposer(document: SampledDocument, band: Interval, portRect: DOMRectLike): Interval {
+function clampForComposer(
+  document: SampledDocument,
+  band: Interval,
+  portRect: DOMRectLike,
+): Interval {
   let end = band.end
   for (const seat of document.querySelectorAll('[data-composer-seat]')) {
     const rect = seat.getBoundingClientRect()
@@ -248,24 +286,32 @@ function isUiOnlyBlock(block: SampledElement): boolean {
 }
 
 /** 读取一行里参与统计的段落；流式回复返回 undefined。 */
-function rowBasics(row: SampledElement): { units: SampledElement[]; owner: string; nodeKey: string } | undefined {
+function rowBasics(
+  row: SampledElement,
+): { units: SampledElement[]; owner: string; nodeKey: string } | undefined {
   const identity = rowIdentity(row)
   if (identity === undefined || !countsAsReading(identity)) return undefined
   if (row.querySelector('[data-streaming]') !== null) return undefined
-  const units = blockUnits([...row.querySelectorAll(BLOCK_SELECTOR)], row).filter(block => !isUiOnlyBlock(block))
+  const units = blockUnits([...row.querySelectorAll(BLOCK_SELECTOR)], row).filter(
+    (block) => !isUiOnlyBlock(block),
+  )
   const nodeKey = row.getAttribute('data-chat-node-key') ?? identity.key
-  const owner = row.closest('[data-conversation-session]')?.getAttribute('data-conversation-session') ?? ''
+  const owner =
+    row.closest('[data-conversation-session]')?.getAttribute('data-conversation-session') ?? ''
   return { units, owner, nodeKey }
 }
 /** 取一行的内容身份；正文原位变化也必须换身份，所以每次重新计算。 */
 function identityOf(basics: { units: SampledElement[]; nodeKey: string }): string {
-  return messageKeyOf(basics.nodeKey, basics.units.map(unit => unit.textContent ?? ''))
+  return messageKeyOf(
+    basics.nodeKey,
+    basics.units.map((unit) => unit.textContent ?? ''),
+  )
 }
 /** 每个本地段落状态一个标识，状态重建时更换。 */
 function nextStateId(): string {
   const bytes = new Uint8Array(8)
   crypto.getRandomValues(bytes)
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 /**
@@ -297,15 +343,23 @@ export function createReader(options: ReaderOptions): Reader {
   const markAllHidden = (now: number): void => {
     for (const [key, progress] of totals) {
       if (!progress.visible) continue
-      totals.set(key, advanceBlock(progress, {
-        key: progress.key,
-        message: progress.message,
-        sessionId: progress.sessionId,
-        chars: progress.chars,
-        span: { start: 0, end: 0 },
-        visiblePx: 0,
-        visible: false,
-      }, now, { elapsedMs: 0, attentionMs: 0, active: false }))
+      totals.set(
+        key,
+        advanceBlock(
+          progress,
+          {
+            key: progress.key,
+            message: progress.message,
+            sessionId: progress.sessionId,
+            chars: progress.chars,
+            span: { start: 0, end: 0 },
+            visiblePx: 0,
+            visible: false,
+          },
+          now,
+          { elapsedMs: 0, attentionMs: 0, active: false },
+        ),
+      )
     }
   }
 
@@ -317,7 +371,9 @@ export function createReader(options: ReaderOptions): Reader {
   }
 
   // 事件处理器集中刷新时间戳，不读 DOM、不做分配，所以高频 pointermove 的开销可以忽略。
-  const onActivity = (): void => { lastInteraction = clock() }
+  const onActivity = (): void => {
+    lastInteraction = clock()
+  }
   // 回到前台或重新聚焦与上一次采样之间可能隔着冻结的整段墙钟，重置计时基线避免补记。
   const onResume = (): void => {
     lastInteraction = clock()
@@ -332,7 +388,8 @@ export function createReader(options: ReaderOptions): Reader {
     listening = true
     lastInteraction = clock()
     document.addEventListener('visibilitychange', onVisibility)
-    for (const type of ACTIVITY_EVENTS) window.addEventListener(type, onActivity, { capture: true, passive: true })
+    for (const type of ACTIVITY_EVENTS)
+      window.addEventListener(type, onActivity, { capture: true, passive: true })
     window.addEventListener('focus', onResume, { capture: true })
     window.addEventListener('blur', pause, { capture: true })
   }
@@ -340,7 +397,8 @@ export function createReader(options: ReaderOptions): Reader {
     if (!listening) return
     listening = false
     document.removeEventListener('visibilitychange', onVisibility)
-    for (const type of ACTIVITY_EVENTS) window.removeEventListener(type, onActivity, { capture: true })
+    for (const type of ACTIVITY_EVENTS)
+      window.removeEventListener(type, onActivity, { capture: true })
     window.removeEventListener('focus', onResume, { capture: true })
     window.removeEventListener('blur', pause, { capture: true })
   }
@@ -375,7 +433,12 @@ export function createReader(options: ReaderOptions): Reader {
         if (chars === 0) continue
         // 整行兜底（消息里没有任何块级元素）用独立后缀，避免与展开后的首个段落撞 key。
         const suffix = block === row ? 'row' : String(index)
-        visible.push({ key: suffix, chars, span: spanOf(rect.top, rect.height, { start: top, end: bottom }), visiblePx })
+        visible.push({
+          key: suffix,
+          chars,
+          span: spanOf(rect.top, rect.height, { start: top, end: bottom }),
+          visiblePx,
+        })
       }
       if (visible.length === 0) continue
       const messageKey = identityOf(basics)
@@ -392,7 +455,7 @@ export function createReader(options: ReaderOptions): Reader {
       }
     }
     // 同屏出现的相同内容共用一条状态与一次注意力，避免重复样本。
-    return [...new Map(samples.map(sample => [sample.key, sample])).values()]
+    return [...new Map(samples.map((sample) => [sample.key, sample])).values()]
   }
   /** 扫描已完成回复的全文产出量，视野外的内容也算，因为「产出」和「读没读到」是两回事。 */
   const scanProduced = (): void => {
@@ -421,22 +484,38 @@ export function createReader(options: ReaderOptions): Reader {
       const id = root.getAttribute('data-conversation-session')
       if (id === null || id === '') continue
       const area = visibleArea(root.getBoundingClientRect(), band, viewportWidth)
-      if (area > bestArea) { bestArea = area; best = id }
+      if (area > bestArea) {
+        bestArea = area
+        best = id
+      }
     }
     if (best === undefined) return
     if (session !== undefined && session !== best) pending.switches += 1
     session = best
   }
 
-  const addPending = (sample: BlockSample, stateId: string, progress: number, delta: number, activeMs: number): void => {
+  const addPending = (
+    sample: BlockSample,
+    stateId: string,
+    progress: number,
+    delta: number,
+    activeMs: number,
+  ): void => {
     const pendingKey = `${sample.key}\u0000${stateId}\u0000${sample.sessionId}`
     const existing = pending.blocks.get(pendingKey)
     const first = delta > 0 && !progressed.has(stateId)
     if (first) progressed.add(stateId)
     if (existing === undefined) {
       pending.blocks.set(pendingKey, {
-        key: sample.key, stateId, message: sample.message, sessionId: sample.sessionId, chars: sample.chars,
-        progress, delta, activeMs, firstProgress: first,
+        key: sample.key,
+        stateId,
+        message: sample.message,
+        sessionId: sample.sessionId,
+        chars: sample.chars,
+        progress,
+        delta,
+        activeMs,
+        firstProgress: first,
       })
       return
     }
@@ -454,7 +533,8 @@ export function createReader(options: ReaderOptions): Reader {
     if (pausedAt !== undefined) {
       const idle = now - pausedAt
       if (idle > 0) {
-        for (const [key, progress] of totals) totals.set(key, { ...progress, lastSeen: progress.lastSeen + idle })
+        for (const [key, progress] of totals)
+          totals.set(key, { ...progress, lastSeen: progress.lastSeen + idle })
       }
       pausedAt = undefined
     }
@@ -463,7 +543,8 @@ export function createReader(options: ReaderOptions): Reader {
     const elapsed = Math.min(raw, intervalMs * 3)
     lastTick = now
     if (raw > elapsed) {
-      for (const [key, progress] of totals) totals.set(key, { ...progress, lastSeen: progress.lastSeen + raw - elapsed })
+      for (const [key, progress] of totals)
+        totals.set(key, { ...progress, lastSeen: progress.lastSeen + raw - elapsed })
     }
     if (elapsed <= 0) return
 
@@ -482,8 +563,9 @@ export function createReader(options: ReaderOptions): Reader {
     }
 
     // 只有至少一个可见段落还有推进空间时才计时；全部读满时盯着屏幕不算阅读，本轮冻结。
-    const potential = samples.some(block => block.visiblePx >= MIN_VISIBLE_PX
-      && hasProgressRoom(totals.get(block.key), block))
+    const potential = samples.some(
+      (block) => block.visiblePx >= MIN_VISIBLE_PX && hasProgressRoom(totals.get(block.key), block),
+    )
     const active = potential && now - lastInteraction <= IDLE_MS
     let totalWeight = 0
     for (const block of samples) totalWeight += poolWeightOf(block)
@@ -491,15 +573,20 @@ export function createReader(options: ReaderOptions): Reader {
     for (const block of samples) {
       const previous = totals.get(block.key)
       const attentionMs = active ? attentionOf(block, elapsed, totalWeight) : 0
-      const advanced = advanceBlock(previous, block, now, { elapsedMs: elapsed, attentionMs, active })
+      const advanced = advanceBlock(previous, block, now, {
+        elapsedMs: elapsed,
+        attentionMs,
+        active,
+      })
       const next = { ...advanced, stateId: previous?.stateId ?? nextStateId() }
       totals.set(block.key, next)
       if (!active) continue
       const delta = next.readChars - (previous?.readChars ?? 0)
-      if (delta > 0 || attentionMs > 0) addPending(block, next.stateId, next.readChars, delta, attentionMs)
+      if (delta > 0 || attentionMs > 0)
+        addPending(block, next.stateId, next.readChars, delta, attentionMs)
     }
     // 离开视口的段落标记为不可见，超过丢弃时长就从内存里删掉。
-    const seen = new Set(samples.map(block => block.key))
+    const seen = new Set(samples.map((block) => block.key))
     for (const [key, progress] of totals) {
       if (seen.has(key)) continue
       if (now - progress.lastSeen > FORGET_AFTER_MS) {
@@ -508,15 +595,23 @@ export function createReader(options: ReaderOptions): Reader {
         continue
       }
       if (!progress.visible) continue
-      totals.set(key, advanceBlock(progress, {
-        key: progress.key,
-        message: progress.message,
-        chars: progress.chars,
-        span: { start: 0, end: 0 },
-        visiblePx: 0,
-        sessionId: progress.sessionId,
-        visible: false,
-      }, now, { elapsedMs: 0, attentionMs: 0, active: false }))
+      totals.set(
+        key,
+        advanceBlock(
+          progress,
+          {
+            key: progress.key,
+            message: progress.message,
+            chars: progress.chars,
+            span: { start: 0, end: 0 },
+            visiblePx: 0,
+            sessionId: progress.sessionId,
+            visible: false,
+          },
+          now,
+          { elapsedMs: 0, attentionMs: 0, active: false },
+        ),
+      )
     }
   }
   return {
@@ -548,7 +643,7 @@ export function createReader(options: ReaderOptions): Reader {
         switches: pending.switches,
       })
     },
-    commit: taken => {
+    commit: (taken) => {
       for (const block of taken.blocks) {
         const pendingKey = `${block.key}\u0000${block.stateId}\u0000${block.sessionId}`
         const existing = pending.blocks.get(pendingKey)
@@ -558,12 +653,16 @@ export function createReader(options: ReaderOptions): Reader {
         const first = existing.firstProgress && !(block.firstProgress && block.delta > 0)
         if (deltaLeft > 0 || msLeft > 0) {
           pending.blocks.set(pendingKey, {
-            ...existing, delta: Math.max(0, deltaLeft), activeMs: Math.max(0, msLeft), firstProgress: first,
+            ...existing,
+            delta: Math.max(0, deltaLeft),
+            activeMs: Math.max(0, msLeft),
+            firstProgress: first,
           })
         } else {
           pending.blocks.delete(pendingKey)
         }
-      }      for (const entry of taken.produced) {
+      }
+      for (const entry of taken.produced) {
         const current = producedPending.get(entry.message)
         if (current === entry.chars) producedPending.delete(entry.message)
         const known = producedKnown.get(entry.message) ?? 0
@@ -572,7 +671,7 @@ export function createReader(options: ReaderOptions): Reader {
       pending.switches = Math.max(0, pending.switches - taken.switches)
     },
     snapshot: () => [...totals.values()],
-    restoreProgress: rows => {
+    restoreProgress: (rows) => {
       for (const row of rows) {
         if (totals.has(row.key)) continue
         const stateId = row.stateId === '' ? nextStateId() : row.stateId

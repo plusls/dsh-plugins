@@ -51,30 +51,42 @@ function expectNumber(value: unknown, label = 'number'): number {
 }
 
 function expectRecords(value: unknown, label = 'records'): Record<string, unknown>[] {
-  return expectArray(value, label).map(item => expectRecord(item, label + ' item'))
+  return expectArray(value, label).map((item) => expectRecord(item, label + ' item'))
 }
 
 function sortedStrings(values: readonly string[]): string[] {
   return values.toSorted((left, right) => left.localeCompare(right))
 }
 
-async function runHubTool(ctx: Context, name: string, args: Record<string, unknown>, agent?: Agent) {
+async function runHubTool(
+  ctx: Context,
+  name: string,
+  args: Record<string, unknown>,
+  agent?: Agent,
+) {
   const batch = await ctx.tools.execute({
     signal: new AbortController().signal,
-    ...agent === undefined ? {} : { agent },
-    calls: [{
-      type: 'tool-call',
-      id: brandString<ToolCallId>('hub-tool-' + String(++callCounter)),
-      name,
-      arguments: JSON.stringify(args),
-    }],
+    ...(agent === undefined ? {} : { agent }),
+    calls: [
+      {
+        type: 'tool-call',
+        id: brandString<ToolCallId>('hub-tool-' + String(++callCounter)),
+        name,
+        arguments: JSON.stringify(args),
+      },
+    ],
   })
   const outcome = batch.results[0]
   if (outcome === undefined) throw new Error('missing tool outcome')
   return outcome.result
 }
 
-async function callHubTool(ctx: Context, name: string, args: Record<string, unknown>, agent?: Agent): Promise<unknown> {
+async function callHubTool(
+  ctx: Context,
+  name: string,
+  args: Record<string, unknown>,
+  agent?: Agent,
+): Promise<unknown> {
   const result = await runHubTool(ctx, name, args, agent)
   if (result.isError) throw new Error(result.error.message)
   if (typeof result.value !== 'string') throw new Error('expected JSON string tool output')
@@ -82,7 +94,12 @@ async function callHubTool(ctx: Context, name: string, args: Record<string, unkn
   return parsedValue
 }
 
-async function callHubToolError(ctx: Context, name: string, args: Record<string, unknown>, agent?: Agent): Promise<string> {
+async function callHubToolError(
+  ctx: Context,
+  name: string,
+  args: Record<string, unknown>,
+  agent?: Agent,
+): Promise<string> {
   const result = await runHubTool(ctx, name, args, agent)
   if (!result.isError) throw new Error('expected tool failure from ' + name)
   return result.error.message
@@ -109,7 +126,13 @@ function createHoldingAdapter(id = 'fake'): {
     }
     completeTurn(session, context, 'done')
   }
-  return { adapter, held, setHold: value => { hold = value } }
+  return {
+    adapter,
+    held,
+    setHold: (value) => {
+      hold = value
+    },
+  }
 }
 
 describe('agent hub tools', () => {
@@ -117,10 +140,21 @@ describe('agent hub tools', () => {
     const root = await workspaceDir()
     const cwd = await workspaceDir()
     const adapter = new FakeAdapter('fake')
-    adapter.capabilities = { ...adapter.capabilities, describeCatalog: true, commands: true, skills: true }
+    adapter.capabilities = {
+      ...adapter.capabilities,
+      describeCatalog: true,
+      commands: true,
+      skills: true,
+    }
     adapter.models = [
       { id: 'one', reasoningEfforts: [], defaultReasoningEffort: null },
-      { id: 'two', name: 'Two', reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high', description: 'ignored' },
+      {
+        id: 'two',
+        name: 'Two',
+        reasoningEfforts: [{ id: 'high' }],
+        defaultReasoningEffort: 'high',
+        description: 'ignored',
+      },
     ]
     adapter.modes = [{ id: 'plan', name: 'Plan', description: 'Read only', isUnattended: false }]
     adapter.statusValue = {
@@ -138,7 +172,11 @@ describe('agent hub tools', () => {
     }
     const info: HarnessCatalogInfo = {
       config: { model: 'one', reasoningEffort: null, mode: 'plan', providerOptions: {} },
-      catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
+      catalog: {
+        models: adapter.models,
+        modes: adapter.modes,
+        providerOptionsSchema: adapter.providerOptionsSchema,
+      },
       commands: [{ name: 'review', description: 'Review' }],
       skills: [{ name: 'helper', description: 'Helper' }],
     }
@@ -146,15 +184,20 @@ describe('agent hub tools', () => {
     const mounted = await mount(root, adapter)
     try {
       expect(await callHubTool(mounted.ctx, 'hub_list_adapters', {})).toEqual({
-        adapters: [{
-          id: 'fake',
-          available: true,
-          warnings: ['slow startup'],
-          info: [{ label: '版本', value: '2.0.0', description: null }],
-        }],
+        adapters: [
+          {
+            id: 'fake',
+            available: true,
+            warnings: ['slow startup'],
+            info: [{ label: '版本', value: '2.0.0', description: null }],
+          },
+        ],
       })
       expect(mounted.ctx.tools.get('hub_describe_catalog')).toBeUndefined()
-      const inspected = await callHubTool(mounted.ctx, 'hub_inspect_adapter', { adapterId: 'fake', target: { kind: 'new-checkout', cwd } })
+      const inspected = await callHubTool(mounted.ctx, 'hub_inspect_adapter', {
+        adapterId: 'fake',
+        target: { kind: 'new-checkout', cwd },
+      })
       expect(inspected).toEqual({
         defaults: { model: 'one', reasoningEffort: null, mode: 'plan', providerOptions: {} },
         models: [
@@ -207,19 +250,23 @@ describe('agent hub tools', () => {
     const cwdB = await workspaceDir()
     const registry = defaultWorkspaceRegistry()
     const adapter = new FakeAdapter('fake')
-    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'ok')
+    }
     const first = await mount(root, adapter, { workspaceRegistry: registry })
     let firstId = ''
     let secondId = ''
     let archivedId = ''
     let archivedCheckoutId = ''
     try {
-      const started = expectRecord(await callHubTool(first.ctx, 'hub_start_agent', {
-        runtime: { kind: 'adapter', adapterId: 'fake' },
-        message: 'first task',
-        title: 'First Agent',
-        target: { kind: 'new-checkout', cwd: cwdA },
-      }))
+      const started = expectRecord(
+        await callHubTool(first.ctx, 'hub_start_agent', {
+          runtime: { kind: 'adapter', adapterId: 'fake' },
+          message: 'first task',
+          title: 'First Agent',
+          target: { kind: 'new-checkout', cwd: cwdA },
+        }),
+      )
       firstId = expectString(started['sessionId'])
       await liveAgent(first.ctx, firstId).whenIdle()
       const second = await first.ctx.agentHub.startAgent({
@@ -245,9 +292,9 @@ describe('agent hub tools', () => {
       expect(live).not.toHaveProperty('adapters')
       expect(live).not.toHaveProperty('relations')
       const liveAgents = expectRecords(live['agents'], 'agents')
-      const liveIds = liveAgents.map(agent => expectString(agent['sessionId']))
+      const liveIds = liveAgents.map((agent) => expectString(agent['sessionId']))
       expect(sortedStrings(liveIds)).toEqual(sortedStrings([firstId, secondId]))
-      const firstView = liveAgents.find(agent => agent['sessionId'] === firstId)
+      const firstView = liveAgents.find((agent) => agent['sessionId'] === firstId)
       expect(firstView).toMatchObject({
         sessionId: firstId,
         title: 'First Agent',
@@ -260,24 +307,36 @@ describe('agent hub tools', () => {
       expect(firstView).toHaveProperty('checkoutId')
       expect(firstView).toHaveProperty('createdAt')
       expect(firstView).toHaveProperty('updatedAt')
-      const secondView = liveAgents.find(agent => agent['sessionId'] === secondId)
+      const secondView = liveAgents.find((agent) => agent['sessionId'] === secondId)
       expect(secondView).toMatchObject({ createdBy: 'parent-session' })
-      const archivedList = expectRecord(await callHubTool(first.ctx, 'hub_list_agents', { includeArchived: true }))
+      const archivedList = expectRecord(
+        await callHubTool(first.ctx, 'hub_list_agents', { includeArchived: true }),
+      )
       const archivedAgents = expectRecords(archivedList['agents'], 'archived agents')
-      expect(archivedAgents.find(agent => agent['sessionId'] === archivedId)).toMatchObject({ archived: true })
-      const filtered = expectRecord(await callHubTool(first.ctx, 'hub_list_agents', {
-        checkoutId: archivedCheckoutId,
-        includeArchived: true,
-        statuses: ['idle'],
-      }))
-      expect(expectRecords(filtered['agents'], 'filtered agents').map(agent => agent['sessionId'])).toEqual([archivedId])
-      const routeFiltered = expectRecord(await callHubTool(first.ctx, 'hub_list_agents', { adapterId: 'other' }))
+      expect(archivedAgents.find((agent) => agent['sessionId'] === archivedId)).toMatchObject({
+        archived: true,
+      })
+      const filtered = expectRecord(
+        await callHubTool(first.ctx, 'hub_list_agents', {
+          checkoutId: archivedCheckoutId,
+          includeArchived: true,
+          statuses: ['idle'],
+        }),
+      )
+      expect(
+        expectRecords(filtered['agents'], 'filtered agents').map((agent) => agent['sessionId']),
+      ).toEqual([archivedId])
+      const routeFiltered = expectRecord(
+        await callHubTool(first.ctx, 'hub_list_agents', { adapterId: 'other' }),
+      )
       expect(routeFiltered['agents']).toEqual([])
       const page1 = expectRecord(await callHubTool(first.ctx, 'hub_list_agents', { limit: 1 }))
       const page1Agents = expectRecords(page1['agents'], 'page1 agents')
       expect(page1Agents).toHaveLength(1)
       const page1Cursor = expectString(page1['nextCursor'], 'nextCursor')
-      const page2 = expectRecord(await callHubTool(first.ctx, 'hub_list_agents', { limit: 1, cursor: page1Cursor }))
+      const page2 = expectRecord(
+        await callHubTool(first.ctx, 'hub_list_agents', { limit: 1, cursor: page1Cursor }),
+      )
       const page2Agents = expectRecords(page2['agents'], 'page2 agents')
       expect(page2Agents).toHaveLength(1)
       expect(page2Agents[0]!['sessionId']).not.toBe(page1Agents[0]!['sessionId'])
@@ -297,11 +356,14 @@ describe('agent hub tools', () => {
     const secondAdapter = new FakeAdapter('fake')
     const second = await mount(root, secondAdapter, { workspaceRegistry: registry })
     try {
-      const all = expectRecord(await callHubTool(second.ctx, 'hub_list_agents', { statuses: ['cold'] }))
+      const all = expectRecord(
+        await callHubTool(second.ctx, 'hub_list_agents', { statuses: ['cold'] }),
+      )
       const coldAgents = expectRecords(all['agents'], 'cold agents')
-      expect(sortedStrings(coldAgents.map(agent => expectString(agent['sessionId']))))
-        .toEqual(sortedStrings([firstId, secondId]))
-      expect(coldAgents.find(agent => agent['sessionId'] === firstId)).toMatchObject({
+      expect(sortedStrings(coldAgents.map((agent) => expectString(agent['sessionId'])))).toEqual(
+        sortedStrings([firstId, secondId]),
+      )
+      expect(coldAgents.find((agent) => agent['sessionId'] === firstId)).toMatchObject({
         title: 'First Agent',
         adapterId: 'fake',
         status: 'cold',
@@ -309,12 +371,17 @@ describe('agent hub tools', () => {
         model: 'fake-model',
         archived: false,
       })
-      const archivedCold = expectRecord(await callHubTool(second.ctx, 'hub_list_agents', {
-        statuses: ['cold'],
-        includeArchived: true,
-      }))
+      const archivedCold = expectRecord(
+        await callHubTool(second.ctx, 'hub_list_agents', {
+          statuses: ['cold'],
+          includeArchived: true,
+        }),
+      )
       const archivedColdAgents = expectRecords(archivedCold['agents'], 'archived cold agents')
-      expect(archivedColdAgents.find(agent => agent['sessionId'] === archivedId)).toMatchObject({ status: 'cold', archived: true })
+      expect(archivedColdAgents.find((agent) => agent['sessionId'] === archivedId)).toMatchObject({
+        status: 'cold',
+        archived: true,
+      })
       expect(secondAdapter.launches).toHaveLength(0)
     } finally {
       await second.ctx.fiber.dispose()
@@ -331,17 +398,28 @@ describe('agent hub tools', () => {
     try {
       const first = await createCheckoutFixture(mounted.ctx, { path: cwdA, title: 'Checkout A' })
       const second = await createCheckoutFixture(mounted.ctx, { path: cwdB })
-      const archived = await createCheckoutFixture(mounted.ctx, { path: cwdB, title: 'Archived', archived: true })
+      const archived = await createCheckoutFixture(mounted.ctx, {
+        path: cwdB,
+        title: 'Archived',
+        archived: true,
+      })
       const active = expectRecord(await callHubTool(mounted.ctx, 'hub_list_checkouts', {}))
       const activeCheckouts = expectRecords(active['checkouts'], 'checkouts')
-      expect(sortedStrings(activeCheckouts.map(checkout => expectString(checkout['checkoutId']))))
-        .toEqual(sortedStrings([first.id, second.id]))
-      const secondView = activeCheckouts.find(checkout => checkout['checkoutId'] === second.id)
+      expect(
+        sortedStrings(activeCheckouts.map((checkout) => expectString(checkout['checkoutId']))),
+      ).toEqual(sortedStrings([first.id, second.id]))
+      const secondView = activeCheckouts.find((checkout) => checkout['checkoutId'] === second.id)
       expect(secondView).toMatchObject({ title: null })
       expect(secondView).toMatchObject({ path: cwdB, kind: 'local', archived: false })
-      const bySubdir = expectRecord(await callHubTool(mounted.ctx, 'hub_list_checkouts', { cwd: subdir }))
-      expect(expectRecords(bySubdir['checkouts'], 'checkouts').map(checkout => checkout['checkoutId'])).toEqual([first.id])
-      const withArchived = expectRecord(await callHubTool(mounted.ctx, 'hub_list_checkouts', { includeArchived: true }))
+      const bySubdir = expectRecord(
+        await callHubTool(mounted.ctx, 'hub_list_checkouts', { cwd: subdir }),
+      )
+      expect(
+        expectRecords(bySubdir['checkouts'], 'checkouts').map((checkout) => checkout['checkoutId']),
+      ).toEqual([first.id])
+      const withArchived = expectRecord(
+        await callHubTool(mounted.ctx, 'hub_list_checkouts', { includeArchived: true }),
+      )
       expect(expectRecords(withArchived['checkouts'], 'checkouts').at(-1)).toMatchObject({
         checkoutId: archived.id,
         archived: true,
@@ -350,7 +428,9 @@ describe('agent hub tools', () => {
       const page1Checkouts = expectRecords(page1['checkouts'], 'page1 checkouts')
       expect(page1Checkouts).toHaveLength(1)
       const page1Cursor = expectString(page1['nextCursor'], 'nextCursor')
-      const page2 = expectRecord(await callHubTool(mounted.ctx, 'hub_list_checkouts', { limit: 1, cursor: page1Cursor }))
+      const page2 = expectRecord(
+        await callHubTool(mounted.ctx, 'hub_list_checkouts', { limit: 1, cursor: page1Cursor }),
+      )
       const page2Checkouts = expectRecords(page2['checkouts'], 'page2 checkouts')
       expect(page2Checkouts[0]!['checkoutId']).not.toBe(page1Checkouts[0]!['checkoutId'])
       expect(page2).not.toHaveProperty('nextCursor')
@@ -364,7 +444,9 @@ describe('agent hub tools', () => {
     const cwd = await workspaceDir()
     const registry = defaultWorkspaceRegistry()
     const adapter = new FakeAdapter('fake')
-    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'done') }
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'done')
+    }
     const first = await mount(root, adapter, { workspaceRegistry: registry })
     let targetId = ''
     let targetCheckoutId = ''
@@ -384,18 +466,34 @@ describe('agent hub tools', () => {
       })
       await first.ctx.agentHub.configureSession({ sessionId: sender.sessionId, title: 'Lead' })
       const senderAgent = liveAgent(first.ctx, sender.sessionId)
-      expect(await callHubToolError(first.ctx, 'hub_send_message', {
-        sessionId: targetId,
-        text: 'anonymous',
-      })).toContain('requires a calling agent session')
-      expect(await callHubToolError(first.ctx, 'hub_send_message', {
-        sessionId: sender.sessionId,
-        text: 'self',
-      }, senderAgent)).toContain('calling session')
-      const result = expectRecord(await callHubTool(first.ctx, 'hub_send_message', {
-        sessionId: targetId,
-        text: 'hello target',
-      }, senderAgent))
+      expect(
+        await callHubToolError(first.ctx, 'hub_send_message', {
+          sessionId: targetId,
+          text: 'anonymous',
+        }),
+      ).toContain('requires a calling agent session')
+      expect(
+        await callHubToolError(
+          first.ctx,
+          'hub_send_message',
+          {
+            sessionId: sender.sessionId,
+            text: 'self',
+          },
+          senderAgent,
+        ),
+      ).toContain('calling session')
+      const result = expectRecord(
+        await callHubTool(
+          first.ctx,
+          'hub_send_message',
+          {
+            sessionId: targetId,
+            text: 'hello target',
+          },
+          senderAgent,
+        ),
+      )
       expect(result).toMatchObject({
         disposition: 'started',
         status: 'running',
@@ -403,7 +501,7 @@ describe('agent hub tools', () => {
       })
       expect(result['messageId']).toEqual(expect.any(String))
       await liveAgent(first.ctx, targetId).whenIdle()
-      const targetSession = adapter.sessions.find(session => session.sent.length >= 2)
+      const targetSession = adapter.sessions.find((session) => session.sent.length >= 2)
       expect(targetSession).toBeDefined()
       const delivered = targetSession!.sent.at(-1)!
       expect(delivered.mode).toBe('followup')
@@ -425,34 +523,51 @@ describe('agent hub tools', () => {
       })
       await liveAgent(first.ctx, archivedTarget.sessionId).whenIdle()
       await registry.archiveSession(brandString<SessionId>(archivedTarget.sessionId))
-      expect(await callHubToolError(first.ctx, 'hub_send_message', {
-        sessionId: archivedTarget.sessionId,
-        text: 'blocked',
-      }, senderAgent)).toContain('archived')
+      expect(
+        await callHubToolError(
+          first.ctx,
+          'hub_send_message',
+          {
+            sessionId: archivedTarget.sessionId,
+            text: 'blocked',
+          },
+          senderAgent,
+        ),
+      ).toContain('archived')
     } finally {
       await first.ctx.fiber.dispose()
     }
     const secondAdapter = new FakeAdapter('fake')
-    secondAdapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'done') }
+    secondAdapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'done')
+    }
     const second = await mount(root, secondAdapter, { workspaceRegistry: registry })
     try {
       const sender = await second.ctx.agentHub.startBlankAgent({
         adapterId: 'fake',
         checkoutId: targetCheckoutId,
       })
-      const resumed = expectRecord(await callHubTool(second.ctx, 'hub_send_message', {
-        sessionId: targetId,
-        text: 'wake up',
-      }, liveAgent(second.ctx, sender.sessionId)))
+      const resumed = expectRecord(
+        await callHubTool(
+          second.ctx,
+          'hub_send_message',
+          {
+            sessionId: targetId,
+            text: 'wake up',
+          },
+          liveAgent(second.ctx, sender.sessionId),
+        ),
+      )
       expect(resumed).toMatchObject({
         disposition: 'started',
         resumed: true,
       })
       await liveAgent(second.ctx, targetId).whenIdle()
-      const targetSession = secondAdapter.sessions.find(session =>
-        session.sent.some(sent => inputText(sent.input).includes('wake up')))
+      const targetSession = secondAdapter.sessions.find((session) =>
+        session.sent.some((sent) => inputText(sent.input).includes('wake up')),
+      )
       expect(targetSession).toBeDefined()
-      const wake = targetSession!.sent.find(sent => inputText(sent.input).includes('wake up'))!
+      const wake = targetSession!.sent.find((sent) => inputText(sent.input).includes('wake up'))!
       expect(inputText(wake.input)).toContain('Session ' + sender.sessionId + ' sent a message: ')
     } finally {
       await second.ctx.fiber.dispose()
@@ -465,8 +580,15 @@ describe('agent hub tools', () => {
     const { adapter, held, setHold } = createHoldingAdapter()
     const mounted = await mount(root, adapter)
     try {
-      const target = await mounted.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'new-checkout', cwd } })
-      const sender = await mounted.ctx.agentHub.startBlankAgent({ adapterId: 'fake', checkoutId: target.checkoutId })
+      const target = await mounted.ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        message: 'run',
+        target: { kind: 'new-checkout', cwd },
+      })
+      const sender = await mounted.ctx.agentHub.startBlankAgent({
+        adapterId: 'fake',
+        checkoutId: target.checkoutId,
+      })
       await waitFor(() => held.length === 1, 'first held turn')
       const targetAgent = liveAgent(mounted.ctx, target.sessionId)
       expect(targetAgent.status).toBe('running')
@@ -479,7 +601,11 @@ describe('agent hub tools', () => {
       expect(queued).toMatchObject({ disposition: 'queued', status: 'running', resumed: false })
       setHold(false)
       completeTurn(held[0]!.session, held[0]!.context, 'first done')
-      await waitFor(() => adapter.sessions[0]!.sent.some(sent => inputText(sent.input).includes('after turn')), 'queued delivery')
+      await waitFor(
+        () =>
+          adapter.sessions[0]!.sent.some((sent) => inputText(sent.input).includes('after turn')),
+        'queued delivery',
+      )
       await targetAgent.whenIdle()
     } finally {
       await mounted.ctx.fiber.dispose()
@@ -490,8 +616,15 @@ describe('agent hub tools', () => {
     const steering = createHoldingAdapter()
     const steerCtx = await mount(steerRoot, steering.adapter)
     try {
-      const target = await steerCtx.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'new-checkout', cwd: steerCwd } })
-      const sender = await steerCtx.ctx.agentHub.startBlankAgent({ adapterId: 'fake', checkoutId: target.checkoutId })
+      const target = await steerCtx.ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        message: 'run',
+        target: { kind: 'new-checkout', cwd: steerCwd },
+      })
+      const sender = await steerCtx.ctx.agentHub.startBlankAgent({
+        adapterId: 'fake',
+        checkoutId: target.checkoutId,
+      })
       await waitFor(() => steering.held.length === 1, 'steer held turn')
       const steered = await steerCtx.ctx.agentHub.sendAgentMessage({
         sessionId: target.sessionId,
@@ -500,7 +633,13 @@ describe('agent hub tools', () => {
         activeTurnBehavior: 'steer',
       })
       expect(steered).toMatchObject({ disposition: 'steered', status: 'running' })
-      await waitFor(() => steering.adapter.sessions[0]!.sent.some(sent => sent.mode === 'steer' && inputText(sent.input).includes('join now')), 'steer delivery')
+      await waitFor(
+        () =>
+          steering.adapter.sessions[0]!.sent.some(
+            (sent) => sent.mode === 'steer' && inputText(sent.input).includes('join now'),
+          ),
+        'steer delivery',
+      )
     } finally {
       await steerCtx.ctx.fiber.dispose()
     }
@@ -511,8 +650,15 @@ describe('agent hub tools', () => {
     fallback.adapter.capabilities = { ...fallback.adapter.capabilities, steer: false }
     const fallbackCtx = await mount(fallbackRoot, fallback.adapter)
     try {
-      const target = await fallbackCtx.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'new-checkout', cwd: fallbackCwd } })
-      const sender = await fallbackCtx.ctx.agentHub.startBlankAgent({ adapterId: 'fake', checkoutId: target.checkoutId })
+      const target = await fallbackCtx.ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        message: 'run',
+        target: { kind: 'new-checkout', cwd: fallbackCwd },
+      })
+      const sender = await fallbackCtx.ctx.agentHub.startBlankAgent({
+        adapterId: 'fake',
+        checkoutId: target.checkoutId,
+      })
       await waitFor(() => fallback.held.length === 1, 'fallback held turn')
       const queued = await fallbackCtx.ctx.agentHub.sendAgentMessage({
         sessionId: target.sessionId,
@@ -521,7 +667,7 @@ describe('agent hub tools', () => {
         activeTurnBehavior: 'steer',
       })
       expect(queued).toMatchObject({ disposition: 'queued', status: 'running' })
-      expect(fallback.adapter.sessions[0]!.sent.some(sent => sent.mode === 'steer')).toBe(false)
+      expect(fallback.adapter.sessions[0]!.sent.some((sent) => sent.mode === 'steer')).toBe(false)
     } finally {
       await fallbackCtx.ctx.fiber.dispose()
     }
@@ -531,8 +677,15 @@ describe('agent hub tools', () => {
     const interrupting = createHoldingAdapter()
     const interruptCtx = await mount(interruptRoot, interrupting.adapter)
     try {
-      const target = await interruptCtx.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'new-checkout', cwd: interruptCwd } })
-      const sender = await interruptCtx.ctx.agentHub.startBlankAgent({ adapterId: 'fake', checkoutId: target.checkoutId })
+      const target = await interruptCtx.ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        message: 'run',
+        target: { kind: 'new-checkout', cwd: interruptCwd },
+      })
+      const sender = await interruptCtx.ctx.agentHub.startBlankAgent({
+        adapterId: 'fake',
+        checkoutId: target.checkoutId,
+      })
       await waitFor(() => interrupting.held.length === 1, 'interrupt held turn')
       interrupting.setHold(false)
       const interrupted = await interruptCtx.ctx.agentHub.sendAgentMessage({
@@ -542,7 +695,13 @@ describe('agent hub tools', () => {
         activeTurnBehavior: 'interrupt',
       })
       expect(interrupted).toMatchObject({ disposition: 'interrupted' })
-      await waitFor(() => interrupting.adapter.sessions[0]!.sent.some(sent => inputText(sent.input).includes('stop and switch')), 'interrupt next turn')
+      await waitFor(
+        () =>
+          interrupting.adapter.sessions[0]!.sent.some((sent) =>
+            inputText(sent.input).includes('stop and switch'),
+          ),
+        'interrupt next turn',
+      )
     } finally {
       await interruptCtx.ctx.fiber.dispose()
     }
@@ -558,22 +717,34 @@ describe('agent hub tools', () => {
       { id: 'two', reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high' },
     ]
     adapter.modes = [{ id: 'plan', name: 'Plan' }]
-    adapter.providerOptionsSchema = { type: 'object', additionalProperties: false, properties: { fast: { type: 'boolean' } } }
-    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'done') }
+    adapter.providerOptionsSchema = {
+      type: 'object',
+      additionalProperties: false,
+      properties: { fast: { type: 'boolean' } },
+    }
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'done')
+    }
     const first = await mount(root, adapter)
     let sessionId = ''
     try {
-      const started = await first.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'start', target: { kind: 'new-checkout', cwd } })
+      const started = await first.ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        message: 'start',
+        target: { kind: 'new-checkout', cwd },
+      })
       sessionId = started.sessionId
       await liveAgent(first.ctx, sessionId).whenIdle()
-      const updated = expectRecord(await callHubTool(first.ctx, 'hub_configure_agent', {
-        sessionId,
-        title: 'Renamed',
-        model: 'two',
-        reasoningEffort: 'high',
-        mode: 'plan',
-        providerOptions: { fast: true },
-      }))
+      const updated = expectRecord(
+        await callHubTool(first.ctx, 'hub_configure_agent', {
+          sessionId,
+          title: 'Renamed',
+          model: 'two',
+          reasoningEffort: 'high',
+          mode: 'plan',
+          providerOptions: { fast: true },
+        }),
+      )
       expect(updated).toMatchObject({
         sessionId,
         title: 'Renamed',
@@ -588,9 +759,15 @@ describe('agent hub tools', () => {
       })
       const fake = adapter.sessions[0]!
       expect(fake.modelChanges.at(-1)).toEqual({ model: 'two', reasoningEffort: 'high' })
-      expect(adapter.configureCalls.at(-1)).toEqual({ mode: 'plan', providerOptions: { fast: true } })
+      expect(adapter.configureCalls.at(-1)).toEqual({
+        mode: 'plan',
+        providerOptions: { fast: true },
+      })
       const beforeChanges = fake.modelChanges.length
-      const invalidModel = await callHubToolError(first.ctx, 'hub_configure_agent', { sessionId, model: 'missing' })
+      const invalidModel = await callHubToolError(first.ctx, 'hub_configure_agent', {
+        sessionId,
+        model: 'missing',
+      })
       expect(invalidModel).toContain('unknown harness model')
       expect(invalidModel).toContain('available:')
       expect(invalidModel).toContain('"fake-model"')
@@ -612,13 +789,19 @@ describe('agent hub tools', () => {
       { id: 'two', reasoningEfforts: [], defaultReasoningEffort: null },
     ]
     secondAdapter.modes = [{ id: 'plan', name: 'Plan' }]
-    secondAdapter.providerOptionsSchema = { type: 'object', additionalProperties: false, properties: { fast: { type: 'boolean' } } }
+    secondAdapter.providerOptionsSchema = {
+      type: 'object',
+      additionalProperties: false,
+      properties: { fast: { type: 'boolean' } },
+    }
     const second = await mount(root, secondAdapter)
     try {
-      const renamed = expectRecord(await callHubTool(second.ctx, 'hub_configure_agent', {
-        sessionId,
-        title: 'Cold Rename',
-      }))
+      const renamed = expectRecord(
+        await callHubTool(second.ctx, 'hub_configure_agent', {
+          sessionId,
+          title: 'Cold Rename',
+        }),
+      )
       expect(renamed).toMatchObject({
         sessionId,
         title: 'Cold Rename',
@@ -626,10 +809,12 @@ describe('agent hub tools', () => {
         cwd,
       })
       expect(secondAdapter.launches).toHaveLength(0)
-      const configured = expectRecord(await callHubTool(second.ctx, 'hub_configure_agent', {
-        sessionId,
-        model: 'two',
-      }))
+      const configured = expectRecord(
+        await callHubTool(second.ctx, 'hub_configure_agent', {
+          sessionId,
+          model: 'two',
+        }),
+      )
       expect(configured).toMatchObject({
         sessionId,
         title: 'Cold Rename',
@@ -654,47 +839,69 @@ describe('agent hub tools', () => {
     }
     const catalogInfo: HarnessCatalogInfo = {
       config: { model: 'fake-model', reasoningEffort: null, providerOptions: {} },
-      catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
+      catalog: {
+        models: adapter.models,
+        modes: adapter.modes,
+        providerOptionsSchema: adapter.providerOptionsSchema,
+      },
       commands: [],
       skills: [],
     }
-    adapter.describeCatalogImpl = async request => ({
+    adapter.describeCatalogImpl = async (request) => ({
       ...catalogInfo,
       config: { ...catalogInfo.config, providerOptions: request.config.providerOptions ?? {} },
     })
-    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'ok')
+    }
     const mounted = await mount(root, adapter)
     try {
-      const parent = expectRecord(await callHubTool(mounted.ctx, 'hub_start_agent', {
-        runtime: { kind: 'adapter', adapterId: 'fake', providerOptions: { fast: true } },
-        message: 'parent',
-        target: { kind: 'new-checkout', cwd },
-      }))
+      const parent = expectRecord(
+        await callHubTool(mounted.ctx, 'hub_start_agent', {
+          runtime: { kind: 'adapter', adapterId: 'fake', providerOptions: { fast: true } },
+          message: 'parent',
+          target: { kind: 'new-checkout', cwd },
+        }),
+      )
       const parentId = expectString(parent['sessionId'])
       const parentCheckoutId = expectString(parent['checkoutId'])
       await liveAgent(mounted.ctx, parentId).whenIdle()
-      expect(adapter.launches.at(-1)?.config).toEqual({ mode: null, providerOptions: { fast: true } })
+      expect(adapter.launches.at(-1)?.config).toEqual({
+        mode: null,
+        providerOptions: { fast: true },
+      })
 
       const parentAgent = liveAgent(mounted.ctx, parentId)
-      const child = expectRecord(await callHubTool(mounted.ctx, 'hub_start_agent', {
-        runtime: { kind: 'adapter', adapterId: 'fake' },
-        message: 'child',
-      }, parentAgent))
+      const child = expectRecord(
+        await callHubTool(
+          mounted.ctx,
+          'hub_start_agent',
+          {
+            runtime: { kind: 'adapter', adapterId: 'fake' },
+            message: 'child',
+          },
+          parentAgent,
+        ),
+      )
       expect(child['checkoutId']).toBe(parentCheckoutId)
       await liveAgent(mounted.ctx, expectString(child['sessionId'])).whenIdle()
 
       const launches = adapter.launches.length
-      expect(await callHubToolError(mounted.ctx, 'hub_start_agent', {
-        runtime: { kind: 'adapter', adapterId: 'fake', providerOptions: { missing: true } },
-        message: 'bad',
-        target: { kind: 'new-checkout', cwd: await workspaceDir() },
-      })).toContain('providerOptions.missing')
+      expect(
+        await callHubToolError(mounted.ctx, 'hub_start_agent', {
+          runtime: { kind: 'adapter', adapterId: 'fake', providerOptions: { missing: true } },
+          message: 'bad',
+          target: { kind: 'new-checkout', cwd: await workspaceDir() },
+        }),
+      ).toContain('providerOptions.missing')
       expect(adapter.launches).toHaveLength(launches)
 
-      expect(await callHubToolError(mounted.ctx, 'hub_start_agent', {
-        runtime: { kind: 'dsh', providerOptions: {} },
-        message: 'bad runtime',
-      })).toMatch(/runtime|oneOf/)
+      expect(
+        await callHubToolError(mounted.ctx, 'hub_start_agent', {
+          runtime: { kind: 'dsh', providerOptions: {} },
+          message: 'bad runtime',
+        }),
+      ).toMatch(/runtime|oneOf/)
     } finally {
       await mounted.ctx.fiber.dispose()
     }
@@ -704,7 +911,9 @@ describe('agent hub tools', () => {
     const root = await workspaceDir()
     const cwd = await workspaceDir()
     const adapter = new FakeAdapter('fake')
-    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'done') }
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'done')
+    }
     const { ctx } = await mount(root, adapter)
     try {
       const summary = await ctx.agentHub.startAgent({
@@ -715,8 +924,9 @@ describe('agent hub tools', () => {
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       await ctx.agentHub.setCheckoutArchived(summary.checkoutId, true, { stopActivity: true })
-      await expect(ctx.agentHub.configureSession({ sessionId: summary.sessionId, title: 'Blocked' }))
-        .rejects.toThrow(/archived/)
+      await expect(
+        ctx.agentHub.configureSession({ sessionId: summary.sessionId, title: 'Blocked' }),
+      ).rejects.toThrow(/archived/)
       expect(await ctx.agentHub.configureSession({ sessionId: summary.sessionId })).toMatchObject({
         sessionId: summary.sessionId,
         title: 'Original',
@@ -738,18 +948,24 @@ describe('agent hub tools', () => {
         await native.started
         expect(native.handle.agent.status).toBe('running')
         // 原生主会话在首个 pre-step 时已自动绑定 Checkout，可被 Hub 管理工具取消。
-        expect(await callHubTool(mounted.ctx, 'hub_cancel_agent', { sessionId: String(nativeId) }))
-          .toEqual({ ok: true })
+        expect(
+          await callHubTool(mounted.ctx, 'hub_cancel_agent', { sessionId: String(nativeId) }),
+        ).toEqual({ ok: true })
         await native.handle.agent.whenIdle()
         expect(native.handle.agent.status).toBe('idle')
       } finally {
         await native.handle.dispose()
       }
-      const target = await mounted.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'new-checkout', cwd: root } })
+      const target = await mounted.ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        message: 'run',
+        target: { kind: 'new-checkout', cwd: root },
+      })
       await waitFor(() => held.length === 1, 'held hub turn')
       expect(liveAgent(mounted.ctx, target.sessionId).status).toBe('running')
-      expect(await callHubTool(mounted.ctx, 'hub_cancel_agent', { sessionId: target.sessionId }))
-        .toEqual({ ok: true })
+      expect(
+        await callHubTool(mounted.ctx, 'hub_cancel_agent', { sessionId: target.sessionId }),
+      ).toEqual({ ok: true })
       await liveAgent(mounted.ctx, target.sessionId).whenIdle()
       expect(liveAgent(mounted.ctx, target.sessionId).status).toBe('idle')
     } finally {
@@ -776,7 +992,12 @@ describe('agent hub tools', () => {
         id: callId,
         kind: 'shell',
         kindVersion: 1,
-        outcome: { status: 'completed', output: 'ran ' + input.type, error: null, truncated: false },
+        outcome: {
+          status: 'completed',
+          output: 'ran ' + input.type,
+          error: null,
+          truncated: false,
+        },
         data: { exitCode: 0 },
       })
       turn.assistant([
@@ -795,14 +1016,19 @@ describe('agent hub tools', () => {
         createdBy: 'creator-session',
       })
       await liveAgent(mounted.ctx, summary.sessionId).whenIdle()
-      const sender = await mounted.ctx.agentHub.startBlankAgent({ adapterId: 'fake', checkoutId: summary.checkoutId })
+      const sender = await mounted.ctx.agentHub.startBlankAgent({
+        adapterId: 'fake',
+        checkoutId: summary.checkoutId,
+      })
       await mounted.ctx.agentHub.sendAgentMessage({
         sessionId: summary.sessionId,
         text: 'second prompt',
         senderSessionId: sender.sessionId,
       })
       await liveAgent(mounted.ctx, summary.sessionId).whenIdle()
-      const state = expectRecord(await callHubTool(mounted.ctx, 'hub_session_state', { sessionId: summary.sessionId }))
+      const state = expectRecord(
+        await callHubTool(mounted.ctx, 'hub_session_state', { sessionId: summary.sessionId }),
+      )
       expect(state).toEqual({
         sessionId: summary.sessionId,
         title: 'Activity Target',
@@ -821,39 +1047,49 @@ describe('agent hub tools', () => {
           providerOptions: {},
         },
       })
-      const activity = expectRecord(await callHubTool(mounted.ctx, 'hub_session_activity', {
-        sessionId: summary.sessionId,
-        limit: 100,
-      }))
+      const activity = expectRecord(
+        await callHubTool(mounted.ctx, 'hub_session_activity', {
+          sessionId: summary.sessionId,
+          limit: 100,
+        }),
+      )
       expect(activity['sessionId']).toBe(summary.sessionId)
       const entries = expectRecords(activity['entries'], 'entries')
-      const kinds = new Set(entries.map(entry => expectString(entry['kind'], 'kind')))
+      const kinds = new Set(entries.map((entry) => expectString(entry['kind'], 'kind')))
       expect(kinds).toEqual(new Set(['message', 'assistant', 'tool', 'turn-end']))
-      expect(entries.some(entry => JSON.stringify(entry).includes('hidden reasoning'))).toBe(false)
-      expect(entries.find(entry => entry['kind'] === 'assistant')).toMatchObject({ text: 'Visible answer' })
-      expect(entries.find(entry => entry['kind'] === 'tool')).toMatchObject({
+      expect(entries.some((entry) => JSON.stringify(entry).includes('hidden reasoning'))).toBe(
+        false,
+      )
+      expect(entries.find((entry) => entry['kind'] === 'assistant')).toMatchObject({
+        text: 'Visible answer',
+      })
+      expect(entries.find((entry) => entry['kind'] === 'tool')).toMatchObject({
         name: 'shell',
         status: 'completed',
       })
-      expect(entries.filter(entry => entry['kind'] === 'message')).toEqual([
+      expect(entries.filter((entry) => entry['kind'] === 'message')).toEqual([
         expect.objectContaining({ text: 'first prompt' }),
         expect.objectContaining({ senderSessionId: sender.sessionId }),
       ])
-      const seqs = entries.map(entry => expectNumber(entry['seq'], 'seq'))
+      const seqs = entries.map((entry) => expectNumber(entry['seq'], 'seq'))
       expect(seqs).toEqual(seqs.toSorted((left, right) => left - right))
       const pivot = expectNumber(entries[3]?.['seq'], 'pivot seq')
-      const older = expectRecord(await callHubTool(mounted.ctx, 'hub_session_activity', {
-        sessionId: summary.sessionId,
-        limit: 100,
-        beforeSeq: pivot,
-      }))
+      const older = expectRecord(
+        await callHubTool(mounted.ctx, 'hub_session_activity', {
+          sessionId: summary.sessionId,
+          limit: 100,
+          beforeSeq: pivot,
+        }),
+      )
       const olderEntries = expectRecords(older['entries'], 'older entries')
       expect(olderEntries.length).toBeGreaterThan(0)
-      expect(olderEntries.every(entry => expectNumber(entry['seq'], 'seq') < pivot)).toBe(true)
-      const latest = expectRecord(await callHubTool(mounted.ctx, 'hub_session_activity', {
-        sessionId: summary.sessionId,
-        limit: 1,
-      }))
+      expect(olderEntries.every((entry) => expectNumber(entry['seq'], 'seq') < pivot)).toBe(true)
+      const latest = expectRecord(
+        await callHubTool(mounted.ctx, 'hub_session_activity', {
+          sessionId: summary.sessionId,
+          limit: 1,
+        }),
+      )
       const latestEntries = expectRecords(latest['entries'], 'latest entries')
       expect(latestEntries).toHaveLength(1)
       expect(latestEntries[0]!['seq']).toBe(entries.at(-1)?.['seq'])
@@ -883,13 +1119,17 @@ describe('agent hub tools', () => {
       expect(liveAgent(mounted.ctx, sessionId).status).toBe('running')
       const statSpy = vi.spyOn(mounted.ctx.sessionPersistence, 'stat')
       const openSpy = vi.spyOn(mounted.ctx.sessionData, 'open')
-      const activity = expectRecord(await callHubTool(mounted.ctx, 'hub_session_activity', {
-        sessionId,
-        limit: 100,
-      }))
+      const activity = expectRecord(
+        await callHubTool(mounted.ctx, 'hub_session_activity', {
+          sessionId,
+          limit: 100,
+        }),
+      )
       const entries = expectRecords(activity['entries'], 'entries')
-      expect(entries.some(entry => entry['kind'] === 'turn-end')).toBe(false)
-      expect(entries.find(entry => entry['kind'] === 'message')).toMatchObject({ text: 'keep running' })
+      expect(entries.some((entry) => entry['kind'] === 'turn-end')).toBe(false)
+      expect(entries.find((entry) => entry['kind'] === 'message')).toMatchObject({
+        text: 'keep running',
+      })
       expect(statSpy).not.toHaveBeenCalled()
       expect(openSpy).not.toHaveBeenCalled()
       statSpy.mockRestore()
@@ -901,7 +1141,9 @@ describe('agent hub tools', () => {
         } catch {
           // 测试失败时释放现场，避免未结束的轮次阻塞上下文销毁。
         }
-        await liveAgent(mounted.ctx, sessionId).whenIdle().catch(() => undefined)
+        await liveAgent(mounted.ctx, sessionId)
+          .whenIdle()
+          .catch(() => undefined)
       }
       await mounted.ctx.fiber.dispose()
     }
@@ -910,7 +1152,9 @@ describe('agent hub tools', () => {
   it('reports the interrupted turn-end when a cold session has an unclosed turn', async () => {
     const root = await workspaceDir()
     const firstAdapter = new FakeAdapter('fake')
-    firstAdapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    firstAdapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'ok')
+    }
     const first = await mount(root, firstAdapter)
     let sessionId = ''
     try {
@@ -931,10 +1175,12 @@ describe('agent hub tools', () => {
     try {
       const state = expectRecord(await callHubTool(second.ctx, 'hub_session_state', { sessionId }))
       expect(state['status']).toBe('cold')
-      const activity = expectRecord(await callHubTool(second.ctx, 'hub_session_activity', {
-        sessionId,
-        limit: 100,
-      }))
+      const activity = expectRecord(
+        await callHubTool(second.ctx, 'hub_session_activity', {
+          sessionId,
+          limit: 100,
+        }),
+      )
       const entries = expectRecords(activity['entries'], 'entries')
       expect(entries.at(-1)).toMatchObject({ kind: 'turn-end', reason: 'interrupted' })
     } finally {
@@ -959,20 +1205,25 @@ describe('agent hub tools', () => {
       const invalidTarget = { kind: 'checkout', checkoutId: 'checkout', cwd: root }
       const cases = [
         ['hub_inspect_adapter', { adapterId: 'fake', target: invalidTarget }],
-        ['hub_start_agent', {
-          runtime: { kind: 'adapter', adapterId: 'fake' },
-          message: 'x',
-          target: invalidTarget,
-        }],
-        ['hub_import_session', {
-          adapterId: 'fake',
-          persistence: JSON.stringify({ version: 1, data: null }),
-          target: invalidTarget,
-        }],
+        [
+          'hub_start_agent',
+          {
+            runtime: { kind: 'adapter', adapterId: 'fake' },
+            message: 'x',
+            target: invalidTarget,
+          },
+        ],
+        [
+          'hub_import_session',
+          {
+            adapterId: 'fake',
+            persistence: JSON.stringify({ version: 1, data: null }),
+            target: invalidTarget,
+          },
+        ],
       ] as const
       for (const [name, args] of cases) {
-        expect(await callHubToolError(mounted.ctx, name, args))
-          .toMatch(/target|oneOf/)
+        expect(await callHubToolError(mounted.ctx, name, args)).toMatch(/target|oneOf/)
       }
     } finally {
       await mounted.ctx.fiber.dispose()
@@ -985,7 +1236,11 @@ describe('agent hub tools', () => {
     adapter.capabilities = { ...adapter.capabilities, describeCatalog: true }
     adapter.describeCatalogImpl = async () => ({
       config: { model: 'fake-model', reasoningEffort: null, providerOptions: {} },
-      catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
+      catalog: {
+        models: adapter.models,
+        modes: adapter.modes,
+        providerOptionsSchema: adapter.providerOptionsSchema,
+      },
       commands: [],
       skills: [],
     })
@@ -993,10 +1248,22 @@ describe('agent hub tools', () => {
     try {
       const persistence = JSON.stringify({ version: 1, data: null })
       const cases: readonly (readonly [string, Record<string, unknown>])[] = [
-        ['hub_start_agent', { runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'x', cwd: root }],
-        ['hub_start_agent', { runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'x', checkoutId: 'checkout' }],
-        ['hub_start_agent', { runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'x', fork: true }],
-        ['hub_start_agent', { runtime: { kind: 'dsh' }, message: 'x', providerOptions: { fast: true } }],
+        [
+          'hub_start_agent',
+          { runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'x', cwd: root },
+        ],
+        [
+          'hub_start_agent',
+          { runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'x', checkoutId: 'checkout' },
+        ],
+        [
+          'hub_start_agent',
+          { runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'x', fork: true },
+        ],
+        [
+          'hub_start_agent',
+          { runtime: { kind: 'dsh' }, message: 'x', providerOptions: { fast: true } },
+        ],
         ['hub_inspect_adapter', { adapterId: 'fake', cwd: root }],
         ['hub_inspect_adapter', { adapterId: 'fake', checkoutId: 'checkout' }],
         ['hub_import_session', { adapterId: 'fake', persistence, cwd: root }],

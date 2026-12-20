@@ -33,7 +33,9 @@ export function hubEventStream(ctx: Context, signal: AbortSignal): ReadableStrea
           finish()
         }
       }
-      const changed = (): void => { send(CHANGED) }
+      const changed = (): void => {
+        send(CHANGED)
+      }
       const agentsChanged = (sessionId: string): void => {
         send(CHANGED)
         send(SESSION_CHANGED_PREFIX + JSON.stringify({ sessionId }) + EVENT_END)

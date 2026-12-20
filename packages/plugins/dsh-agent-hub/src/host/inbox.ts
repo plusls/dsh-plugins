@@ -37,7 +37,7 @@ function applySplice(state: InboxStateFull, splice: InboxSplice) {
   }
   if (removed.length === 0) return { state: { ...state, queues }, removed }
   if (splice.outcome === 'canceled') {
-    const discarded = new Set(removed.map(message => message.id))
+    const discarded = new Set(removed.map((message) => message.id))
     for (const { id } of splice.inserted) discarded.delete(id)
     const keep = (message: UserMessage): boolean => !discarded.has(message.id)
     return {
@@ -51,7 +51,10 @@ function applySplice(state: InboxStateFull, splice: InboxSplice) {
       removed,
     }
   }
-  return { state: { queues, claim: { ...state.claim, pending: [...state.claim.pending, ...removed] } }, removed }
+  return {
+    state: { queues, claim: { ...state.claim, pending: [...state.claim.pending, ...removed] } },
+    removed,
+  }
 }
 
 function applyEvent(state: InboxStateFull, event: SessionEvent): InboxStateFull {
@@ -60,8 +63,14 @@ function applyEvent(state: InboxStateFull, event: SessionEvent): InboxStateFull 
       const data = event.data
       const removedCount = data.removedCount ?? 0
       const length = state.queues[data.target].length
-      if (!Number.isSafeInteger(data.start) || data.start < 0 || data.start > length
-        || !Number.isSafeInteger(removedCount) || removedCount < 0 || data.start + removedCount > length) {
+      if (
+        !Number.isSafeInteger(data.start) ||
+        data.start < 0 ||
+        data.start > length ||
+        !Number.isSafeInteger(removedCount) ||
+        removedCount < 0 ||
+        data.start + removedCount > length
+      ) {
         throw new Error(`invalid inbox splice at seq ${event.seq}`)
       }
       return applySplice(state, { ...data, removedCount }).state
@@ -72,7 +81,13 @@ function applyEvent(state: InboxStateFull, event: SessionEvent): InboxStateFull 
     case 'turn/end': {
       const { pending, interrupted } = state.claim
       if (pending.length === 0 && interrupted.length === 0) return state
-      return { ...state, claim: { pending: [], interrupted: event.data.reason.kind === 'interrupted' ? pending : [] } }
+      return {
+        ...state,
+        claim: {
+          pending: [],
+          interrupted: event.data.reason.kind === 'interrupted' ? pending : [],
+        },
+      }
     }
     case 'session/end-seed': {
       if (event.data.inherited !== true) return state
@@ -94,8 +109,10 @@ function hasPendingMessages(
   messages: readonly UserMessage[],
   options: PendingInputOptions,
 ): boolean {
-  return messages.some(message =>
-    options.ignoreWorkingDirectoryNotices !== true || message.source.kind !== 'working-directory')
+  return messages.some(
+    (message) =>
+      options.ignoreWorkingDirectoryNotices !== true || message.source.kind !== 'working-directory',
+  )
 }
 
 export function inboxMessagesHavePendingInput(
@@ -111,10 +128,12 @@ export function inboxHasPendingInput(
   options: PendingInputOptions = {},
 ): boolean {
   const state = events.reduce(applyEvent, emptyState())
-  return hasPendingMessages(state.queues['next-turn'], options)
-    || hasPendingMessages(state.queues['next-step'], options)
-    || hasPendingMessages(state.claim.pending, options)
-    || hasPendingMessages(state.claim.interrupted, options)
+  return (
+    hasPendingMessages(state.queues['next-turn'], options) ||
+    hasPendingMessages(state.queues['next-step'], options) ||
+    hasPendingMessages(state.claim.pending, options) ||
+    hasPendingMessages(state.claim.interrupted, options)
+  )
 }
 
 /** 外部 Agent 的 Inbox 实现；所有变更都通过 durable splice 事件记录。 */
@@ -130,9 +149,15 @@ export class HubInbox implements Inbox {
     this.state = events.reduce(applyEvent, emptyState())
   }
 
-  get nextTurn(): readonly UserMessage[] { return this.state.queues['next-turn'] }
-  get nextStep(): readonly UserMessage[] { return this.state.queues['next-step'] }
-  get hasPending(): boolean { return this.nextTurn.length > 0 || this.nextStep.length > 0 }
+  get nextTurn(): readonly UserMessage[] {
+    return this.state.queues['next-turn']
+  }
+  get nextStep(): readonly UserMessage[] {
+    return this.state.queues['next-step']
+  }
+  get hasPending(): boolean {
+    return this.nextTurn.length > 0 || this.nextStep.length > 0
+  }
 
   /** 恢复崩溃中断 turn 留下的未进入 step 的输入。 */
   restoreInterrupted(): void {
@@ -198,15 +223,26 @@ export class HubInbox implements Inbox {
     return true
   }
 
-  splice(target: InboxTarget, start: number, deleteCount: number, inserted: UserMessage[]): UserMessage[] {
+  splice(
+    target: InboxTarget,
+    start: number,
+    deleteCount: number,
+    inserted: UserMessage[],
+  ): UserMessage[] {
     return this.mutate(target, start, deleteCount, inserted, true)
   }
 
   private returnClaim(source: keyof ClaimState): void {
     const claims = this.state.claim[source]
     if (claims.length === 0) return
-    const queued = new Set([...this.nextTurn, ...this.nextStep].map(message => message.id))
-    this.mutate('next-turn', 0, 0, claims.filter(message => !queued.has(message.id)), false)
+    const queued = new Set([...this.nextTurn, ...this.nextStep].map((message) => message.id))
+    this.mutate(
+      'next-turn',
+      0,
+      0,
+      claims.filter((message) => !queued.has(message.id)),
+      false,
+    )
   }
 
   private clearClaimFor(kind: string): void {
@@ -220,7 +256,7 @@ export class HubInbox implements Inbox {
 
   private locate(messageId: MessageId): { target: InboxTarget; index: number } | undefined {
     for (const target of ['next-turn', 'next-step'] as const) {
-      const index = this.state.queues[target].findIndex(message => message.id === messageId)
+      const index = this.state.queues[target].findIndex((message) => message.id === messageId)
       if (index >= 0) return { target, index }
     }
     return undefined
@@ -236,16 +272,20 @@ export class HubInbox implements Inbox {
     const inbox = this.state.queues[target]
     const truncatedStart = Math.trunc(start)
     const offset = Number.isNaN(truncatedStart) ? 0 : truncatedStart
-    const actualStart = offset < 0 ? Math.max(inbox.length + offset, 0) : Math.min(offset, inbox.length)
+    const actualStart =
+      offset < 0 ? Math.max(inbox.length + offset, 0) : Math.min(offset, inbox.length)
     const truncatedDelete = Math.trunc(deleteCount)
-    const actualDelete = Math.min(Math.max(Number.isNaN(truncatedDelete) ? 0 : truncatedDelete, 0), inbox.length - actualStart)
+    const actualDelete = Math.min(
+      Math.max(Number.isNaN(truncatedDelete) ? 0 : truncatedDelete, 0),
+      inbox.length - actualStart,
+    )
     if (actualDelete === 0 && inserted.length === 0) return []
     const splice: InboxSplice = {
       target,
       start: actualStart,
-      ...actualDelete === 0 ? {} : { removedCount: actualDelete },
+      ...(actualDelete === 0 ? {} : { removedCount: actualDelete }),
       inserted,
-      ...discardRemoved && actualDelete > 0 ? { outcome: 'canceled' as const } : {},
+      ...(discardRemoved && actualDelete > 0 ? { outcome: 'canceled' as const } : {}),
     }
     const event = this.session.append('agent/inbox/spliced', splice)
     const result = applySplice(this.state, splice)
@@ -253,7 +293,8 @@ export class HubInbox implements Inbox {
     if (discardRemoved) {
       for (const message of result.removed) this.dispatch.emit('agent/inbox/discarded', { message })
     }
-    for (const message of event.data.inserted) this.dispatch.emit('agent/inbox/inserted', { message })
+    for (const message of event.data.inserted)
+      this.dispatch.emit('agent/inbox/inserted', { message })
     return result.removed
   }
 }

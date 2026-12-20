@@ -38,7 +38,9 @@ function claimFor(turn: ToolClaimTurn, record: ToolCallState): ToolClaim {
     step: turn.step,
     toolStep: turn.toolStep,
     signal: turn.signal,
-    complete: () => { record.completed = true },
+    complete: () => {
+      record.completed = true
+    },
   }
 }
 
@@ -113,7 +115,9 @@ export class HubToolClaims {
       }
     }
     if (this.knownToolCallIds.has(request.callId)) {
-      return Promise.reject(new Error('harness tool call belongs to a closed turn or step: ' + request.callId))
+      return Promise.reject(
+        new Error('harness tool call belongs to a closed turn or step: ' + request.callId),
+      )
     }
     return this.waitForClaim(request)
   }
@@ -155,7 +159,9 @@ export class HubToolClaims {
         pending.reject(new Error('harness tool call aborted: agent disposed'))
       }
       timer = setTimeout(() => {
-        pending.reject(new Error('harness tool call timed out waiting for assistant declaration: ' + callId))
+        pending.reject(
+          new Error('harness tool call timed out waiting for assistant declaration: ' + callId),
+        )
       }, TOOL_CLAIM_TIMEOUT_MS)
       timer.unref()
       if (signal.aborted) {

@@ -33,7 +33,8 @@ export default defineConfig([
     outputOptions: {
       entryFileNames: 'client.js',
       intro: 'var module = { exports: {} }; var exports = module.exports;',
-      banner: () => `window.__ModuleLoader__.load({ id: ${JSON.stringify(PACKAGE_NAME)}, factory: (require) => {`,
+      banner: () =>
+        `window.__ModuleLoader__.load({ id: ${JSON.stringify(PACKAGE_NAME)}, factory: (require) => {`,
       footer: 'return module.exports; } });',
     },
   },

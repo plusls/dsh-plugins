@@ -20,7 +20,7 @@ const NEW_CHECKOUT_VALUE = '__new__'
 const CHECKOUT_VALUE_PREFIX = 'checkout:'
 
 function selectableCheckouts(checkouts: readonly HubCheckoutView[]): readonly HubCheckoutView[] {
-  return checkouts.filter(checkout => !checkout.archived)
+  return checkouts.filter((checkout) => !checkout.archived)
 }
 
 /** 把当前选择转换为目标定位；选择无效时返回 null，让调用方禁用提交。 */
@@ -29,7 +29,9 @@ export function checkoutSelectionPayload(
   checkouts: readonly HubCheckoutView[],
 ): HubTargetLocation | null {
   if (selection.mode === 'checkout') {
-    const usable = selectableCheckouts(checkouts).some(checkout => checkout.id === selection.checkoutId)
+    const usable = selectableCheckouts(checkouts).some(
+      (checkout) => checkout.id === selection.checkoutId,
+    )
     return usable ? { kind: 'checkout', checkoutId: selection.checkoutId } : null
   }
   if (selection.mode === 'create') {
@@ -51,12 +53,12 @@ interface CheckoutPickerProps {
 export function CheckoutPicker(props: CheckoutPickerProps): ReactNode {
   const { checkouts, sessions, selection, disabled, t, onChange } = props
   const usable = selectableCheckouts(checkouts)
-  const selectedValue = selection.mode === 'checkout'
-    && usable.some(checkout => checkout.id === selection.checkoutId)
-    ? CHECKOUT_VALUE_PREFIX + selection.checkoutId
-    : selection.mode === 'create'
-      ? NEW_CHECKOUT_VALUE
-      : CHECKOUT_PLACEHOLDER_VALUE
+  const selectedValue =
+    selection.mode === 'checkout' && usable.some((checkout) => checkout.id === selection.checkoutId)
+      ? CHECKOUT_VALUE_PREFIX + selection.checkoutId
+      : selection.mode === 'create'
+        ? NEW_CHECKOUT_VALUE
+        : CHECKOUT_PLACEHOLDER_VALUE
   const changeFromValue = (value: string): void => {
     if (value === NEW_CHECKOUT_VALUE) {
       onChange({ mode: 'create', cwd: '' })
@@ -69,13 +71,21 @@ export function CheckoutPicker(props: CheckoutPickerProps): ReactNode {
     onChange(EMPTY_CHECKOUT_SELECTION)
   }
   return (
-    <div className='ahb-fieldStack'>
-      <label className='ahb-field'>
+    <div className="ahb-fieldStack">
+      <label className="ahb-field">
         <span>{t('checkout')}</span>
-        <select className='ahb-select' value={selectedValue} disabled={disabled}
-          onChange={(event) => { changeFromValue(event.currentTarget.value) }}>
-          <option value={CHECKOUT_PLACEHOLDER_VALUE} disabled>{t('selectCheckout')}</option>
-          {usable.map(checkout => (
+        <select
+          className="ahb-select"
+          value={selectedValue}
+          disabled={disabled}
+          onChange={(event) => {
+            changeFromValue(event.currentTarget.value)
+          }}
+        >
+          <option value={CHECKOUT_PLACEHOLDER_VALUE} disabled>
+            {t('selectCheckout')}
+          </option>
+          {usable.map((checkout) => (
             <option key={checkout.id} value={CHECKOUT_VALUE_PREFIX + checkout.id}>
               {checkoutDisplayTitle(checkout, sessions)} ({checkout.path})
             </option>
@@ -83,17 +93,22 @@ export function CheckoutPicker(props: CheckoutPickerProps): ReactNode {
           <option value={NEW_CHECKOUT_VALUE}>{t('newCheckoutFromCwd')}</option>
         </select>
       </label>
-      {selection.mode === 'create'
-        ? (
-          <label className='ahb-field'>
-            <span>{t('cwd')}</span>
-            <Input className='ahb-cwdInput' type='text' value={selection.cwd} disabled={disabled}
-              placeholder={t('cwdPlaceholder')}
-              onChange={(event) => { onChange({ mode: 'create', cwd: event.currentTarget.value }) }} />
-          </label>
-        )
-        : null}
-      <span className='ahb-muted'>{t('checkoutHint')}</span>
+      {selection.mode === 'create' ? (
+        <label className="ahb-field">
+          <span>{t('cwd')}</span>
+          <Input
+            className="ahb-cwdInput"
+            type="text"
+            value={selection.cwd}
+            disabled={disabled}
+            placeholder={t('cwdPlaceholder')}
+            onChange={(event) => {
+              onChange({ mode: 'create', cwd: event.currentTarget.value })
+            }}
+          />
+        </label>
+      ) : null}
+      <span className="ahb-muted">{t('checkoutHint')}</span>
     </div>
   )
 }

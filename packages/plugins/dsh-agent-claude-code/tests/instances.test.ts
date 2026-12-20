@@ -26,7 +26,11 @@ describe('Claude Code instance configuration', () => {
           defaultReasoningEfforts: { sonnet: 'high', haiku: 'low' },
         },
         legacy: { displayName: 'Legacy', defaultReasoningEffort: 'high' },
-        'legacy-concrete': { displayName: 'Legacy concrete', defaultModel: 'opus', defaultReasoningEffort: 'xhigh' },
+        'legacy-concrete': {
+          displayName: 'Legacy concrete',
+          defaultModel: 'opus',
+          defaultReasoningEffort: 'xhigh',
+        },
       },
     })
     expect(resolveInstances(config.instances.get())).toEqual([
@@ -78,20 +82,80 @@ describe('Claude Code instance configuration', () => {
     expect(() => Config({ instances: { '': { displayName: 'Empty' } } })).toThrow()
     expect(() => Config({ instances: { claude: {} } })).toThrow()
     expect(() => Config({ instances: { claude: { displayName: '   ' } } })).toThrow()
-    expect(() => Config({ instances: { claude: { displayName: 'Claude', executable: '' } } })).toThrow()
-    // @ts-expect-error invalid mode is rejected by the runtime schema
-    expect(() => Config({ instances: { claude: { displayName: 'Claude', defaultMode: 'bypassPermissions' } } })).toThrow()
-    // @ts-expect-error invalid effort is rejected by the runtime schema
-    expect(() => Config({ instances: { claude: { displayName: 'Claude', defaultReasoningEfforts: { sonnet: 'off' } } } })).toThrow()
-    // @ts-expect-error null override effort is rejected by the runtime schema
-    expect(() => Config({ instances: { claude: { displayName: 'Claude', defaultReasoningEfforts: { sonnet: null } } } })).toThrow()
-    expect(() => Config({ instances: { claude: { displayName: 'Claude', env: { 'BAD KEY': 'x' } } } })).toThrow()
-    expect(() => Config({ instances: { claude: { displayName: 'Claude', env: { ANTHROPIC_AUTH_TOKEN: 'x' } } } })).toThrow()
-    expect(() => Config({ instances: { claude: { displayName: 'Claude', configDir: '/tmp/claude', env: { CLAUDE_CONFIG_DIR: '/other' } } } })).toThrow()
+    expect(() =>
+      Config({ instances: { claude: { displayName: 'Claude', executable: '' } } }),
+    ).toThrow()
+    expect(() =>
+      Config({
+        instances: {
+          claude: {
+            displayName: 'Claude',
+            // @ts-expect-error invalid mode is rejected by the runtime schema
+            defaultMode: 'bypassPermissions',
+          },
+        },
+      }),
+    ).toThrow()
+    expect(() =>
+      Config({
+        instances: {
+          claude: {
+            displayName: 'Claude',
+            defaultReasoningEfforts: {
+              // @ts-expect-error invalid effort is rejected by the runtime schema
+              sonnet: 'off',
+            },
+          },
+        },
+      }),
+    ).toThrow()
+    expect(() =>
+      Config({
+        instances: {
+          claude: {
+            displayName: 'Claude',
+            defaultReasoningEfforts: {
+              // @ts-expect-error null override effort is rejected by the runtime schema
+              sonnet: null,
+            },
+          },
+        },
+      }),
+    ).toThrow()
+    expect(() =>
+      Config({ instances: { claude: { displayName: 'Claude', env: { 'BAD KEY': 'x' } } } }),
+    ).toThrow()
+    expect(() =>
+      Config({
+        instances: { claude: { displayName: 'Claude', env: { ANTHROPIC_AUTH_TOKEN: 'x' } } },
+      }),
+    ).toThrow()
+    expect(() =>
+      Config({
+        instances: {
+          claude: {
+            displayName: 'Claude',
+            configDir: '/tmp/claude',
+            env: { CLAUDE_CONFIG_DIR: '/other' },
+          },
+        },
+      }),
+    ).toThrow()
     // @ts-expect-error null instance value is rejected by the runtime schema
     expect(() => Config({ instances: { claude: null } })).toThrow()
-    // @ts-expect-error null environment value is rejected by the runtime schema
-    expect(() => Config({ instances: { claude: { displayName: 'Claude', env: { SAFE: null } } } })).toThrow()
+    expect(() =>
+      Config({
+        instances: {
+          claude: {
+            displayName: 'Claude',
+            env: {
+              // @ts-expect-error null environment value is rejected by the runtime schema
+              SAFE: null,
+            },
+          },
+        },
+      }),
+    ).toThrow()
   })
 
   it('serializes a plain settings schema without transform callbacks', () => {
@@ -118,23 +182,28 @@ describe('Claude Code instance configuration', () => {
         defaultReasoningEffort: 'high',
       },
     })
-    expect(resolved).toEqual([{
-      id: 'claude-ds',
-      displayName: 'Claude (DS)',
-      executable: '/opt/claude',
-      configDir: '/tmp/claude-ds',
-      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1234' },
-      defaultModel: 'sonnet',
-      defaultMode: 'auto',
-      defaultReasoningEfforts: { sonnet: 'low' },
-    }])
+    expect(resolved).toEqual([
+      {
+        id: 'claude-ds',
+        displayName: 'Claude (DS)',
+        executable: '/opt/claude',
+        configDir: '/tmp/claude-ds',
+        env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1234' },
+        defaultModel: 'sonnet',
+        defaultMode: 'auto',
+        defaultReasoningEfforts: { sonnet: 'low' },
+      },
+    ])
   })
 
   it('builds the instance process environment', () => {
-    const env = instanceEnvironment({
-      configDir: '/tmp/claude-ds',
-      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1234' },
-    }, { PATH: '/bin', CLAUDE_CODE_ENTRYPOINT: 'host' })
+    const env = instanceEnvironment(
+      {
+        configDir: '/tmp/claude-ds',
+        env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1234' },
+      },
+      { PATH: '/bin', CLAUDE_CODE_ENTRYPOINT: 'host' },
+    )
     expect(env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:1234')
     expect(env['CLAUDE_CONFIG_DIR']).toBe('/tmp/claude-ds')
     expect(env['CLAUDE_CODE_ENTRYPOINT']).toBe('host')

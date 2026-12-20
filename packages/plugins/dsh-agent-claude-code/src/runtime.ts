@@ -35,7 +35,9 @@ export interface ClaudeHistoryEntry {
 
 export interface ClaudeRuntime {
   query: (params: Parameters<typeof officialQuery>[0]) => ClaudeQuery
-  listSessions: (options?: Parameters<typeof officialListSessions>[0]) => Promise<readonly ClaudeSessionSummary[]>
+  listSessions: (
+    options?: Parameters<typeof officialListSessions>[0],
+  ) => Promise<readonly ClaudeSessionSummary[]>
   getSessionMessages: (
     sessionId: string,
     options?: Parameters<typeof officialGetSessionMessages>[1],
@@ -44,10 +46,10 @@ export interface ClaudeRuntime {
 
 export function createClaudeRuntime(): ClaudeRuntime {
   return {
-    query: params => officialQuery(params),
+    query: (params) => officialQuery(params),
     async listSessions(options) {
       const rows = await officialListSessions(options)
-      return rows.map(row => ({
+      return rows.map((row) => ({
         sessionId: row.sessionId,
         ...(row.summary === undefined ? {} : { summary: row.summary }),
         ...(row.customTitle === undefined ? {} : { customTitle: row.customTitle }),
@@ -58,7 +60,7 @@ export function createClaudeRuntime(): ClaudeRuntime {
     },
     async getSessionMessages(sessionId, options) {
       const rows = await officialGetSessionMessages(sessionId, options)
-      return rows.map(row => ({
+      return rows.map((row) => ({
         type: row.type,
         ...(row.message === undefined ? {} : { message: row.message }),
       }))

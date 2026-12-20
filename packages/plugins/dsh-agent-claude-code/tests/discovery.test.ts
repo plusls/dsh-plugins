@@ -18,7 +18,7 @@ async function scratch(): Promise<string> {
 async function fakeClaude(directory: string, version: string): Promise<string> {
   await mkdir(directory, { recursive: true })
   const file = join(directory, 'claude')
-  await writeFile(file, '#!/bin/sh\nprintf \'' + version + ' (Claude Code)\\n\'\n')
+  await writeFile(file, "#!/bin/sh\nprintf '" + version + " (Claude Code)\\n'\n")
   await chmod(file, 0o755)
   return file
 }
@@ -27,7 +27,10 @@ describe('Claude Code discovery', () => {
   it('accepts an explicit executable and parses its version', async () => {
     const root = await scratch()
     const file = await fakeClaude(root, '2.1.336')
-    await expect(discoverClaudeExecutable({ explicit: file })).resolves.toEqual({ executable: file, version: '2.1.336' })
+    await expect(discoverClaudeExecutable({ explicit: file })).resolves.toEqual({
+      executable: file,
+      version: '2.1.336',
+    })
   })
 
   it('finds claude on PATH', async () => {
@@ -49,6 +52,8 @@ describe('Claude Code discovery', () => {
 
   it('reports an invalid explicit path', async () => {
     const root = await scratch()
-    await expect(discoverClaudeExecutable({ explicit: join(root, 'missing') })).rejects.toThrow(/not an executable file/)
+    await expect(discoverClaudeExecutable({ explicit: join(root, 'missing') })).rejects.toThrow(
+      /not an executable file/,
+    )
   })
 })

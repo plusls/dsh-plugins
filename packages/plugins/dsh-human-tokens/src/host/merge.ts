@@ -47,8 +47,13 @@ interface SessionAdds {
 
 function emptyDelta(): MergeResult {
   return {
-    readChars: 0, completedChars: 0, rereadChars: 0, revisits: 0, messages: 0,
-    activeReadMs: 0, activeRereadMs: 0,
+    readChars: 0,
+    completedChars: 0,
+    rereadChars: 0,
+    revisits: 0,
+    messages: 0,
+    activeReadMs: 0,
+    activeRereadMs: 0,
   }
 }
 
@@ -94,7 +99,8 @@ function readBlock(db: DatabaseSync, key: string): BlockRow | undefined {
  * @returns 这是不是这条消息第一次产生读入。
  */
 function claimMessage(db: DatabaseSync, message: string, now: number): boolean {
-  if (db.prepare('SELECT 1 FROM messages WHERE message_key = ?').get(message) !== undefined) return false
+  if (db.prepare('SELECT 1 FROM messages WHERE message_key = ?').get(message) !== undefined)
+    return false
   db.prepare('INSERT INTO messages (message_key, first_seen_at) VALUES (?, ?)').run(message, now)
   return true
 }
@@ -109,7 +115,14 @@ function claimMessage(db: DatabaseSync, message: string, now: number): boolean {
  * @param now - 活动时刻，毫秒。
  * @param adds - 本次贡献；全为 0 时只刷新已有记录的最后活动时间。
  */
-function addSession(db: DatabaseSync, sessionId: string, project: string, day: string, now: number, adds: SessionAdds): void {
+function addSession(
+  db: DatabaseSync,
+  sessionId: string,
+  project: string,
+  day: string,
+  now: number,
+  adds: SessionAdds,
+): void {
   if (sessionId === '') return
   db.prepare(
     `INSERT INTO sessions (session_id, project, last_at) VALUES (?, ?, ?)
@@ -119,7 +132,11 @@ function addSession(db: DatabaseSync, sessionId: string, project: string, day: s
   ).run(sessionId, project, now)
   const total = adds.readChars + adds.completedChars + adds.messages
   if (total === 0) {
-    db.prepare('UPDATE session_days SET last_at = ? WHERE session_id = ? AND day = ?').run(now, sessionId, day)
+    db.prepare('UPDATE session_days SET last_at = ? WHERE session_id = ? AND day = ?').run(
+      now,
+      sessionId,
+      day,
+    )
     return
   }
   db.prepare(
@@ -158,8 +175,21 @@ function mergeBlock(db: DatabaseSync, block: IngestBlock, day: string, now: numb
     const completedChars = completed ? block.chars : 0
     db.prepare(
       'INSERT INTO blocks (key, message_key, chars, read_chars, completed, completed_chars, revisits, first_seen_day, last_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)',
-    ).run(block.key, block.message, block.chars, readChars, completed ? 1 : 0, completedChars, day, now)
-    addSession(db, block.sessionId, block.project, day, now, { readChars, completedChars, messages })
+    ).run(
+      block.key,
+      block.message,
+      block.chars,
+      readChars,
+      completed ? 1 : 0,
+      completedChars,
+      day,
+      now,
+    )
+    addSession(db, block.sessionId, block.project, day, now, {
+      readChars,
+      completedChars,
+      messages,
+    })
     return {
       delta: {
         ...emptyDelta(),
@@ -227,33 +257,52 @@ function applyProduced(db: DatabaseSync, batch: IngestBatch): void {
 }
 
 function addDay(db: DatabaseSync, day: string, result: MergeResult, batch: IngestBatch): void {
-  db.prepare(
-    'INSERT INTO days (day) VALUES (?) ON CONFLICT(day) DO NOTHING',
-  ).run(day)
+  db.prepare('INSERT INTO days (day) VALUES (?) ON CONFLICT(day) DO NOTHING').run(day)
   db.prepare(
     `UPDATE days SET read_chars = read_chars + ?, completed_chars = completed_chars + ?, reread_chars = reread_chars + ?,
      typed_chars = typed_chars + ?, active_read_ms = active_read_ms + ?, active_reread_ms = active_reread_ms + ?,
      active_typing_ms = active_typing_ms + ?, messages = messages + ?, revisits = revisits + ?, switches = switches + ?
      WHERE day = ?`,
   ).run(
-    result.readChars, result.completedChars, result.rereadChars, batch.typedChars,
-    result.activeReadMs, result.activeRereadMs, batch.activeTypingMs,
-    result.messages, result.revisits, batch.switches, day,
+    result.readChars,
+    result.completedChars,
+    result.rereadChars,
+    batch.typedChars,
+    result.activeReadMs,
+    result.activeRereadMs,
+    batch.activeTypingMs,
+    result.messages,
+    result.revisits,
+    batch.switches,
+    day,
   )
 }
 
-function addSlot(db: DatabaseSync, day: string, slot: number, result: MergeResult, batch: IngestBatch): void {
-  db.prepare(
-    'INSERT INTO slots (day, slot) VALUES (?, ?) ON CONFLICT(day, slot) DO NOTHING',
-  ).run(day, slot)
+function addSlot(
+  db: DatabaseSync,
+  day: string,
+  slot: number,
+  result: MergeResult,
+  batch: IngestBatch,
+): void {
+  db.prepare('INSERT INTO slots (day, slot) VALUES (?, ?) ON CONFLICT(day, slot) DO NOTHING').run(
+    day,
+    slot,
+  )
   db.prepare(
     `UPDATE slots SET read_chars = read_chars + ?, reread_chars = reread_chars + ?, typed_chars = typed_chars + ?,
      active_read_ms = active_read_ms + ?, active_reread_ms = active_reread_ms + ?, active_typing_ms = active_typing_ms + ?,
      switches = switches + ? WHERE day = ? AND slot = ?`,
   ).run(
-    result.readChars, result.rereadChars, batch.typedChars,
-    result.activeReadMs, result.activeRereadMs, batch.activeTypingMs,
-    batch.switches, day, slot,
+    result.readChars,
+    result.rereadChars,
+    batch.typedChars,
+    result.activeReadMs,
+    result.activeRereadMs,
+    batch.activeTypingMs,
+    batch.switches,
+    day,
+    slot,
   )
 }
 
@@ -289,7 +338,10 @@ export function mergeBatch(db: DatabaseSync, batch: IngestBatch, now: number): M
       if (block.project !== '') projects.set(block.sessionId, block.project)
     }
     for (const [sessionId, project] of projects) {
-      db.prepare("UPDATE sessions SET project = ? WHERE session_id = ? AND project = ''").run(project, sessionId)
+      db.prepare("UPDATE sessions SET project = ? WHERE session_id = ? AND project = ''").run(
+        project,
+        sessionId,
+      )
     }
     addDay(db, batch.day, total, batch)
     addSlot(db, batch.day, batch.slot, total, batch)
@@ -298,7 +350,11 @@ export function mergeBatch(db: DatabaseSync, batch: IngestBatch, now: number): M
   } catch (error) {
     // BEGIN 本身可能因写锁超时而失败，此时没有活动事务，ROLLBACK 会再抛一个错误
     // 把真正的原因盖掉。
-    try { db.exec('ROLLBACK') } catch { /* 没有活动事务可回滚 */ }
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* 没有活动事务可回滚 */
+    }
     throw error
   }
 }

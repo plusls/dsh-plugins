@@ -14,7 +14,9 @@ export function resolveConfiguredTarget(
   const rawBase = rawBaseUrl.trim()
   const keyRef = rawKeyRef.trim()
   if (rawBase === '' && keyRef === '') {
-    return { error: '未配置 Magpie 网关：在插件配置页填写 baseUrl 与 apiKeyRef，或从模型 provider 导入' }
+    return {
+      error: '未配置 Magpie 网关：在插件配置页填写 baseUrl 与 apiKeyRef，或从模型 provider 导入',
+    }
   }
   if (rawBase === '' || keyRef === '') return { error: 'baseUrl 与 apiKeyRef 需要同时配置' }
   if (!isBaseUrlSetting(rawBase)) return { error: 'baseUrl 不是有效的 http(s) 地址' }

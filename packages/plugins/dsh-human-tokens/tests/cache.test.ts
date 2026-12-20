@@ -6,7 +6,9 @@ function memoryStorage() {
   const items = new Map<string, string>()
   return {
     getItem: (key: string) => items.get(key) ?? null,
-    setItem: (key: string, value: string) => { items.set(key, value) },
+    setItem: (key: string, value: string) => {
+      items.set(key, value)
+    },
     items,
   }
 }
@@ -25,7 +27,9 @@ const row: BlockProgress = {
 }
 
 describe('段落进度缓存', () => {
-  afterEach(() => { vi.unstubAllGlobals() })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
 
   it('round trips progress including its session', () => {
     vi.stubGlobal('sessionStorage', memoryStorage())
@@ -38,7 +42,10 @@ describe('段落进度缓存', () => {
   it('ignores rows missing required fields', () => {
     const storage = memoryStorage()
     vi.stubGlobal('sessionStorage', storage)
-    storage.setItem('dsh-human-tokens.progress.v3', JSON.stringify([{ key: 'k', message: 'm', chars: 1 }]))
+    storage.setItem(
+      'dsh-human-tokens.progress.v3',
+      JSON.stringify([{ key: 'k', message: 'm', chars: 1 }]),
+    )
     expect(loadProgress()).toEqual([])
   })
 

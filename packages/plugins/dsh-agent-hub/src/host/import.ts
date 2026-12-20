@@ -2,7 +2,12 @@
 
 import { randomUUID } from 'node:crypto'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { createAssistantMessage, createSystemMessage, createUserMessage, freezeMessage } from '@deepseek-ai/dsh-llm'
+import {
+  createAssistantMessage,
+  createSystemMessage,
+  createUserMessage,
+  freezeMessage,
+} from '@deepseek-ai/dsh-llm'
 import type { Message, MessageId } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -29,7 +34,10 @@ class SeedLog {
   private step = 0
   private stepHasAssistant = false
 
-  constructor(private readonly now: number, private readonly nextId: () => string) {}
+  constructor(
+    private readonly now: number,
+    private readonly nextId: () => string,
+  ) {}
 
   private add(event: EventInput): void {
     this.events.push({ ...event, seq: SessionSeq(this.events.length), time: this.time })
@@ -50,15 +58,24 @@ class SeedLog {
     if (this.turn === 1) {
       // 空的 system 头占住 surface node 0，恢复时真实 system prompt 会替换它，避免追加到历史之后。
       const message = withId(createSystemMessage(''), this.nextId())
-      this.add({ type: 'system/message', data: { turn: this.turn, step: this.step, message }, surfaceOp: 'append' })
+      this.add({
+        type: 'system/message',
+        data: { turn: this.turn, step: this.step, message },
+        surfaceOp: 'append',
+      })
     }
-    const message = withId(createUserMessage({ content: [...user.content], source: { kind: 'user' } }), this.nextId())
+    const message = withId(
+      createUserMessage({ content: [...user.content], source: { kind: 'user' } }),
+      this.nextId(),
+    )
     this.add({ type: 'user/message', data: message, surfaceOp: 'append' })
   }
 
   addAssistant(message: HarnessHistoryMessage, index: number): void {
     if (this.turn === 0) {
-      throw new Error(`history message at index ${index} is an assistant message without a preceding user message`)
+      throw new Error(
+        `history message at index ${index} is an assistant message without a preceding user message`,
+      )
     }
     if (this.stepHasAssistant) {
       this.add({ type: 'step/end', data: { turn: this.turn, step: this.step } })
@@ -69,7 +86,10 @@ class SeedLog {
     } else {
       this.at(message)
     }
-    const created = withId(createAssistantMessage({ content: [...message.content], source: HISTORY_MODEL_SOURCE }), this.nextId())
+    const created = withId(
+      createAssistantMessage({ content: [...message.content], source: HISTORY_MODEL_SOURCE }),
+      this.nextId(),
+    )
     this.add({
       type: 'assistant/message',
       data: { turn: this.turn, step: this.step, message: created, stream: [] },

@@ -45,28 +45,51 @@ function WorkspaceDeleteForm(props: {
 }): ReactNode {
   const { request, t, onClose } = props
   const action = useDialogAction(t)
-  const confirm = (): Promise<void> => action.run(async () => {
-    await request.submit()
-    onClose()
-  })
+  const confirm = (): Promise<void> =>
+    action.run(async () => {
+      await request.submit()
+      onClose()
+    })
   return (
     <Dialog
       title={t('deleteWorkspace')}
       closeLabel={t('close')}
       onClose={onClose}
       closeDisabled={action.busy}
-      footer={<>
-        <Button variant='outline' size='sm' disabled={action.busy} onClick={() => { if (!action.busy) onClose() }}>
-          {t('cancel')}
-        </Button>
-        <Button variant='outline' size='sm' disabled={action.busy} onClick={() => { void confirm() }}>
-          {t('deleteWorkspace')}
-        </Button>
-      </>}
+      footer={
+        <>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={action.busy}
+            onClick={() => {
+              if (!action.busy) onClose()
+            }}
+          >
+            {t('cancel')}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={action.busy}
+            onClick={() => {
+              void confirm()
+            }}
+          >
+            {t('deleteWorkspace')}
+          </Button>
+        </>
+      }
     >
-      <p className='ahb-dialogText'>{t('deleteWorkspaceConfirm', { name: request.displayTitle })}</p>
-      <p className='ahb-dialogHint ahb-code ahb-wrap'>{request.path}</p>
-      {action.error === undefined ? null : <p className='ahb-error' role='alert'>{action.error}</p>}
+      <p className="ahb-dialogText">
+        {t('deleteWorkspaceConfirm', { name: request.displayTitle })}
+      </p>
+      <p className="ahb-dialogHint ahb-code ahb-wrap">{request.path}</p>
+      {action.error === undefined ? null : (
+        <p className="ahb-error" role="alert">
+          {action.error}
+        </p>
+      )}
     </Dialog>
   )
 }
@@ -90,6 +113,12 @@ export function WorkspaceDialogOverlay({ t }: WorkspaceDialogOverlayProps): Reac
       />
     )
   }
-  return <WorkspaceDeleteForm key={request.workspaceId} request={request} t={t} onClose={overlay.close} />
+  return (
+    <WorkspaceDeleteForm
+      key={request.workspaceId}
+      request={request}
+      t={t}
+      onClose={overlay.close}
+    />
+  )
 }
-

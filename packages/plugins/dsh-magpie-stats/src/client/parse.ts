@@ -23,12 +23,14 @@ function optionalString(value: unknown, what: string): string | null {
 
 function numberOrNull(value: unknown, what: string): number | null {
   if (value === null) return null
-  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`快照字段 ${what} 不是数字`)
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    throw new Error(`快照字段 ${what} 不是数字`)
   return value
 }
 
 function numberOf(value: unknown, what: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`快照字段 ${what} 不是数字`)
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    throw new Error(`快照字段 ${what} 不是数字`)
   return value
 }
 
@@ -88,11 +90,14 @@ function parseUsage(value: unknown): NonNullable<MagpieSnapshot['usage']> {
     days: record.days.map((day, index) => parseDay(day, `usage.days[${index}]`)),
     providers: record.providers.map((providerValue, index) => {
       const row = recordOf(providerValue, `usage.providers[${index}]`)
-      if (!Array.isArray(row.days)) throw new Error(`快照字段 usage.providers[${index}].days 不是数组`)
+      if (!Array.isArray(row.days))
+        throw new Error(`快照字段 usage.providers[${index}].days 不是数组`)
       return {
         provider: stringOf(row.provider, `usage.providers[${index}].provider`),
         name: stringOf(row.name, `usage.providers[${index}].name`),
-        days: row.days.map((day, dayIndex) => parseDay(day, `usage.providers[${index}].days[${dayIndex}]`)),
+        days: row.days.map((day, dayIndex) =>
+          parseDay(day, `usage.providers[${index}].days[${dayIndex}]`),
+        ),
       }
     }),
     providerError: optionalString(record.providerError, 'usage.providerError'),

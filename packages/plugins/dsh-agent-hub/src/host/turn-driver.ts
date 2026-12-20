@@ -123,7 +123,11 @@ export interface HubTurnDriverHost {
   readonly providerId: string
   readonly adapterId: string
   isDisposed: () => boolean
-  validateSelectedRoute: (selection: { provider?: string; model: string; reasoningEffort?: string | undefined }) => void
+  validateSelectedRoute: (selection: {
+    provider?: string
+    model: string
+    reasoningEffort?: string | undefined
+  }) => void
   applySessionSelection: (selection: ModelSelection, operation: string) => Promise<void>
   acceptSessionInfo: (info: HarnessSessionInfo) => Promise<void>
   emitAgentsChanged: () => void
@@ -154,9 +158,11 @@ export class HubTurnDriver {
   private stopStepRecovery: (() => void) | undefined
 
   constructor(private readonly host: HubTurnDriverHost) {
-    this.lastTurn = host.initialEvents.reduce((last, event) =>
-      event.type === 'turn/start' ? Math.max(last, event.data.turn) : last, 0)
-    this.deliveredTurn = host.initialEvents.some(event => event.type === 'turn/start')
+    this.lastTurn = host.initialEvents.reduce(
+      (last, event) => (event.type === 'turn/start' ? Math.max(last, event.data.turn) : last),
+      0,
+    )
+    this.deliveredTurn = host.initialEvents.some((event) => event.type === 'turn/start')
   }
 
   get status(): AgentStatus {
@@ -184,7 +190,8 @@ export class HubTurnDriver {
     if (this.phase.kind !== 'idle') {
       if (this.phase.kind === 'running') this.phase.wakeRequested = true
       else this.phase.wakeRequested = true
-      if (resolvedTarget === 'next-step' && this.phase.kind === 'running') this.scheduleSteeringDelivery()
+      if (resolvedTarget === 'next-step' && this.phase.kind === 'running')
+        this.scheduleSteeringDelivery()
       return
     }
     this.wake()
@@ -210,7 +217,8 @@ export class HubTurnDriver {
   }
 
   runMaintenance<T>(job: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    if (this.phase.kind !== 'idle') throw new Error(`agent ${String(this.host.agent.id)} already has active work`)
+    if (this.phase.kind !== 'idle')
+      throw new Error(`agent ${String(this.host.agent.id)} already has active work`)
     const abort = new AbortController()
     this.setPhase({ kind: 'maintenance', abort, wakeRequested: false })
     const done = Promise.withResolvers<void>()
@@ -251,14 +259,19 @@ export class HubTurnDriver {
   handleEventValidationFailure(failure: HarnessRuntimeFailure): boolean {
     const turn = this.currentTurn
     if (turn === undefined || turn.closed) return false
-    this.closeActiveTurn(turn, { kind: 'error', error: { message: failure.message, code: failure.code ?? 'HUB_EVENT_ERROR' } })
+    this.closeActiveTurn(turn, {
+      kind: 'error',
+      error: { message: failure.message, code: failure.code ?? 'HUB_EVENT_ERROR' },
+    })
     return true
   }
 
   handleDeliveryFailure(turnId: string, message: string): void {
     const turn = this.currentTurn
     if (turn === undefined || turn.closed || turn.turnId !== turnId) {
-      this.host.ctx.logger.warn(`agent ${String(this.host.agent.id)}: ignoring late delivery failure for turn ${turnId}: ${message}`)
+      this.host.ctx.logger.warn(
+        `agent ${String(this.host.agent.id)}: ignoring late delivery failure for turn ${turnId}: ${message}`,
+      )
       return
     }
     this.closeActiveTurn(turn, { kind: 'error', error: { message, code: 'HUB_DELIVERY_ERROR' } })
@@ -267,7 +280,10 @@ export class HubTurnDriver {
   handleSessionEnded(): void {
     const turn = this.currentTurn
     if (turn === undefined || turn.closed) return
-    this.closeActiveTurn(turn, { kind: 'error', error: { message: 'harness session ended', code: 'HUB_HARNESS_ENDED' } })
+    this.closeActiveTurn(turn, {
+      kind: 'error',
+      error: { message: 'harness session ended', code: 'HUB_HARNESS_ENDED' },
+    })
   }
 
   private setPhase(next: Phase): void {
@@ -297,22 +313,33 @@ export class HubTurnDriver {
           if (!this.host.inbox.hasPending) break
           const reason = await this.runTurn(abort.signal)
           if (abort.signal.aborted) break
-          if (reason !== undefined && reason.kind !== 'completed' && reason.kind !== 'max-tokens') break
+          if (reason !== undefined && reason.kind !== 'completed' && reason.kind !== 'max-tokens')
+            break
         }
       } catch (error: unknown) {
         if (!abort.signal.aborted) {
-          this.host.ctx.logger.warn(`agent ${String(this.host.agent.id)}: driver failed: ${errorText(error)}`)
+          this.host.ctx.logger.warn(
+            `agent ${String(this.host.agent.id)}: driver failed: ${errorText(error)}`,
+          )
         }
       } finally {
         const active = this.currentTurn
         if (active !== undefined && !active.closed) {
-          this.closeActiveTurn(active, { kind: 'error', error: { message: 'agent driver stopped', code: 'HUB_DRIVER_STOPPED' } })
+          this.closeActiveTurn(active, {
+            kind: 'error',
+            error: { message: 'agent driver stopped', code: 'HUB_DRIVER_STOPPED' },
+          })
         }
         const wasRunning = this.phase.kind === 'running' ? this.phase : undefined
         this.currentTurn = undefined
         this.setPhase({ kind: 'idle' })
         done.resolve()
-        if (!this.host.isDisposed() && wasRunning?.wakeRequested === true && this.host.inbox.hasPending) this.wake()
+        if (
+          !this.host.isDisposed() &&
+          wasRunning?.wakeRequested === true &&
+          this.host.inbox.hasPending
+        )
+          this.wake()
       }
     }
     void this.host.ctx.agents.withInitiator(this.host.agent, run)
@@ -333,8 +360,14 @@ export class HubTurnDriver {
           error: { message: errorText(error), code: 'HUB_TURN_ERROR' },
         }
         this.lastTurnReasonValue = reason
-        this.host.ctx.logger.warn(`agent ${String(this.host.agent.id)}: failed to bind pending checkout: ${errorText(error)}`)
-        this.host.dispatch.emit('agent/error', { turn: this.lastTurn + 1, step: 1, error: reason.error })
+        this.host.ctx.logger.warn(
+          `agent ${String(this.host.agent.id)}: failed to bind pending checkout: ${errorText(error)}`,
+        )
+        this.host.dispatch.emit('agent/error', {
+          turn: this.lastTurn + 1,
+          step: 1,
+          error: reason.error,
+        })
         return reason
       }
     }
@@ -358,9 +391,13 @@ export class HubTurnDriver {
         this.lastTurnReasonValue = reason
         this.host.inbox.noteTurnEnd(reason.kind)
       } catch (error: unknown) {
-        this.host.ctx.logger.error(`agent ${String(this.host.agent.id)}: failed to close turn ${turn}`, error)
+        this.host.ctx.logger.error(
+          `agent ${String(this.host.agent.id)}: failed to close turn ${turn}`,
+          error,
+        )
       }
-      if (reason.kind === 'error') this.host.dispatch.emit('agent/error', { turn, step: 1, error: reason.error })
+      if (reason.kind === 'error')
+        this.host.dispatch.emit('agent/error', { turn, step: 1, error: reason.error })
     }
     try {
       session.append('turn/start', { turn })
@@ -375,13 +412,17 @@ export class HubTurnDriver {
       const preparedDirectory = this.host.currentWorkingDirectory()
       let decision: PreStepDecision
       try {
-        decision = await this.host.dispatch.waterfall('agent/pre-step', {
-          messages: [...claimed],
-          turn,
-          step: 1,
-          signal,
-          modelSelection: prepared.selection,
-        }, () => Promise.resolve({ kind: 'enter', messages: [...claimed] }))
+        decision = await this.host.dispatch.waterfall(
+          'agent/pre-step',
+          {
+            messages: [...claimed],
+            turn,
+            step: 1,
+            signal,
+            modelSelection: prepared.selection,
+          },
+          () => Promise.resolve({ kind: 'enter', messages: [...claimed] }),
+        )
       } catch (error: unknown) {
         if (claimsHeld) {
           this.host.inbox.returnClaims()
@@ -499,7 +540,11 @@ export class HubTurnDriver {
         ? { kind: 'aborted', reason: abortCause(signal.reason) }
         : { kind: 'error', error: { message: errorText(error), code: 'HUB_TURN_ERROR' } }
       if (activeTurn !== undefined) {
-        if (reason.kind === 'aborted' && activeTurn.inputDelivered && this.host.connection.current() !== undefined) {
+        if (
+          reason.kind === 'aborted' &&
+          activeTurn.inputDelivered &&
+          this.host.connection.current() !== undefined
+        ) {
           await this.cancelActiveTurn(activeTurn)
           return await activeTurn.completion
         }
@@ -517,11 +562,14 @@ export class HubTurnDriver {
   private async prepareStep(signal: AbortSignal): Promise<PreparedStep> {
     signal.throwIfAborted()
     const current = this.host.model.current()
-    if (current === undefined) throw new Error(`agent ${String(this.host.agent.id)} has no model selection`)
+    if (current === undefined)
+      throw new Error(`agent ${String(this.host.agent.id)} has no model selection`)
     const selection: ModelSelection = {
       provider: current.provider,
       model: current.model,
-      ...current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort },
+      ...(current.reasoningEffort === undefined
+        ? {}
+        : { reasoningEffort: current.reasoningEffort }),
     }
     this.host.validateSelectedRoute(selection)
     if (this.host.connection.current() !== undefined) {
@@ -538,9 +586,17 @@ export class HubTurnDriver {
     return { selection, toolStep, assembly }
   }
 
-  private admitStep(turn: ActiveTurn, assembly: PromptAssembly, messages: readonly UserMessage[]): PromptPlan {
+  private admitStep(
+    turn: ActiveTurn,
+    assembly: PromptAssembly,
+    messages: readonly UserMessage[],
+  ): PromptPlan {
     for (const update of assembly.systemUpdates(false)) {
-      this.host.session.append('system/message', { turn: turn.turn, step: turn.step, message: update.message }, update.intent)
+      this.host.session.append(
+        'system/message',
+        { turn: turn.turn, step: turn.step, message: update.message },
+        update.intent,
+      )
     }
     for (const message of messages) {
       this.appendUserMessage(message, turn.step === 1)
@@ -561,18 +617,19 @@ export class HubTurnDriver {
       })
       this.host.session.append('user/message', message, { surfaceOp: 'append' })
     }
-    const context: RuntimeContextUpdate | undefined = snapshot.length === 0
-      ? undefined
-      : {
-        text: snapshot,
-        message: {
-          content: [{ type: 'text', text: snapshot }],
-          source: { kind: 'agent-hub-context', form: 'snapshot', sections },
-        },
-      }
+    const context: RuntimeContextUpdate | undefined =
+      snapshot.length === 0
+        ? undefined
+        : {
+            text: snapshot,
+            message: {
+              content: [{ type: 'text', text: snapshot }],
+              source: { kind: 'agent-hub-context', form: 'snapshot', sections },
+            },
+          }
     return {
       prompt,
-      ...context === undefined ? {} : { context },
+      ...(context === undefined ? {} : { context }),
     }
   }
 
@@ -591,7 +648,11 @@ export class HubTurnDriver {
     this.deliveredContext = context.text
     const turn = this.currentTurn
     if (turn === undefined || turn.closed) return
-    this.host.connection.deliver({ type: 'message', messages: [context.message] }, 'inject', turn.turnId)
+    this.host.connection.deliver(
+      { type: 'message', messages: [context.message] },
+      'inject',
+      turn.turnId,
+    )
   }
 
   async handleHarnessEvent(event: HarnessEvent): Promise<void> {
@@ -601,7 +662,10 @@ export class HubTurnDriver {
         await this.host.acceptSessionInfo({ config: event.config, catalog: event.catalog })
         this.host.emitAgentsChanged()
       } catch (error: unknown) {
-        const failure: HarnessRuntimeFailure = { message: errorText(error), code: 'HUB_CONFIG_INVALID' }
+        const failure: HarnessRuntimeFailure = {
+          message: errorText(error),
+          code: 'HUB_CONFIG_INVALID',
+        }
         this.host.connection.setRuntimeFailure(failure)
         this.closeFatal(turn, failure)
       }
@@ -621,9 +685,14 @@ export class HubTurnDriver {
         await this.host.refreshCommands()
       } catch (error: unknown) {
         if (turn === undefined || turn.closed) {
-          this.host.ctx.logger.warn(`agent ${String(this.host.agent.id)}: catalog refresh failed: ${errorText(error)}`)
+          this.host.ctx.logger.warn(
+            `agent ${String(this.host.agent.id)}: catalog refresh failed: ${errorText(error)}`,
+          )
         } else {
-          this.closeActiveTurn(turn, { kind: 'error', error: { message: errorText(error), code: 'HUB_CATALOG_ERROR' } })
+          this.closeActiveTurn(turn, {
+            kind: 'error',
+            error: { message: errorText(error), code: 'HUB_CATALOG_ERROR' },
+          })
         }
       }
       return
@@ -633,20 +702,28 @@ export class HubTurnDriver {
       return
     }
     if (turn === undefined || turn.closed) {
-      this.host.ctx.logger.error(`agent ${String(this.host.agent.id)}: adapter emitted ${event.type} outside an active turn (turnId ${event.turnId})`)
+      this.host.ctx.logger.error(
+        `agent ${String(this.host.agent.id)}: adapter emitted ${event.type} outside an active turn (turnId ${event.turnId})`,
+      )
       return
     }
     if (event.turnId !== turn.turnId) {
-      this.host.ctx.logger.error(`agent ${String(this.host.agent.id)}: adapter emitted ${event.type} for turn ${event.turnId}; active turn is ${turn.turnId}`)
+      this.host.ctx.logger.error(
+        `agent ${String(this.host.agent.id)}: adapter emitted ${event.type} for turn ${event.turnId}; active turn is ${turn.turnId}`,
+      )
       return
     }
     try {
       switch (event.type) {
         case 'turn-end': {
-          const unanswered = [...turn.toolCalls].filter(([, call]) => !call.started || !call.completed)
+          const unanswered = [...turn.toolCalls].filter(
+            ([, call]) => !call.started || !call.completed,
+          )
           if (unanswered.length > 0) {
-            throw new Error('adapter ended turn with unanswered DSH tool calls: '
-              + unanswered.map(([callId]) => callId).join(', '))
+            throw new Error(
+              'adapter ended turn with unanswered DSH tool calls: ' +
+                unanswered.map(([callId]) => callId).join(', '),
+            )
           }
           this.closeActiveTurn(turn, this.turnReason(event, turn))
           return
@@ -679,37 +756,55 @@ export class HubTurnDriver {
           await this.commitAssistant(turn, event)
       }
     } catch (error: unknown) {
-      this.closeActiveTurn(turn, { kind: 'error', error: { message: errorText(error), code: 'HUB_EVENT_ERROR' } })
+      this.closeActiveTurn(turn, {
+        kind: 'error',
+        error: { message: errorText(error), code: 'HUB_EVENT_ERROR' },
+      })
     }
   }
 
   private closeFatal(turn: ActiveTurn | undefined, failure: HarnessRuntimeFailure): void {
     if (turn !== undefined && !turn.closed) {
-      this.closeActiveTurn(turn, { kind: 'error', error: {
-        message: failure.message,
-        code: failure.code ?? 'HUB_HARNESS_FAILED',
-      } })
+      this.closeActiveTurn(turn, {
+        kind: 'error',
+        error: {
+          message: failure.message,
+          code: failure.code ?? 'HUB_HARNESS_FAILED',
+        },
+      })
     }
     this.host.connection.disposeCurrent()
   }
 
-  private async commitAssistant(turn: ActiveTurn, event: Extract<HarnessEvent, { type: 'assistant' }>): Promise<void> {
+  private async commitAssistant(
+    turn: ActiveTurn,
+    event: Extract<HarnessEvent, { type: 'assistant' }>,
+  ): Promise<void> {
     if (event.interrupted === true && !turn.cancellationPending) {
-      throw new Error('adapter marked an assistant message interrupted without a pending cancellation')
+      throw new Error(
+        'adapter marked an assistant message interrupted without a pending cancellation',
+      )
     }
-    const announced = event.content.flatMap(block => block.type === 'tool-call' ? [block] : [])
-    this.host.toolClaims.assertNewCallIds(announced.map(block => block.id))
+    const announced = event.content.flatMap((block) => (block.type === 'tool-call' ? [block] : []))
+    this.host.toolClaims.assertNewCallIds(announced.map((block) => block.id))
     if (turn.assistantCommitted) await this.advanceStep(turn)
     if (turn.closed) return
-    const messageId = this.host.turnStream.commitAssistant(turn.turn, turn.step, turn.selection, event)
-    if (event.revertToken !== undefined) this.host.recordAssistantRevertPoint(messageId, event.revertToken)
+    const messageId = this.host.turnStream.commitAssistant(
+      turn.turn,
+      turn.step,
+      turn.selection,
+      event,
+    )
+    if (event.revertToken !== undefined)
+      this.host.recordAssistantRevertPoint(messageId, event.revertToken)
     for (const block of announced) this.host.toolClaims.register(turn, block)
     turn.assistantCommitted = true
   }
 
   private appendUserMessage(message: UserMessage, recordRevertPoint = false): void {
     this.host.session.append('user/message', message, { surfaceOp: 'append' })
-    if (recordRevertPoint && message.source.kind === 'user') this.host.recordUserRevertPoint(String(message.id))
+    if (recordRevertPoint && message.source.kind === 'user')
+      this.host.recordUserRevertPoint(String(message.id))
   }
 
   private async advanceStep(turn: ActiveTurn): Promise<void> {
@@ -728,7 +823,11 @@ export class HubTurnDriver {
     turn.assistantCommitted = false
     this.host.inbox.noteStepStarted()
     for (const update of prepared.assembly.systemUpdates(false)) {
-      this.host.session.append('system/message', { turn: turn.turn, step: turn.step, message: update.message }, update.intent)
+      this.host.session.append(
+        'system/message',
+        { turn: turn.turn, step: turn.step, message: update.message },
+        update.intent,
+      )
     }
     const plan = this.logContext(prepared.assembly)
     this.noteRoute(prepared.selection)
@@ -736,17 +835,29 @@ export class HubTurnDriver {
     this.flushQueuedSteering()
   }
 
-  private turnReason(event: Extract<HarnessEvent, { type: 'turn-end' }>, turn: ActiveTurn): TurnEndReason {
+  private turnReason(
+    event: Extract<HarnessEvent, { type: 'turn-end' }>,
+    turn: ActiveTurn,
+  ): TurnEndReason {
     switch (event.reason) {
-      case 'completed': return { kind: 'completed' }
-      case 'aborted': return { kind: 'aborted', reason: abortCause(turn.signal.reason) }
-      case 'max-tokens': return { kind: 'max-tokens' }
-      case 'refusal': return { kind: 'blocked' }
-      case 'error': return { kind: 'error', error: {
-        message: event.error.message,
-        code: event.error.code ?? 'HARNESS_ERROR',
-      } }
-      default: throw new Error('unknown harness turn reason')
+      case 'completed':
+        return { kind: 'completed' }
+      case 'aborted':
+        return { kind: 'aborted', reason: abortCause(turn.signal.reason) }
+      case 'max-tokens':
+        return { kind: 'max-tokens' }
+      case 'refusal':
+        return { kind: 'blocked' }
+      case 'error':
+        return {
+          kind: 'error',
+          error: {
+            message: event.error.message,
+            code: event.error.code ?? 'HARNESS_ERROR',
+          },
+        }
+      default:
+        throw new Error('unknown harness turn reason')
     }
   }
 
@@ -758,7 +869,10 @@ export class HubTurnDriver {
     } catch (error: unknown) {
       this.closeActiveTurn(turn, {
         kind: 'error',
-        error: { message: 'harness interrupt failed: ' + errorText(error), code: 'HUB_INTERRUPT_ERROR' },
+        error: {
+          message: 'harness interrupt failed: ' + errorText(error),
+          code: 'HUB_INTERRUPT_ERROR',
+        },
       })
     }
   }
@@ -775,7 +889,10 @@ export class HubTurnDriver {
       } else {
         this.host.records.settleOpenExternalTools({
           status: 'failed',
-          error: reason.kind === 'error' ? reason.error.message : 'external tool result was not reported',
+          error:
+            reason.kind === 'error'
+              ? reason.error.message
+              : 'external tool result was not reported',
         })
       }
       if (turn.stepOpen) {
@@ -786,12 +903,20 @@ export class HubTurnDriver {
       this.host.session.append('turn/end', { turn: turn.turn, reason })
       this.host.inbox.noteTurnEnd(reason.kind)
     } catch (error: unknown) {
-      this.host.ctx.logger.error(`agent ${String(this.host.agent.id)}: failed to close turn ${turn.turn}`, error)
+      this.host.ctx.logger.error(
+        `agent ${String(this.host.agent.id)}: failed to close turn ${turn.turn}`,
+        error,
+      )
     } finally {
       if (this.currentTurn === turn) this.currentTurn = undefined
       turn.resolve(reason)
     }
-    if (reason.kind === 'error') this.host.dispatch.emit('agent/error', { turn: turn.turn, step: turn.step, error: reason.error })
+    if (reason.kind === 'error')
+      this.host.dispatch.emit('agent/error', {
+        turn: turn.turn,
+        step: turn.step,
+        error: reason.error,
+      })
   }
 
   private openStepRecovery(): void {
@@ -813,7 +938,9 @@ export class HubTurnDriver {
       for (const event of recovery.results()) {
         this.host.session.append('tool/result', event.data, {
           surfaceOp: 'append',
-          ...event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs },
+          ...(event.sourceEventSeqs === undefined
+            ? {}
+            : { sourceEventSeqs: event.sourceEventSeqs }),
         })
       }
     }
@@ -821,7 +948,9 @@ export class HubTurnDriver {
   }
 
   private scheduleSteeringDelivery(): void {
-    this.host.connection.scheduleSteeringFlush(() => { this.flushQueuedSteering() })
+    this.host.connection.scheduleSteeringFlush(() => {
+      this.flushQueuedSteering()
+    })
   }
 
   private flushQueuedSteering(): void {

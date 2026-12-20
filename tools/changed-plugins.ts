@@ -11,7 +11,9 @@ const pluginsDir = join(root, 'packages', 'plugins')
 
 function listPlugins(): string[] {
   return readdirSync(pluginsDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && existsSync(join(pluginsDir, entry.name, 'package.json')))
+    .filter(
+      (entry) => entry.isDirectory() && existsSync(join(pluginsDir, entry.name, 'package.json')),
+    )
     .map((entry) => entry.name)
     .toSorted()
 }

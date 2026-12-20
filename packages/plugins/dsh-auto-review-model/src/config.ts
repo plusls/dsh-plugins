@@ -25,10 +25,7 @@ export const Config: Schema<Partial<Config>, PluginConfig> = Schema.object({
     .default('')
     .description('审查请求使用的 provider；留空表示不改路由。')
     .volatile(),
-  model: Schema.string()
-    .default('')
-    .description('审查请求使用的 model。')
-    .volatile(),
+  model: Schema.string().default('').description('审查请求使用的 model。').volatile(),
   reasoningEffort: Schema.string()
     .default('')
     .description('审查请求使用的推理强度；留空沿用模型默认值。')

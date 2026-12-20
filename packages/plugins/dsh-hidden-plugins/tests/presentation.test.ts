@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import { en, zh, type HiddenLocaleKey } from '../src/client/locales.ts'
-import { errorText, noticeText, readOnlyText, type HiddenTranslate } from '../src/client/presentation.ts'
+import {
+  errorText,
+  noticeText,
+  readOnlyText,
+  type HiddenTranslate,
+} from '../src/client/presentation.ts'
 
 function translateFrom(dict: Readonly<Record<string, string>>): HiddenTranslate {
   return (key, params) => {
     const template = dict[key]
     if (template === undefined) throw new Error(`missing locale key ${key}`)
     let text = template
-    for (const [name, value] of Object.entries(params ?? {})) text = text.replaceAll(`{${name}}`, value)
+    for (const [name, value] of Object.entries(params ?? {}))
+      text = text.replaceAll(`{${name}}`, value)
     return text
   }
 }
@@ -43,14 +49,21 @@ describe('errorText', () => {
   })
 
   it('keeps the incompatibility warning risk sentence', () => {
-    const text = errorText({ code: 'incompatible-version', incompatible: [{ name: 'pkg', version: '1.0.0' }] }, tZh)
+    const text = errorText(
+      { code: 'incompatible-version', incompatible: [{ name: 'pkg', version: '1.0.0' }] },
+      tZh,
+    )
     expect(text).toContain('pkg@1.0.0')
     expect(text).toContain('崩溃或数据丢失')
   })
 
   it('falls back to the diagnostic or code for unknown errors', () => {
-    expect(errorText({ code: 'future-code' }, tZh)).toBe(tZh('problemDetail', { reason: 'future-code' }))
-    expect(errorText({ code: 'operation-error', diagnostic: 'boom' }, tZh)).toBe(tZh('problemDetail', { reason: 'boom' }))
+    expect(errorText({ code: 'future-code' }, tZh)).toBe(
+      tZh('problemDetail', { reason: 'future-code' }),
+    )
+    expect(errorText({ code: 'operation-error', diagnostic: 'boom' }, tZh)).toBe(
+      tZh('problemDetail', { reason: 'boom' }),
+    )
   })
 })
 
@@ -71,19 +84,29 @@ describe('noticeText', () => {
     ['module-comparison', 'restartReasonModuleComparison'],
   ]
   it.each(reasons)('renders the %s restart reason', (reason, key) => {
-    expect(noticeText({ kind: 'restart', name: 'x', restartReason: reason }, tZh))
-      .toBe(tZh('restartNoticeReason', { name: 'x', reason: tZh(key) }))
+    expect(noticeText({ kind: 'restart', name: 'x', restartReason: reason }, tZh)).toBe(
+      tZh('restartNoticeReason', { name: 'x', reason: tZh(key) }),
+    )
   })
 
   it('renders failure and override notices', () => {
-    expect(noticeText({ kind: 'overridden', name: 'x' }, tEn)).toBe(tEn('overriddenNotice', { name: 'x' }))
-    expect(noticeText({ kind: 'failed', name: 'x', error: { code: 'not-bundle' }, reason: undefined }, tEn))
-      .toBe(tEn('changeFailedReason', { name: 'x', reason: tEn('errorNotBundle') }))
-    expect(noticeText({ kind: 'failed', name: 'x', error: undefined, reason: 'lost' }, tEn))
-      .toBe(tEn('changeFailedReason', { name: 'x', reason: 'lost' }))
+    expect(noticeText({ kind: 'overridden', name: 'x' }, tEn)).toBe(
+      tEn('overriddenNotice', { name: 'x' }),
+    )
+    expect(
+      noticeText(
+        { kind: 'failed', name: 'x', error: { code: 'not-bundle' }, reason: undefined },
+        tEn,
+      ),
+    ).toBe(tEn('changeFailedReason', { name: 'x', reason: tEn('errorNotBundle') }))
+    expect(noticeText({ kind: 'failed', name: 'x', error: undefined, reason: 'lost' }, tEn)).toBe(
+      tEn('changeFailedReason', { name: 'x', reason: 'lost' }),
+    )
   })
 
   it('falls back to the generic restart sentence for an unknown reason', () => {
-    expect(noticeText({ kind: 'restart', name: 'x', restartReason: 'future' }, tZh)).toBe(tZh('restartNotice', { name: 'x' }))
+    expect(noticeText({ kind: 'restart', name: 'x', restartReason: 'future' }, tZh)).toBe(
+      tZh('restartNotice', { name: 'x' }),
+    )
   })
 })

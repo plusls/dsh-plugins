@@ -18,7 +18,9 @@ export interface DraftProviderOptionsOwnerProps {
   readonly catalog: HarnessCatalogInfo | undefined
   readonly catalogLoading: boolean
   readonly catalogError: string | undefined
-  readonly updateProviderOptions: (providerOptions: HarnessProviderOptions) => Promise<HubDraftSessionView>
+  readonly updateProviderOptions: (
+    providerOptions: HarnessProviderOptions,
+  ) => Promise<HubDraftSessionView>
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
@@ -32,36 +34,41 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   }
 }
 
-export type DraftProviderOptionsDockProps =
-  & PropsRuntime<'conversation.input.dock'>
-  & PropsRenderSlots<typeof HUB_DRAFT_PROVIDER_OPTIONS_SLOT>
+export type DraftProviderOptionsDockProps = PropsRuntime<'conversation.input.dock'> &
+  PropsRenderSlots<typeof HUB_DRAFT_PROVIDER_OPTIONS_SLOT>
 
 export function DraftProviderOptionsDock(props: DraftProviderOptionsDockProps): ReactNode {
   const { sessionId, useSessions, useWorkspaces, useSessionStatus, renderSlot } = props
-  const sessions = useSessions(state => state)
-  const workspaces = useWorkspaces(state => state)
-  const sessionStatuses = useSessionStatus(state => state)
+  const sessions = useSessions((state) => state)
+  const workspaces = useWorkspaces((state) => state)
+  const sessionStatuses = useSessionStatus((state) => state)
   const data = useHubData(sessions, workspaces, sessionStatuses)
   const draft = draftOfSession(data.hub, sessionId)
-  const adapterDraft = draft?.runtime.kind === 'adapter'
-    ? { draft, runtime: draft.runtime }
-    : undefined
+  const adapterDraft =
+    draft?.runtime.kind === 'adapter' ? { draft, runtime: draft.runtime } : undefined
   const catalog = useDraftCatalog(sessionId, adapterDraft?.draft)
-  const updateProviderOptions = useCallback(async (providerOptions: HarnessProviderOptions) => {
-    return await configureDraftSession(sessionId, { providerOptions })
-  }, [sessionId])
+  const updateProviderOptions = useCallback(
+    async (providerOptions: HarnessProviderOptions) => {
+      return await configureDraftSession(sessionId, { providerOptions })
+    },
+    [sessionId],
+  )
   if (adapterDraft === undefined) return null
   const { draft: currentDraft, runtime } = adapterDraft
   if (data.sessions.byId[sessionId]?.blank !== true) return null
-  const adapter = data.hub?.adapters.find(candidate => candidate.id === runtime.adapterId)
+  const adapter = data.hub?.adapters.find((candidate) => candidate.id === runtime.adapterId)
   if (adapter === undefined) return null
-  return renderSlot(HUB_DRAFT_PROVIDER_OPTIONS_SLOT, {
-    adapterId: runtime.adapterId,
-    adapterType: adapter.type,
-    draft: currentDraft,
-    catalog: catalog.info,
-    catalogLoading: catalog.loading,
-    catalogError: catalog.error,
-    updateProviderOptions,
-  }, { entryKey: adapter.type })
+  return renderSlot(
+    HUB_DRAFT_PROVIDER_OPTIONS_SLOT,
+    {
+      adapterId: runtime.adapterId,
+      adapterType: adapter.type,
+      draft: currentDraft,
+      catalog: catalog.info,
+      catalogLoading: catalog.loading,
+      catalogError: catalog.error,
+      updateProviderOptions,
+    },
+    { entryKey: adapter.type },
+  )
 }

@@ -117,7 +117,10 @@ export function attachPasteTracking(document: PasteDocument): () => void {
  * @param pending - 尚未扣掉的粘贴字符数。
  * @returns 应计入输入的字符数，以及剩余的粘贴额度（一次性消费后恒为 0）。
  */
-export function creditTyping(netGrowth: number, pending: number): { credited: number; left: number } {
+export function creditTyping(
+  netGrowth: number,
+  pending: number,
+): { credited: number; left: number } {
   if (netGrowth <= 0) return { credited: 0, left: 0 }
   const used = Math.min(netGrowth, pending)
   const credited = netGrowth - used

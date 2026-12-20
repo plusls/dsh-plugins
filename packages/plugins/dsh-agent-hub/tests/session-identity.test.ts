@@ -1,18 +1,33 @@
 /** 会话运行时分流判定单元测试。 */
 
 import { describe, expect, it } from 'vitest'
-import { isAdapterSessionRouting, isEarlyStageHubAdapterSessionId, type SessionIdentityRelations } from '../src/host/session-identity.ts'
+import {
+  isAdapterSessionRouting,
+  isEarlyStageHubAdapterSessionId,
+  type SessionIdentityRelations,
+} from '../src/host/session-identity.ts'
 import { storedSessionRecordSchema } from '../src/shared/schema/storage.ts'
 
 const nativeRecord = storedSessionRecordSchema.parse({
-  checkout_id: 'checkout-1', created_at: 1, adapter_type: null, adapter_id: null, origin: null,
+  checkout_id: 'checkout-1',
+  created_at: 1,
+  adapter_type: null,
+  adapter_id: null,
+  origin: null,
 })
 const adapterRecord = storedSessionRecordSchema.parse({
-  checkout_id: 'checkout-1', created_at: 1, adapter_type: 'fake', adapter_id: 'fake-a', origin: { kind: 'new' },
+  checkout_id: 'checkout-1',
+  created_at: 1,
+  adapter_type: 'fake',
+  adapter_id: 'fake-a',
+  origin: { kind: 'new' },
 })
 
 function relationsOf(record?: typeof nativeRecord): SessionIdentityRelations {
-  return { sessionRecord: sessionId => sessionId === 'session-1' || sessionId === 'hub-fake-1' ? record : undefined }
+  return {
+    sessionRecord: (sessionId) =>
+      sessionId === 'session-1' || sessionId === 'hub-fake-1' ? record : undefined,
+  }
 }
 
 describe('session identity', () => {

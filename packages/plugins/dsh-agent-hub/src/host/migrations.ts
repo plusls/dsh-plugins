@@ -19,9 +19,16 @@ export const HUB_MIGRATIONS: readonly HubMigration[] = [
         if (record.firstSessionId !== undefined) continue
         const first = [...sessions.entries()]
           .filter(([, session]) => session.checkout_id === id)
-          .toSorted(([leftId, left], [rightId, right]) => left.created_at - right.created_at || leftId.localeCompare(rightId))[0]?.[0]
+          .toSorted(
+            ([leftId, left], [rightId, right]) =>
+              left.created_at - right.created_at || leftId.localeCompare(rightId),
+          )[0]?.[0]
         if (first === undefined) continue
-        const next = parseSchema(checkoutRecordSchema, { ...record, firstSessionId: first }, 'checkout record migration')
+        const next = parseSchema(
+          checkoutRecordSchema,
+          { ...record, firstSessionId: first },
+          'checkout record migration',
+        )
         await checkouts.put(id, next)
       }
     },

@@ -64,7 +64,13 @@ import {
 
 const PERSISTENCE_VERSION = 1
 // 外部 harness 自己执行与审批；只禁用原生子代理创建/控制入口，旧名由 SDK 别名映射。
-const DISALLOWED_CLAUDE_NATIVE_TOOLS = ['Agent', 'Workflow', 'ListAgents', 'SendMessage', 'SubagentHandback']
+const DISALLOWED_CLAUDE_NATIVE_TOOLS = [
+  'Agent',
+  'Workflow',
+  'ListAgents',
+  'SendMessage',
+  'SubagentHandback',
+]
 // Claude Code 自带时间和工作区上下文机制，DSH 的 time-context 会重复；其余来源按顺序
 // 转发，保留工作区指令、runtime context、Agent Hub 快照与插件提醒（如任务板）。
 const SKIPPED_INPUT_SOURCE_KINDS = new Set(['time-context'])
@@ -79,15 +85,20 @@ async function mountSharedSkill(skill: HarnessSharedSkill): Promise<MountedShare
     throw new TypeError('invalid shared DSH skill name: ' + JSON.stringify(skill.name))
   }
   const root = await mkdtemp(join(tmpdir(), 'dsh-agent-claude-code-skill-'))
-  const dispose = async (): Promise<void> => { await rm(root, { recursive: true, force: true }) }
+  const dispose = async (): Promise<void> => {
+    await rm(root, { recursive: true, force: true })
+  }
   try {
     await mkdir(join(root, '.claude-plugin'))
     await mkdir(join(root, 'skills', skill.name), { recursive: true })
-    await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({
-      name: 'dsh-agent-hub',
-      version: '0.1.0',
-      description: 'DeepSeek Harness shared skill provided by Agent Hub',
-    }) + '\n')
+    await writeFile(
+      join(root, '.claude-plugin', 'plugin.json'),
+      JSON.stringify({
+        name: 'dsh-agent-hub',
+        version: '0.1.0',
+        description: 'DeepSeek Harness shared skill provided by Agent Hub',
+      }) + '\n',
+    )
     await writeFile(join(root, 'skills', skill.name, 'SKILL.md'), skill.content)
     return { path: root, dispose }
   } catch (error) {
@@ -166,7 +177,9 @@ class AsyncQueue<T> implements AsyncIterableIterator<T> {
     const item = this.items.shift()
     if (item !== undefined) return Promise.resolve({ value: item, done: false })
     if (this.closed) return Promise.resolve({ value: undefined, done: true })
-    return new Promise(resolve => { this.waiters.push(resolve) })
+    return new Promise((resolve) => {
+      this.waiters.push(resolve)
+    })
   }
 
   return(): Promise<IteratorResult<T>> {
@@ -174,7 +187,9 @@ class AsyncQueue<T> implements AsyncIterableIterator<T> {
     return Promise.resolve({ value: undefined, done: true })
   }
 
-  [Symbol.asyncIterator](): AsyncIterableIterator<T> { return this }
+  [Symbol.asyncIterator](): AsyncIterableIterator<T> {
+    return this
+  }
 }
 
 export interface NativeSessionHandle {
@@ -182,19 +197,26 @@ export interface NativeSessionHandle {
   readonly explicitModels: readonly string[]
 }
 
-export function nativePersistence(sessionId: string, explicitModels: readonly string[] = []): HarnessPersistence {
+export function nativePersistence(
+  sessionId: string,
+  explicitModels: readonly string[] = [],
+): HarnessPersistence {
   return {
     version: PERSISTENCE_VERSION,
     data: explicitModels.length === 0 ? { sessionId } : { sessionId, models: [...explicitModels] },
   }
 }
 
-export function readNativeSession(state: HarnessPersistence | null | undefined): NativeSessionHandle {
+export function readNativeSession(
+  state: HarnessPersistence | null | undefined,
+): NativeSessionHandle {
   if (state === undefined || state === null) {
     throw new Error('Claude Code native session handle is missing; the Session cannot be resumed')
   }
   if (state.version !== PERSISTENCE_VERSION) {
-    throw new Error('unsupported Claude Code native session handle version ' + String(state.version))
+    throw new Error(
+      'unsupported Claude Code native session handle version ' + String(state.version),
+    )
   }
   const data = asRecord(state.data)
   const sessionId = data === undefined ? undefined : data['sessionId']
@@ -202,8 +224,11 @@ export function readNativeSession(state: HarnessPersistence | null | undefined):
     throw new TypeError('Claude Code native session handle has no sessionId')
   }
   const rawModels = data?.['models']
-  if (rawModels !== undefined
-    && (!Array.isArray(rawModels) || rawModels.some(value => typeof value !== 'string' || value.length === 0))) {
+  if (
+    rawModels !== undefined &&
+    (!Array.isArray(rawModels) ||
+      rawModels.some((value) => typeof value !== 'string' || value.length === 0))
+  ) {
     throw new TypeError('Claude Code native session handle has invalid models')
   }
   return { sessionId, explicitModels: rawModels === undefined ? [] : [...new Set(rawModels)] }
@@ -213,7 +238,10 @@ export function readNativeSessionId(state: HarnessPersistence | null | undefined
   return readNativeSession(state).sessionId
 }
 
-export function resolveMode(value: string | null | undefined, fallback: ClaudeModeId): ClaudeModeId {
+export function resolveMode(
+  value: string | null | undefined,
+  fallback: ClaudeModeId,
+): ClaudeModeId {
   if (value === undefined || value === null) return fallback
   if (!isModeId(value)) throw new TypeError('unknown Claude Code mode ' + JSON.stringify(value))
   return value
@@ -223,7 +251,11 @@ export interface ClaudeConfigState extends HarnessConfigState {
   readonly mode: ClaudeModeId
 }
 
-export function buildConfig(model: string, reasoningEffort: string | null, mode: ClaudeModeId): ClaudeConfigState {
+export function buildConfig(
+  model: string,
+  reasoningEffort: string | null,
+  mode: ClaudeModeId,
+): ClaudeConfigState {
   return {
     model,
     providerOptions: {},
@@ -233,13 +265,18 @@ export function buildConfig(model: string, reasoningEffort: string | null, mode:
 }
 
 export function effortLevelOf(value: string): EffortLevel {
-  if (!isEffortLevel(value)) throw new TypeError('unknown Claude Code reasoning effort ' + JSON.stringify(value))
+  if (!isEffortLevel(value))
+    throw new TypeError('unknown Claude Code reasoning effort ' + JSON.stringify(value))
   return value
 }
 
 type UserContent = Exclude<SDKUserMessage['message']['content'], string>
 
-async function userContent(launch: HarnessLaunch, blocks: readonly ContentBlock[], signal: AbortSignal): Promise<UserContent> {
+async function userContent(
+  launch: HarnessLaunch,
+  blocks: readonly ContentBlock[],
+  signal: AbortSignal,
+): Promise<UserContent> {
   const content: UserContent = []
   for (const block of blocks) {
     switch (block.type) {
@@ -285,7 +322,9 @@ export class ClaudeCodeSession implements HarnessSession {
   private readonly explicitModels: Set<string>
   private readonly nativeSessionId: string
   private readonly defaultMode: ClaudeModeId
-  private readonly lifetimeAbort = (): void => { void this.dispose() }
+  private readonly lifetimeAbort = (): void => {
+    void this.dispose()
+  }
   private configValue: ClaudeConfigState
   private activeTurn: ActiveTurn | undefined
   private readonly disposeSharedSkill: () => Promise<void>
@@ -338,7 +377,10 @@ export class ClaudeCodeSession implements HarnessSession {
   /** 打开一个原生 Claude Code 会话，读取目录并应用 launch 的选择。 */
   static async open(init: ClaudeSessionStart): Promise<ClaudeCodeSession> {
     const { launch, runtime, executable, version, instance, warn } = init
-    if (launch.config.providerOptions !== undefined && Object.keys(launch.config.providerOptions).length > 0) {
+    if (
+      launch.config.providerOptions !== undefined &&
+      Object.keys(launch.config.providerOptions).length > 0
+    ) {
       throw new TypeError('Claude Code adapter does not support provider options')
     }
     const initialMode = resolveMode(launch.config.mode, instance.defaultMode)
@@ -443,25 +485,32 @@ export class ClaudeCodeSession implements HarnessSession {
         includePartialMessages: true,
         canUseTool,
         hooks: {
-          CwdChanged: [{
-            hooks: [async (input: HookInput): Promise<HookJSONOutput> => {
-              if (input.hook_event_name === 'CwdChanged' && input.new_cwd.length > 0) {
-                if (session === undefined) pendingCwd = input.new_cwd
-                else session.reportCwd(input.new_cwd)
-              }
-              return { continue: true }
-            }],
-          }],
-          PostModelSwitch: [{
-            hooks: [async (input: HookInput): Promise<HookJSONOutput> => {
-              if (input.hook_event_name === 'PostModelSwitch'
-                && input.source !== 'sdk') {
-                if (session === undefined) pendingModelSwitch = input
-                else await session.reportModelSwitch(input)
-              }
-              return { continue: true }
-            }],
-          }],
+          CwdChanged: [
+            {
+              hooks: [
+                async (input: HookInput): Promise<HookJSONOutput> => {
+                  if (input.hook_event_name === 'CwdChanged' && input.new_cwd.length > 0) {
+                    if (session === undefined) pendingCwd = input.new_cwd
+                    else session.reportCwd(input.new_cwd)
+                  }
+                  return { continue: true }
+                },
+              ],
+            },
+          ],
+          PostModelSwitch: [
+            {
+              hooks: [
+                async (input: HookInput): Promise<HookJSONOutput> => {
+                  if (input.hook_event_name === 'PostModelSwitch' && input.source !== 'sdk') {
+                    if (session === undefined) pendingModelSwitch = input
+                    else await session.reportModelSwitch(input)
+                  }
+                  return { continue: true }
+                },
+              ],
+            },
+          ],
         },
         stderr: appendStderr,
         persistSession: true,
@@ -482,7 +531,7 @@ export class ClaudeCodeSession implements HarnessSession {
       const modelDefaults = prepared.defaults
       const explicitModels = new Set<string>()
       let explicitModelsChanged = false
-      if (!parsedCatalog.models.some(model => model.id === modelDefaults.defaultModel)) {
+      if (!parsedCatalog.models.some((model) => model.id === modelDefaults.defaultModel)) {
         explicitModels.add(modelDefaults.defaultModel)
         explicitModelsChanged = true
       }
@@ -519,24 +568,39 @@ export class ClaudeCodeSession implements HarnessSession {
       } else {
         effectiveModel = modelDefaults.defaultModel
         if (pendingModelSwitch?.source === 'resume') {
-          effectiveModel = modelIdForSwitch(modelCatalog, pendingModelSwitch.requested_model, pendingModelSwitch.to_model)
+          effectiveModel = modelIdForSwitch(
+            modelCatalog,
+            pendingModelSwitch.requested_model,
+            pendingModelSwitch.to_model,
+          )
           addExplicitModel(effectiveModel)
           resumedModel = effectiveModel
           consumedPendingModelSwitch = true
         }
       }
-      if (!modelCatalog.models.some(model => model.id === effectiveModel)) addExplicitModel(effectiveModel)
+      if (!modelCatalog.models.some((model) => model.id === effectiveModel))
+        addExplicitModel(effectiveModel)
       if (launch.model !== undefined || resumedModel === undefined) {
         await query.setModel(effectiveModel)
       }
       const catalog = buildHubCatalog(modelCatalog, modelDefaults)
-      const chosen = catalog.models.find(model => model.id === effectiveModel)
-      if (chosen === undefined) throw new Error('Claude Code model ' + JSON.stringify(effectiveModel) + ' is missing from the catalog')
+      const chosen = catalog.models.find((model) => model.id === effectiveModel)
+      if (chosen === undefined)
+        throw new Error(
+          'Claude Code model ' + JSON.stringify(effectiveModel) + ' is missing from the catalog',
+        )
       let reasoningEffort: string | null
       if (launch.reasoningEffort !== undefined) {
-        const supported = chosen.reasoningEfforts.some(effort => effort.id === launch.reasoningEffort)
+        const supported = chosen.reasoningEfforts.some(
+          (effort) => effort.id === launch.reasoningEffort,
+        )
         if (!isEffortLevel(launch.reasoningEffort) || !supported) {
-          throw new TypeError('unknown Claude Code reasoning effort ' + JSON.stringify(launch.reasoningEffort) + ' for model ' + JSON.stringify(effectiveModel))
+          throw new TypeError(
+            'unknown Claude Code reasoning effort ' +
+              JSON.stringify(launch.reasoningEffort) +
+              ' for model ' +
+              JSON.stringify(effectiveModel),
+          )
         }
         reasoningEffort = launch.reasoningEffort
       } else {
@@ -578,7 +642,11 @@ export class ClaudeCodeSession implements HarnessSession {
       launch.signal.removeEventListener('abort', abortInitializing)
       inputQueue.close()
       controller.abort(error)
-      try { query?.close() } catch { /* 关闭失败不覆盖启动错误 */ }
+      try {
+        query?.close()
+      } catch {
+        /* 关闭失败不覆盖启动错误 */
+      }
       await toolBridge.close()
       if (mountedSkill !== undefined) {
         await mountedSkill.dispose().catch((cleanupError: unknown) => {
@@ -586,8 +654,13 @@ export class ClaudeCodeSession implements HarnessSession {
         })
       }
       const tail = stderrTail.value.trim()
-      const diagnostic = messageOfError(error) + (tail.length === 0 ? '' : '\nClaude Code stderr:\n' + tail.slice(-2000))
-      throw new Error(`Claude Code session startup failed (${executable}, ${version}): ${diagnostic}`, { cause: error })
+      const diagnostic =
+        messageOfError(error) +
+        (tail.length === 0 ? '' : '\nClaude Code stderr:\n' + tail.slice(-2000))
+      throw new Error(
+        `Claude Code session startup failed (${executable}, ${version}): ${diagnostic}`,
+        { cause: error },
+      )
     }
   }
 
@@ -598,24 +671,32 @@ export class ClaudeCodeSession implements HarnessSession {
     }
   }
 
-  async send(input: HarnessInput, mode: HarnessInputMode, context: HarnessSendContext): Promise<void> {
+  async send(
+    input: HarnessInput,
+    mode: HarnessInputMode,
+    context: HarnessSendContext,
+  ): Promise<void> {
     if (this.disposed) throw new Error('Claude Code session is disposed')
     if (input.type !== 'message') throw new Error('Claude Code adapter does not support commands')
     const active = this.activeTurn
-    if (mode === 'followup' && active !== undefined) throw new Error('a Claude Code turn is already active')
+    if (mode === 'followup' && active !== undefined)
+      throw new Error('a Claude Code turn is already active')
     if (mode === 'steer') {
       if (active === undefined) throw new Error('Claude Code steer input requires an active turn')
-      if (active.turnId !== context.turnId) throw new Error('Claude Code steer input belongs to another turn')
+      if (active.turnId !== context.turnId)
+        throw new Error('Claude Code steer input belongs to another turn')
     }
     if (mode === 'inject' && active !== undefined && active.turnId !== context.turnId) {
       throw new Error('Claude Code inject input belongs to another turn')
     }
     const blocks = input.messages
-      .filter(message => !SKIPPED_INPUT_SOURCE_KINDS.has(message.source.kind))
-      .flatMap(message => [...message.content])
+      .filter((message) => !SKIPPED_INPUT_SOURCE_KINDS.has(message.source.kind))
+      .flatMap((message) => [...message.content])
     if (blocks.length === 0) {
       if (mode === 'inject') return
-      throw new TypeError('Claude Code input contains no deliverable content after source filtering')
+      throw new TypeError(
+        'Claude Code input contains no deliverable content after source filtering',
+      )
     }
     if (mode === 'followup') await this.toolBridge.refresh()
     const content = await userContent(this.launch, blocks, this.signal)
@@ -645,11 +726,13 @@ export class ClaudeCodeSession implements HarnessSession {
   }
 
   async setModel(model: string, reasoningEffort?: string): Promise<HarnessSessionInfo> {
-    const target = this.catalog.models.find(candidate => candidate.id === model)
+    const target = this.catalog.models.find((candidate) => candidate.id === model)
     if (target === undefined) throw new Error('unknown Claude Code model ' + JSON.stringify(model))
-    if (reasoningEffort !== undefined
-      && (!isEffortLevel(reasoningEffort)
-        || !target.reasoningEfforts.some(effort => effort.id === reasoningEffort))) {
+    if (
+      reasoningEffort !== undefined &&
+      (!isEffortLevel(reasoningEffort) ||
+        !target.reasoningEfforts.some((effort) => effort.id === reasoningEffort))
+    ) {
       throw new Error('unknown Claude Code reasoning effort ' + JSON.stringify(reasoningEffort))
     }
     const nextEffort = reasoningEffort ?? target.defaultReasoningEffort
@@ -671,7 +754,11 @@ export class ClaudeCodeSession implements HarnessSession {
   async planApproved(): Promise<void> {
     if (this.configValue.mode !== 'plan') return
     await this.query.setPermissionMode('acceptEdits')
-    this.configValue = buildConfig(this.configValue.model, this.configValue.reasoningEffort, 'acceptEdits')
+    this.configValue = buildConfig(
+      this.configValue.model,
+      this.configValue.reasoningEffort,
+      'acceptEdits',
+    )
     this.eventQueue.push({ type: 'config', config: this.configValue, catalog: this.catalog })
   }
 
@@ -680,9 +767,8 @@ export class ClaudeCodeSession implements HarnessSession {
       throw new TypeError('Claude Code adapter does not support provider options')
     }
     if (changes.mode !== undefined) {
-      const next = changes.mode === null
-        ? this.defaultMode
-        : resolveMode(changes.mode, this.defaultMode)
+      const next =
+        changes.mode === null ? this.defaultMode : resolveMode(changes.mode, this.defaultMode)
       await this.query.setPermissionMode(next)
       this.configValue = buildConfig(this.configValue.model, this.configValue.reasoningEffort, next)
     }
@@ -737,8 +823,9 @@ export class ClaudeCodeSession implements HarnessSession {
     const model = modelIdForSwitch(this.modelCatalog, input.requested_model, input.to_model)
     const modelCatalog = withExplicitModel(this.modelCatalog, model)
     const catalog = buildHubCatalog(modelCatalog, this.modelDefaults)
-    const chosen = catalog.models.find(candidate => candidate.id === model)
-    if (chosen === undefined) throw new Error('Claude Code model ' + JSON.stringify(model) + ' is missing from the catalog')
+    const chosen = catalog.models.find((candidate) => candidate.id === model)
+    if (chosen === undefined)
+      throw new Error('Claude Code model ' + JSON.stringify(model) + ' is missing from the catalog')
     const previousEffort = this.configValue.reasoningEffort
     const effort = chosen.defaultReasoningEffort
     const modelChanged = this.configValue.model !== model
@@ -753,7 +840,10 @@ export class ClaudeCodeSession implements HarnessSession {
         try {
           await this.query.applyFlagSettings({ effortLevel: null })
         } catch (error: unknown) {
-          this.warn('claude-code: clearing reasoning effort after model switch failed: ' + messageOfError(error))
+          this.warn(
+            'claude-code: clearing reasoning effort after model switch failed: ' +
+              messageOfError(error),
+          )
         }
       }
     }
@@ -764,7 +854,9 @@ export class ClaudeCodeSession implements HarnessSession {
       if (!this.explicitModels.has(model)) {
         this.explicitModels.add(model)
         try {
-          await this.launch.persistence.write(nativePersistence(this.nativeSessionId, [...this.explicitModels]))
+          await this.launch.persistence.write(
+            nativePersistence(this.nativeSessionId, [...this.explicitModels]),
+          )
         } catch (error: unknown) {
           this.warn('claude-code: persisting explicit model failed: ' + messageOfError(error))
         }
@@ -775,7 +867,7 @@ export class ClaudeCodeSession implements HarnessSession {
   }
 
   dispose(): Promise<void> {
-    return this.disposePromise ??= this.disposeNow()
+    return (this.disposePromise ??= this.disposeNow())
   }
 
   private async disposeNow(): Promise<void> {
@@ -824,7 +916,10 @@ export class ClaudeCodeSession implements HarnessSession {
         if (turn.cancelRequested) return
         const messageId = translateStreamMessageStart(message)
         if (messageId !== undefined) {
-          if (turn.pendingAssistant !== undefined && turn.pendingAssistant.messageId !== messageId) {
+          if (
+            turn.pendingAssistant !== undefined &&
+            turn.pendingAssistant.messageId !== messageId
+          ) {
             this.flushPendingAssistant(turn)
           }
           turn.streamMessageId = messageId
@@ -839,7 +934,13 @@ export class ClaudeCodeSession implements HarnessSession {
           turn.nextStreamIndex += 1
           turn.streamBlocks.set(key, index)
         }
-        this.eventQueue.push({ type: 'assistant-delta', turnId: turn.turnId, block: delta.block, index, text: delta.text })
+        this.eventQueue.push({
+          type: 'assistant-delta',
+          turnId: turn.turnId,
+          block: delta.block,
+          index,
+          text: delta.text,
+        })
         return
       }
       default:
@@ -848,7 +949,7 @@ export class ClaudeCodeSession implements HarnessSession {
   }
 
   private handleAssistant(turn: ActiveTurn, message: unknown): void {
-    const translated = translateAssistant(message, name => this.toolBridge.resolveToolName(name))
+    const translated = translateAssistant(message, (name) => this.toolBridge.resolveToolName(name))
     if (translated.synthetic) return
     // Claude Code 按 content block 拆发同一条 API 消息（共享 message.id）；Hub 把每条
     // assistant 事件当作新 step 并等待 prepareStep，所以同一消息必须先合并再提交。
@@ -877,7 +978,8 @@ export class ClaudeCodeSession implements HarnessSession {
         if (translated.model !== undefined) pending.model = translated.model
         if (translated.uuid !== undefined) pending.uuid = translated.uuid
         // tool_use 之后 Claude Code 会立即调用 MCP bridge 并等待结果，没有后续块可等。
-        if (containsToolCall(pending.content) || turn.cancelRequested) this.flushPendingAssistant(turn)
+        if (containsToolCall(pending.content) || turn.cancelRequested)
+          this.flushPendingAssistant(turn)
       }
     }
     if (turn.cancelRequested || translated.externalToolCalls.length === 0) return
@@ -937,7 +1039,7 @@ export class ClaudeCodeSession implements HarnessSession {
     },
   ): void {
     const content = turn.cancelRequested
-      ? translated.content.filter(block => block.type !== 'tool-call')
+      ? translated.content.filter((block) => block.type !== 'tool-call')
       : translated.content
     if (content.length === 0) return
     const withToolCall = containsToolCall(content)
@@ -948,7 +1050,9 @@ export class ClaudeCodeSession implements HarnessSession {
       ...(translated.usage === undefined ? {} : { usage: translated.usage }),
       ...(translated.model === undefined ? {} : { model: translated.model }),
       ...(turn.cancelRequested ? { interrupted: true } : {}),
-      ...(turn.cancelRequested || translated.uuid === undefined || withToolCall ? {} : { revertToken: translated.uuid }),
+      ...(turn.cancelRequested || translated.uuid === undefined || withToolCall
+        ? {}
+        : { revertToken: translated.uuid }),
     }
     this.eventQueue.push(event)
     // assistant 事件提交后 Hub 结束当前流式 attempt，后续增量开启新的 attempt，index 重新编码。
@@ -963,7 +1067,12 @@ export class ClaudeCodeSession implements HarnessSession {
     this.flushPendingAssistant(turn)
     if (turn.cancelRequested) {
       this.activeTurn = undefined
-      this.settleExternalToolCalls(turn, { status: 'cancelled', output: null, error: null, truncated: false })
+      this.settleExternalToolCalls(turn, {
+        status: 'cancelled',
+        output: null,
+        error: null,
+        truncated: false,
+      })
       this.eventQueue.push({ type: 'turn-end', turnId: turn.turnId, reason: 'aborted' })
       turn.resolveCancel?.()
       return
@@ -972,10 +1081,17 @@ export class ClaudeCodeSession implements HarnessSession {
     // Claude Code 可能把同一回合中排队的 steer 拆成多个 result；等队列排空再结束 DSH turn。
     if (outcome.reason === 'completed' && queuedTurnCount(message) > 0) return
     this.activeTurn = undefined
-    this.settleExternalToolCalls(turn, { status: 'failed', output: null, error: 'Tool result was not reported', truncated: false })
-    this.eventQueue.push(outcome.reason === 'error'
-      ? { type: 'turn-end', turnId: turn.turnId, reason: 'error', error: outcome.error }
-      : { type: 'turn-end', turnId: turn.turnId, reason: outcome.reason })
+    this.settleExternalToolCalls(turn, {
+      status: 'failed',
+      output: null,
+      error: 'Tool result was not reported',
+      truncated: false,
+    })
+    this.eventQueue.push(
+      outcome.reason === 'error'
+        ? { type: 'turn-end', turnId: turn.turnId, reason: 'error', error: outcome.error }
+        : { type: 'turn-end', turnId: turn.turnId, reason: outcome.reason },
+    )
   }
 
   private async runPump(): Promise<void> {
@@ -1001,9 +1117,15 @@ export class ClaudeCodeSession implements HarnessSession {
     this.activeTurn = undefined
     if (turn === undefined || this.disposed) return
     this.flushPendingAssistant(turn)
-    this.settleExternalToolCalls(turn, { status: 'failed', output: null, error: 'Claude Code process failed', truncated: false })
+    this.settleExternalToolCalls(turn, {
+      status: 'failed',
+      output: null,
+      error: 'Claude Code process failed',
+      truncated: false,
+    })
     const tail = this.stderrTail.value.trim()
-    const message = tail.length === 0 ? reason : reason + '\nClaude Code stderr:\n' + tail.slice(-2000)
+    const message =
+      tail.length === 0 ? reason : reason + '\nClaude Code stderr:\n' + tail.slice(-2000)
     this.eventQueue.push({
       type: 'turn-end',
       turnId: turn.turnId,

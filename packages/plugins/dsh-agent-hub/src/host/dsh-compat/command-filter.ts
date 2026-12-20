@@ -36,7 +36,11 @@ export function installAdapterCommandFilter(
     const wrapper = function (this: unknown, ...args: unknown[]): unknown {
       const result = list.apply(this, args)
       const sessionId = agentSessionId(args[0])
-      if (!Array.isArray(result) || sessionId === undefined || !options.isAdapterRuntime(sessionId)) {
+      if (
+        !Array.isArray(result) ||
+        sessionId === undefined ||
+        !options.isAdapterRuntime(sessionId)
+      ) {
         return result
       }
       return result.filter((descriptor: unknown) => {
@@ -54,7 +58,8 @@ export function installAdapterCommandFilter(
       if (sessionId !== undefined && options.isAdapterRuntime(sessionId)) {
         const line = args[1]
         const parsed = typeof line === 'string' ? parseCommand(line) : undefined
-        if (parsed === undefined || !options.ownsAdapterCommand(sessionId, parsed.name)) return undefined
+        if (parsed === undefined || !options.ownsAdapterCommand(sessionId, parsed.name))
+          return undefined
       }
       return await execute.apply(this, args)
     }
@@ -65,8 +70,11 @@ export function installAdapterCommandFilter(
     const wrapper = function (this: unknown, ...args: unknown[]): unknown {
       const sessionId = agentSessionId(args[0])
       const name = args[1]
-      if (sessionId !== undefined && options.isAdapterRuntime(sessionId)
-        && (typeof name !== 'string' || !options.ownsAdapterCommand(sessionId, name))) {
+      if (
+        sessionId !== undefined &&
+        options.isAdapterRuntime(sessionId) &&
+        (typeof name !== 'string' || !options.ownsAdapterCommand(sessionId, name))
+      ) {
         return undefined
       }
       return find.apply(this, args)

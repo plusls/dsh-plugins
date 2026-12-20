@@ -69,8 +69,7 @@ import type { JsonValue } from '../shared/schema/common.ts'
 export { TOOL_CLAIM_TIMEOUT_MS } from './tool-claims.ts'
 
 export type HubCheckoutBinding =
-  | { readonly kind: 'checkout'; readonly checkoutId: string }
-  | { readonly kind: 'draft' }
+  { readonly kind: 'checkout'; readonly checkoutId: string } | { readonly kind: 'draft' }
 
 export interface HubRuntimeChangeRequest {
   readonly modelChange?: {
@@ -192,24 +191,32 @@ export class HubAgent implements Agent {
     this.initialPersistence = init.initialPersistence
     this.handshakePersistence = init.handshakePersistence
     this.beforeCommit = init.beforeCommit
-    this.serializeCheckoutWrite = init.serializeCheckoutWrite ?? (async task => await task())
+    this.serializeCheckoutWrite = init.serializeCheckoutWrite ?? (async (task) => await task())
     this.requestedSelection = init.requestedSelection
     this.providerId = init.providerId
     this.dispatch = agentEvents(init.loopCtx, this)
     this.scope = createScope(init.loopCtx, this)
     this.ctx = this.scope.ctx
     this.toolClaims = new HubToolClaims(this.lifetime.signal, init.initialEvents)
-    this.model = new HubModel(init.session, init.initialEvents, init.options,
-      selection => this.normalizeModelSelection(selection))
+    this.model = new HubModel(init.session, init.initialEvents, init.options, (selection) =>
+      this.normalizeModelSelection(selection),
+    )
     this.inbox = new HubInbox(init.session, init.initialEvents, this.dispatch)
     this.records = new HubRecords(init.session, init.initialEvents)
     this.lastRestoreToken = this.latestStoredRestoreToken(init.initialEvents)
     this.persistence = new HubPersistence({
       read: async () => await this.readResumeHandle(),
-      write: async state => { await this.writeResumeHandle(state) },
+      write: async (state) => {
+        await this.writeResumeHandle(state)
+      },
     })
     this.tools = init.tools
-    const interactions = new HubInteractions(this, this.ctx, () => this.turnDriver.activeSignal(), this.lifetime.signal)
+    const interactions = new HubInteractions(
+      this,
+      this.ctx,
+      () => this.turnDriver.activeSignal(),
+      this.lifetime.signal,
+    )
     this.connection = new HarnessConnection({
       adapter: this.adapter,
       adapterInfo: this.adapterInfo,
@@ -221,15 +228,26 @@ export class HubAgent implements Agent {
       persistence: this.persistence,
       interactions,
       signal: this.lifetime.signal,
-      warn: message => { this.ctx.logger.warn(message) },
+      warn: (message) => {
+        this.ctx.logger.warn(message)
+      },
       isDisposed: () => this.disposed,
       readLaunchConfig: () => this.adapterLaunchConfig(),
       readCwd: () => this.currentCwd(),
-      acceptSessionInfo: async info => { await this.acceptSessionInfo(info) },
-      handleEvent: async event => { await this.turnDriver.handleHarnessEvent(event) },
-      handleEventValidationFailure: failure => this.turnDriver.handleEventValidationFailure(failure),
-      handleDeliveryFailure: (turnId, message) => { this.turnDriver.handleDeliveryFailure(turnId, message) },
-      handleSessionEnded: () => { this.turnDriver.handleSessionEnded() },
+      acceptSessionInfo: async (info) => {
+        await this.acceptSessionInfo(info)
+      },
+      handleEvent: async (event) => {
+        await this.turnDriver.handleHarnessEvent(event)
+      },
+      handleEventValidationFailure: (failure) =>
+        this.turnDriver.handleEventValidationFailure(failure),
+      handleDeliveryFailure: (turnId, message) => {
+        this.turnDriver.handleDeliveryFailure(turnId, message)
+      },
+      handleSessionEnded: () => {
+        this.turnDriver.handleSessionEnded()
+      },
     })
     this.turnStream = new HubTurnStream({
       session: this.session,
@@ -252,37 +270,61 @@ export class HubAgent implements Agent {
       providerId: this.providerId,
       adapterId: this.adapter.id,
       isDisposed: () => this.disposed,
-      validateSelectedRoute: selection => { this.validateSelectedRoute(selection) },
+      validateSelectedRoute: (selection) => {
+        this.validateSelectedRoute(selection)
+      },
       applySessionSelection: async (selection, operation) => {
         await this.applySessionSelection(selection, operation)
       },
-      acceptSessionInfo: async info => { await this.acceptSessionInfo(info, true) },
-      emitAgentsChanged: () => { this.ctx.emit('agent-hub/agents-changed', String(this.id)) },
-      recordAssistantRevertPoint: (messageId, restoreToken) => { this.recordAssistantRevertPoint(messageId, restoreToken) },
-      recordUserRevertPoint: messageId => { this.recordUserRevertPoint(messageId) },
-      applyHarnessWorkingDirectory: async cwd => { await this.applyHarnessWorkingDirectory(cwd) },
+      acceptSessionInfo: async (info) => {
+        await this.acceptSessionInfo(info, true)
+      },
+      emitAgentsChanged: () => {
+        this.ctx.emit('agent-hub/agents-changed', String(this.id))
+      },
+      recordAssistantRevertPoint: (messageId, restoreToken) => {
+        this.recordAssistantRevertPoint(messageId, restoreToken)
+      },
+      recordUserRevertPoint: (messageId) => {
+        this.recordUserRevertPoint(messageId)
+      },
+      applyHarnessWorkingDirectory: async (cwd) => {
+        await this.applyHarnessWorkingDirectory(cwd)
+      },
       currentWorkingDirectory: () => this.currentWorkingDirectory(),
-      ensureDraftSession: async () => { await this.ensureDraftSession() },
-      prepareFirstTurnHarness: async signal => await this.prepareFirstTurnHarness(signal),
-      takeCommandInput: messages => this.takeCommandInput(messages),
-      refreshCommands: async () => { await this.refreshCommands() },
+      ensureDraftSession: async () => {
+        await this.ensureDraftSession()
+      },
+      prepareFirstTurnHarness: async (signal) => await this.prepareFirstTurnHarness(signal),
+      takeCommandInput: (messages) => this.takeCommandInput(messages),
+      refreshCommands: async () => {
+        await this.refreshCommands()
+      },
     })
     this.toolHost = new HubToolHost({
       ctx: this.ctx,
       agent: this,
       lifetimeSignal: this.lifetime.signal,
       currentTurn: () => this.turnDriver.toolTurn(),
-      claimToolCall: request => this.turnDriver.claimToolCall(request),
-      injectContext: message => { this.turnDriver.injectContextMessage(message) },
+      claimToolCall: (request) => this.turnDriver.claimToolCall(request),
+      injectContext: (message) => {
+        this.turnDriver.injectContextMessage(message)
+      },
     })
     this.commands = new HubCommandHost({
       ctx: this.ctx,
       agentId: String(this.id),
       capabilities: this.connection.capabilities,
       currentSession: () => this.connection.current(),
-      followup: message => { this.followup(message) },
-      cancel: cause => { this.cancel(cause) },
-      whenIdle: async () => { await this.whenIdle() },
+      followup: (message) => {
+        this.followup(message)
+      },
+      cancel: (cause) => {
+        this.cancel(cause)
+      },
+      whenIdle: async () => {
+        await this.whenIdle()
+      },
       lastTurnReason: () => this.turnDriver.lastTurnReason,
     })
   }
@@ -318,7 +360,10 @@ export class HubAgent implements Agent {
 
   private serializeState<T>(task: () => Promise<T>): Promise<T> {
     const next = this.stateTail.then(task, task)
-    this.stateTail = next.then(() => undefined, () => undefined)
+    this.stateTail = next.then(
+      () => undefined,
+      () => undefined,
+    )
     return next
   }
 
@@ -344,15 +389,18 @@ export class HubAgent implements Agent {
         this.draftState.config = config
         return
       }
-      if (this.binding.kind === 'draft') throw new Error('draft Hub Session has no in-memory state: ' + String(this.id))
+      if (this.binding.kind === 'draft')
+        throw new Error('draft Hub Session has no in-memory state: ' + String(this.id))
       await this.relations.writeAdapterConfig(String(this.id), config)
     })
   }
 
   private async readResumeHandle(): Promise<HarnessPersistence | null> {
     if (this.draftState !== undefined) {
-      return this.draftState.resumeHandle
-        ?? (this.handshakePersistenceReadable ? this.handshakePersistence ?? null : null)
+      return (
+        this.draftState.resumeHandle ??
+        (this.handshakePersistenceReadable ? (this.handshakePersistence ?? null) : null)
+      )
     }
     if (this.binding.kind === 'draft') return this.initialPersistence ?? null
     return this.relations.resumeHandleOf(String(this.id)) ?? null
@@ -365,7 +413,8 @@ export class HubAgent implements Agent {
         this.handshakePersistenceReadable = false
         return
       }
-      if (this.binding.kind === 'draft') throw new Error('draft Hub Session has no in-memory state: ' + String(this.id))
+      if (this.binding.kind === 'draft')
+        throw new Error('draft Hub Session has no in-memory state: ' + String(this.id))
       await this.relations.writeResumeHandle(String(this.id), state)
     })
   }
@@ -384,17 +433,17 @@ export class HubAgent implements Agent {
 
   async initializeSessionRecord(): Promise<void> {
     await this.serializeState(async () => {
-    if (this.sessionOrigin !== undefined) {
-      const config = this.initialConfig ?? { mode: null, providerOptions: {} }
-      this.draftState = {
-        adapterType: this.adapter.type,
-        adapterId: this.adapter.id,
-        origin: this.sessionOrigin,
-        createdAt: this.session.header.createdAt,
-        config,
-        resumeHandle: this.initialPersistence ?? null,
+      if (this.sessionOrigin !== undefined) {
+        const config = this.initialConfig ?? { mode: null, providerOptions: {} }
+        this.draftState = {
+          adapterType: this.adapter.type,
+          adapterId: this.adapter.id,
+          origin: this.sessionOrigin,
+          createdAt: this.session.header.createdAt,
+          config,
+          resumeHandle: this.initialPersistence ?? null,
+        }
       }
-    }
     })
   }
 
@@ -405,14 +454,18 @@ export class HubAgent implements Agent {
       const state = this.draftState
       if (state === undefined) return
       if (this.relations.sessionRecord(String(this.id)) !== undefined) {
-        throw new Error('session ' + String(this.id) + ' already belongs to checkout ' + this.binding.checkoutId)
+        throw new Error(
+          'session ' + String(this.id) + ' already belongs to checkout ' + this.binding.checkoutId,
+        )
       }
       const checkoutId = this.binding.checkoutId
       await this.serializeCheckoutWrite(async () => {
         const checkout = this.relations.checkout(checkoutId)
-        if (checkout === undefined || checkout.archived) throw new Error('checkout is unavailable: ' + checkoutId)
+        if (checkout === undefined || checkout.archived)
+          throw new Error('checkout is unavailable: ' + checkoutId)
         const openedDirectory = this.connection.openedDirectory()
-        const dropResumeHandle = openedDirectory !== undefined && openedDirectory !== this.currentCwd()
+        const dropResumeHandle =
+          openedDirectory !== undefined && openedDirectory !== this.currentCwd()
         if (dropResumeHandle) state.resumeHandle = null
         await this.relations.writeAdapterConfig(String(this.id), state.config)
         if (!dropResumeHandle && state.resumeHandle !== null) {
@@ -453,15 +506,20 @@ export class HubAgent implements Agent {
     await this.serializeState(async () => {
       if (this.binding.kind === 'checkout') {
         if (this.binding.checkoutId === checkoutId && this.draftState === undefined) return
-        throw new Error('session ' + String(this.id) + ' already belongs to checkout ' + this.binding.checkoutId)
+        throw new Error(
+          'session ' + String(this.id) + ' already belongs to checkout ' + this.binding.checkoutId,
+        )
       }
       const state = this.draftState
-      if (state === undefined) throw new Error('draft Hub Session has no in-memory state: ' + String(this.id))
+      if (state === undefined)
+        throw new Error('draft Hub Session has no in-memory state: ' + String(this.id))
       await this.serializeCheckoutWrite(async () => {
         const checkout = this.relations.checkout(checkoutId)
-        if (checkout === undefined || checkout.archived) throw new Error('checkout is unavailable: ' + checkoutId)
+        if (checkout === undefined || checkout.archived)
+          throw new Error('checkout is unavailable: ' + checkoutId)
         const openedDirectory = this.connection.openedDirectory()
-        const dropResumeHandle = openedDirectory !== undefined && openedDirectory !== this.currentCwd()
+        const dropResumeHandle =
+          openedDirectory !== undefined && openedDirectory !== this.currentCwd()
         if (dropResumeHandle) state.resumeHandle = null
         try {
           await this.relations.writeAdapterConfig(String(this.id), state.config)
@@ -483,7 +541,11 @@ export class HubAgent implements Agent {
             try {
               await this.relations.deleteUncommittedSessionArtifacts(String(this.id))
             } catch (caught: unknown) {
-              throw new AggregateError([error, caught], 'failed to bind checkout and clean partial session state', { cause: caught })
+              throw new AggregateError(
+                [error, caught],
+                'failed to bind checkout and clean partial session state',
+                { cause: caught },
+              )
             }
           }
           throw error
@@ -498,8 +560,9 @@ export class HubAgent implements Agent {
     const selection = await this.resolveLaunchSelection(signal)
     const prepared = await this.assembleLaunchPrompt(selection, signal)
     this.toolHost.setFallbackStep(prepared.toolStep)
-    const launchSelection = this.requestedSelection
-      ?? (this.adapterInfo.capabilities.modelSwitch ? undefined : this.model.current())
+    const launchSelection =
+      this.requestedSelection ??
+      (this.adapterInfo.capabilities.modelSwitch ? undefined : this.model.current())
     await this.connection.ensure(prepared.prompt, launchSelection)
     await this.reconcileModelSelection(true)
     const capabilities = this.connection.capabilities
@@ -507,7 +570,9 @@ export class HubAgent implements Agent {
   }
 
   /** 在打开原生 runtime 前确定 prompt 所需的模型变量；目录只在 adapter 支持创建前查询时使用。 */
-  private async resolveLaunchSelection(signal: AbortSignal): Promise<Readonly<ModelSelection> | undefined> {
+  private async resolveLaunchSelection(
+    signal: AbortSignal,
+  ): Promise<Readonly<ModelSelection> | undefined> {
     const recorded = this.model.current()
     if (recorded !== undefined) return recorded
     const requested = this.requestedSelection
@@ -515,8 +580,9 @@ export class HubAgent implements Agent {
       return {
         provider: this.providerId,
         model: requested.model,
-        ...requested.reasoningEffort === undefined
-          ? {} : { reasoningEffort: brandString<ReasoningEffortId>(requested.reasoningEffort) },
+        ...(requested.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: brandString<ReasoningEffortId>(requested.reasoningEffort) }),
       }
     }
     const config = this.adapterLaunchConfig()
@@ -526,20 +592,30 @@ export class HubAgent implements Agent {
       return {
         provider: this.providerId,
         model: info.config.model,
-        ...info.config.reasoningEffort === null
-          ? {} : { reasoningEffort: brandString<ReasoningEffortId>(info.config.reasoningEffort) },
+        ...(info.config.reasoningEffort === null
+          ? {}
+          : { reasoningEffort: brandString<ReasoningEffortId>(info.config.reasoningEffort) }),
       }
     }
-    const info = validateCatalogInfo(await this.adapter.describeCatalog({
-      cwd: this.currentCwd(),
-      config,
-      ...requested?.reasoningEffort === undefined ? {} : { reasoningEffort: requested.reasoningEffort },
-    }, signal), this.adapterInfo.capabilities)
+    const info = validateCatalogInfo(
+      await this.adapter.describeCatalog(
+        {
+          cwd: this.currentCwd(),
+          config,
+          ...(requested?.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: requested.reasoningEffort }),
+        },
+        signal,
+      ),
+      this.adapterInfo.capabilities,
+    )
     return {
       provider: this.providerId,
       model: info.config.model,
-      ...info.config.reasoningEffort === null
-        ? {} : { reasoningEffort: brandString<ReasoningEffortId>(info.config.reasoningEffort) },
+      ...(info.config.reasoningEffort === null
+        ? {}
+        : { reasoningEffort: brandString<ReasoningEffortId>(info.config.reasoningEffort) }),
     }
   }
 
@@ -551,7 +627,7 @@ export class HubAgent implements Agent {
     const toolStep = ToolStep.capture(this.ctx.tools, this)
     const assembly = await this.ctx.systemPrompt.assemble({
       ...assembleContextFor(this, signal),
-      ...selection === undefined ? {} : { modelSelection: selection },
+      ...(selection === undefined ? {} : { modelSelection: selection }),
       toolStep,
     })
     signal.throwIfAborted()
@@ -559,14 +635,15 @@ export class HubAgent implements Agent {
     return {
       prompt: renderPrompt(assembly),
       toolStep,
-      ...sections.length === 0 ? {} : { context: renderContextSnapshot(assembly) },
+      ...(sections.length === 0 ? {} : { context: renderContextSnapshot(assembly) }),
     }
   }
 
   private async reconcileModelSelection(useStartupSelection: boolean): Promise<void> {
     const config = this.sessionConfig
     const catalog = this.sessionCatalog
-    if (config === undefined || catalog === undefined) throw new Error('harness session info is unavailable')
+    if (config === undefined || catalog === undefined)
+      throw new Error('harness session info is unavailable')
     const requestedSelection = useStartupSelection ? this.requestedSelection : undefined
     const recorded = this.model.current()
     if (recorded === undefined) {
@@ -589,7 +666,9 @@ export class HubAgent implements Agent {
       const selection: ModelSelection = {
         provider: this.providerId,
         model,
-        ...reasoningEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(reasoningEffort) },
+        ...(reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: brandString<ReasoningEffortId>(reasoningEffort) }),
       }
       this.validateSelectedRoute(selection, catalog)
       this.model.recordInitial(selection)
@@ -603,14 +682,15 @@ export class HubAgent implements Agent {
       const resolved = resolveModelSelection(
         catalog,
         requestedSelection.model ?? recorded.model,
-        requestedSelection.reasoningEffort
-          ?? (requestedSelection.model === undefined ? recorded.reasoningEffort : undefined),
+        requestedSelection.reasoningEffort ??
+          (requestedSelection.model === undefined ? recorded.reasoningEffort : undefined),
       )
       const desired: ModelSelection = {
         provider: this.providerId,
         model: resolved.model,
-        ...resolved.reasoningEffort === undefined
-          ? {} : { reasoningEffort: brandString<ReasoningEffortId>(resolved.reasoningEffort) },
+        ...(resolved.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: brandString<ReasoningEffortId>(resolved.reasoningEffort) }),
       }
       await this.applySessionSelection(desired, 'applying the requested startup model')
       this.model.recordReported(desired)
@@ -620,7 +700,9 @@ export class HubAgent implements Agent {
       const restoring: ModelSelection = {
         provider: this.providerId,
         model: config.model,
-        ...config.reasoningEffort === null ? {} : { reasoningEffort: brandString<ReasoningEffortId>(config.reasoningEffort) },
+        ...(config.reasoningEffort === null
+          ? {}
+          : { reasoningEffort: brandString<ReasoningEffortId>(config.reasoningEffort) }),
       }
       this.validateSelectedRoute(restoring, catalog)
       this.model.recordReported(restoring)
@@ -632,12 +714,15 @@ export class HubAgent implements Agent {
       restoring = {
         provider: this.providerId,
         model: resolved.model,
-        ...resolved.reasoningEffort === undefined
-          ? {} : { reasoningEffort: brandString<ReasoningEffortId>(resolved.reasoningEffort) },
+        ...(resolved.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: brandString<ReasoningEffortId>(resolved.reasoningEffort) }),
       }
     } catch (error: unknown) {
       // 保存的选择可能已从目录消失；保留历史选择，下一次选择或 turn 时会明确失败。
-      this.ctx.logger.warn('agent ' + String(this.id) + ': saved model selection is unavailable: ' + errorText(error))
+      this.ctx.logger.warn(
+        'agent ' + String(this.id) + ': saved model selection is unavailable: ' + errorText(error),
+      )
       return
     }
     await this.applySessionSelection(restoring, 'restoring the model selection')
@@ -655,7 +740,10 @@ export class HubAgent implements Agent {
     this.model.recordReported(selection)
   }
 
-  private assertSelectionMatchesConfig(selection: { model: string; reasoningEffort?: string | undefined }, config: HarnessConfigState): void {
+  private assertSelectionMatchesConfig(
+    selection: { model: string; reasoningEffort?: string | undefined },
+    config: HarnessConfigState,
+  ): void {
     if (config.model !== selection.model) {
       throw new Error('session config model does not match the active model selection')
     }
@@ -671,8 +759,11 @@ export class HubAgent implements Agent {
   }
 
   private latestStoredRestoreToken(events: readonly SessionEvent[]): JsonValue | undefined {
-    const points = new Map(this.relations.listRevertPoints(String(this.id))
-      .map(point => [point.messageId, point.restoreToken] as const))
+    const points = new Map(
+      this.relations
+        .listRevertPoints(String(this.id))
+        .map((point) => [point.messageId, point.restoreToken] as const),
+    )
     for (let index = events.length - 1; index >= 0; index--) {
       const event = events[index]
       if (event?.type !== 'assistant/message') continue
@@ -689,7 +780,10 @@ export class HubAgent implements Agent {
         await task()
         this.revertPointChanged = true
       } catch (error: unknown) {
-        this.ctx.logger.error(`agent ${String(this.id)}: failed to persist session revert point`, error)
+        this.ctx.logger.error(
+          `agent ${String(this.id)}: failed to persist session revert point`,
+          error,
+        )
       } finally {
         this.revertPointQueued -= 1
         if (this.revertPointQueued === 0 && this.revertPointChanged) {
@@ -728,27 +822,37 @@ export class HubAgent implements Agent {
 
   /** 单次前置 describe 完成模型与配置校验，再依次应用并复用各自返回的最新 Session 信息。 */
   async applyRuntimeChanges(request: HubRuntimeChangeRequest): Promise<HarnessSessionInfo> {
-    if (request.modelChange !== undefined) this.connection.requireCapability('modelSwitch', 'model switching')
-    if (request.configChanges !== undefined) this.connection.requireCapability('configure', 'configuration changes')
+    if (request.modelChange !== undefined)
+      this.connection.requireCapability('modelSwitch', 'model switching')
+    if (request.configChanges !== undefined)
+      this.connection.requireCapability('configure', 'configuration changes')
     const before = await this.refreshSessionInfo()
     let nextSelection: ModelSelection | undefined
     if (request.modelChange !== undefined) {
       const resolved = resolveModelSelection(
         before.catalog,
         request.modelChange.model ?? before.config.model,
-        request.modelChange.reasoningEffort
-          ?? (request.modelChange.model === undefined ? before.config.reasoningEffort ?? undefined : undefined),
+        request.modelChange.reasoningEffort ??
+          (request.modelChange.model === undefined
+            ? (before.config.reasoningEffort ?? undefined)
+            : undefined),
       )
       nextSelection = {
         provider: this.providerId,
         model: resolved.model,
-        ...resolved.reasoningEffort === undefined
-          ? {} : { reasoningEffort: brandString<ReasoningEffortId>(resolved.reasoningEffort) },
+        ...(resolved.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: brandString<ReasoningEffortId>(resolved.reasoningEffort) }),
       }
     }
-    const normalized = request.configChanges === undefined
-      ? undefined
-      : validateConfigChanges(before.catalog, request.configChanges, this.adapterInfo.capabilities)
+    const normalized =
+      request.configChanges === undefined
+        ? undefined
+        : validateConfigChanges(
+            before.catalog,
+            request.configChanges,
+            this.adapterInfo.capabilities,
+          )
     let info = before
     if (nextSelection !== undefined) {
       info = await this.connection.setModel(nextSelection.model, nextSelection.reasoningEffort)
@@ -764,18 +868,28 @@ export class HubAgent implements Agent {
     return info
   }
 
-  private async acceptSessionInfo(info: HarnessSessionInfo, syncModelSelection = false): Promise<void> {
+  private async acceptSessionInfo(
+    info: HarnessSessionInfo,
+    syncModelSelection = false,
+  ): Promise<void> {
     const previous = this.sessionConfig
-    validateConfigAgainstCatalog(info.config, info.catalog, 'session config', this.adapterInfo.capabilities)
+    validateConfigAgainstCatalog(
+      info.config,
+      info.catalog,
+      'session config',
+      this.adapterInfo.capabilities,
+    )
     if (syncModelSelection) {
       const reported = this.selectionFromConfig(info.config)
       const recorded = this.model.current()
-      const configChanged = previous === undefined
-        || previous.model !== info.config.model
-        || previous.reasoningEffort !== info.config.reasoningEffort
-      const recordedDiffers = recorded === undefined
-        || recorded.model !== reported.model
-        || recorded.reasoningEffort !== reported.reasoningEffort
+      const configChanged =
+        previous === undefined ||
+        previous.model !== info.config.model ||
+        previous.reasoningEffort !== info.config.reasoningEffort
+      const recordedDiffers =
+        recorded === undefined ||
+        recorded.model !== reported.model ||
+        recorded.reasoningEffort !== reported.reasoningEffort
       if (configChanged || (recordedDiffers && !this.model.hasPendingSelection)) {
         this.model.recordReported(reported)
       }
@@ -788,8 +902,10 @@ export class HubAgent implements Agent {
       providerOptions: info.config.providerOptions,
     }
     const current = this.adapterConfig()
-    if (current.mode !== next.mode
-      || JSON.stringify(current.providerOptions) !== JSON.stringify(next.providerOptions)) {
+    if (
+      current.mode !== next.mode ||
+      JSON.stringify(current.providerOptions) !== JSON.stringify(next.providerOptions)
+    ) {
       await this.writeAdapterConfig(next)
     }
     this.initialLaunchConfig = undefined
@@ -800,14 +916,24 @@ export class HubAgent implements Agent {
     return {
       provider: this.providerId,
       model: config.model,
-      ...config.reasoningEffort === null ? {} : { reasoningEffort: brandString<ReasoningEffortId>(config.reasoningEffort) },
+      ...(config.reasoningEffort === null
+        ? {}
+        : { reasoningEffort: brandString<ReasoningEffortId>(config.reasoningEffort) }),
     }
   }
 
   private isSelectionApplied(selection: ModelSelection): boolean {
     const applied = this.appliedSelection
-    if (applied === undefined || applied.model !== selection.model || applied.provider !== selection.provider) return false
-    return selection.reasoningEffort === undefined || applied.reasoningEffort === selection.reasoningEffort
+    if (
+      applied === undefined ||
+      applied.model !== selection.model ||
+      applied.provider !== selection.provider
+    )
+      return false
+    return (
+      selection.reasoningEffort === undefined ||
+      applied.reasoningEffort === selection.reasoningEffort
+    )
   }
 
   get status(): AgentStatus {
@@ -866,7 +992,9 @@ export class HubAgent implements Agent {
     try {
       await this.syncWorkingDirectory(cwd)
     } catch (error: unknown) {
-      this.ctx.logger.warn(`agent ${String(this.id)}: rejected reported working directory ${JSON.stringify(cwd)}: ${errorText(error)}`)
+      this.ctx.logger.warn(
+        `agent ${String(this.id)}: rejected reported working directory ${JSON.stringify(cwd)}: ${errorText(error)}`,
+      )
     }
   }
 
@@ -902,7 +1030,9 @@ export class HubAgent implements Agent {
   /** 归档停止：取消 turn，停止原生后台工作，再释放 harness 进程。 */
   async stopForArchive(): Promise<void> {
     if (this.status === 'running') this.cancel({ kind: 'user' })
-    await this.connection.stopActivityAndDispose(async () => { await this.whenIdle() })
+    await this.connection.stopActivityAndDispose(async () => {
+      await this.whenIdle()
+    })
   }
 
   async listTools(): Promise<readonly HarnessToolDefinition[]> {
@@ -921,12 +1051,17 @@ export class HubAgent implements Agent {
     if (this.sessionCatalog === undefined) {
       return selection
     }
-    const resolved = resolveModelSelection(this.sessionCatalog, selection.model, selection.reasoningEffort)
+    const resolved = resolveModelSelection(
+      this.sessionCatalog,
+      selection.model,
+      selection.reasoningEffort,
+    )
     return {
       provider: this.providerId,
       model: resolved.model,
-      ...resolved.reasoningEffort === undefined
-        ? {} : { reasoningEffort: brandString<ReasoningEffortId>(resolved.reasoningEffort) },
+      ...(resolved.reasoningEffort === undefined
+        ? {}
+        : { reasoningEffort: brandString<ReasoningEffortId>(resolved.reasoningEffort) }),
     }
   }
 

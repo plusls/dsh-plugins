@@ -18,7 +18,9 @@ export interface MermaidFenceProps {
   readonly code: string
   readonly streaming: boolean
   readonly children?: ReactNode
-  readonly useTheme: <T>(selector: (snapshot: { readonly active: { readonly colorScheme: 'light' | 'dark' } }) => T) => T
+  readonly useTheme: <T>(
+    selector: (snapshot: { readonly active: { readonly colorScheme: 'light' | 'dark' } }) => T,
+  ) => T
 }
 
 interface RenderResult {
@@ -28,8 +30,13 @@ interface RenderResult {
 
 /** 创建 fence 层组件；渲染器在插件生命周期内复用，明暗主题走 DSH 的 useTheme 标准 prop。 */
 export function createMermaidFenceLayer({ renderer, runtimeUrl, t }: FenceLayerDeps) {
-  return function MermaidFenceLayer({ code, streaming, children, useTheme }: MermaidFenceProps): ReactNode {
-    const dark = useTheme(snapshot => snapshot.active.colorScheme === 'dark')
+  return function MermaidFenceLayer({
+    code,
+    streaming,
+    children,
+    useTheme,
+  }: MermaidFenceProps): ReactNode {
+    const dark = useTheme((snapshot) => snapshot.active.colorScheme === 'dark')
     const theme = themeFor(dark)
     const themeName: MermaidThemeName = theme.name
     const [showSource, setShowSource] = useState(false)
@@ -45,12 +52,17 @@ export function createMermaidFenceLayer({ renderer, runtimeUrl, t }: FenceLayerD
       }
       let cancelled = false
       setResult((previous) => (previous?.key === targetKey ? previous : undefined))
-      renderer.render(themeName, code, runtimeUrl).then((diagram) => {
-        if (!cancelled) setResult({ key: targetKey, diagram })
-      }, () => {
-        if (!cancelled) setResult({ key: targetKey })
-      })
-      return () => { cancelled = true }
+      renderer.render(themeName, code, runtimeUrl).then(
+        (diagram) => {
+          if (!cancelled) setResult({ key: targetKey, diagram })
+        },
+        () => {
+          if (!cancelled) setResult({ key: targetKey })
+        },
+      )
+      return () => {
+        cancelled = true
+      }
     }, [streaming, showSource, code, themeName, targetKey, renderer, runtimeUrl])
 
     if (streaming) return children
@@ -58,7 +70,13 @@ export function createMermaidFenceLayer({ renderer, runtimeUrl, t }: FenceLayerD
       return (
         <div className="dmp-source">
           <div className="dmp-sourceBar">
-            <button type="button" className="dmp-linkButton" onClick={() => { setShowSource(false) }}>
+            <button
+              type="button"
+              className="dmp-linkButton"
+              onClick={() => {
+                setShowSource(false)
+              }}
+            >
               {t('showDiagram')}
             </button>
           </div>
@@ -75,7 +93,9 @@ export function createMermaidFenceLayer({ renderer, runtimeUrl, t }: FenceLayerD
         theme={theme}
         dark={dark}
         t={t}
-        onShowSource={() => { setShowSource(true) }}
+        onShowSource={() => {
+          setShowSource(true)
+        }}
       />
     )
   }

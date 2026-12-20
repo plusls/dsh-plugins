@@ -46,7 +46,6 @@ export interface RegisteredAdapter {
   readonly status: HarnessStatus
 }
 
-
 export function validateStatus(value: unknown): HarnessStatus {
   return parseSchema(statusSchema, value, 'adapter status')
 }
@@ -64,10 +63,12 @@ function requireAdapterMethod(adapter: HarnessAdapter, capability: boolean, name
 }
 
 export async function validateAdapter(adapter: HarnessAdapter): Promise<RegisteredAdapter> {
-  if (typeof adapter !== 'object' || adapter === null) throw new TypeError('adapter must be an object')
+  if (typeof adapter !== 'object' || adapter === null)
+    throw new TypeError('adapter must be an object')
   for (const method of ['status', 'describe', 'openSession'] as const) {
     const value = Reflect.get(adapter, method)
-    if (typeof value !== 'function') throw new TypeError('adapter.' + method + ' must be a function')
+    if (typeof value !== 'function')
+      throw new TypeError('adapter.' + method + ' must be a function')
   }
   const rawInfo = validateAdapterInfo(await adapter.describe())
   if (typeof adapter.type !== 'string' || !ADAPTER_ID_PATTERN.test(adapter.type)) {
@@ -90,7 +91,6 @@ export async function validateAdapter(adapter: HarnessAdapter): Promise<Register
   return { adapter, info, status }
 }
 
-
 export function selectModel(
   catalog: HarnessCatalog,
   model: string,
@@ -102,26 +102,44 @@ export function selectModel(
     }
     return { model }
   }
-  const chosen = catalog.models.find(candidate => candidate.id === model)
+  const chosen = catalog.models.find((candidate) => candidate.id === model)
   if (chosen === undefined) {
-    const available = catalog.models.map(candidate => JSON.stringify(candidate.id)).join(', ')
-    throw new Error('unknown harness model ' + JSON.stringify(model) + '; available: ' + (available.length === 0 ? 'none' : available))
+    const available = catalog.models.map((candidate) => JSON.stringify(candidate.id)).join(', ')
+    throw new Error(
+      'unknown harness model ' +
+        JSON.stringify(model) +
+        '; available: ' +
+        (available.length === 0 ? 'none' : available),
+    )
   }
   const efforts = chosen.reasoningEfforts
   if (efforts.length === 0) {
     if (reasoningEffort !== undefined && reasoningEffort !== null) {
-      throw new Error('model ' + JSON.stringify(chosen.id) + ' does not advertise reasoning efforts')
+      throw new Error(
+        'model ' + JSON.stringify(chosen.id) + ' does not advertise reasoning efforts',
+      )
     }
     return { model: chosen.id }
   }
   if (reasoningEffort === undefined || reasoningEffort === null) {
-    const available = efforts.map(effort => JSON.stringify(effort.id)).join(', ')
-    throw new Error('model ' + JSON.stringify(chosen.id) + ' requires a reasoning effort; available: ' + available)
+    const available = efforts.map((effort) => JSON.stringify(effort.id)).join(', ')
+    throw new Error(
+      'model ' +
+        JSON.stringify(chosen.id) +
+        ' requires a reasoning effort; available: ' +
+        available,
+    )
   }
-  if (!efforts.some(effort => effort.id === reasoningEffort)) {
-    const available = efforts.map(effort => JSON.stringify(effort.id)).join(', ')
-    throw new Error('model ' + JSON.stringify(chosen.id) + ' does not advertise reasoning effort ' + JSON.stringify(reasoningEffort)
-      + '; available: ' + available)
+  if (!efforts.some((effort) => effort.id === reasoningEffort)) {
+    const available = efforts.map((effort) => JSON.stringify(effort.id)).join(', ')
+    throw new Error(
+      'model ' +
+        JSON.stringify(chosen.id) +
+        ' does not advertise reasoning effort ' +
+        JSON.stringify(reasoningEffort) +
+        '; available: ' +
+        available,
+    )
   }
   return { model: chosen.id, reasoningEffort }
 }
@@ -138,15 +156,22 @@ export function resolveModelSelection(
     }
     return { model }
   }
-  const chosen = catalog.models.find(candidate => candidate.id === model)
+  const chosen = catalog.models.find((candidate) => candidate.id === model)
   if (chosen === undefined) {
-    const available = catalog.models.map(candidate => JSON.stringify(candidate.id)).join(', ')
-    throw new Error('unknown harness model ' + JSON.stringify(model) + '; available: ' + (available.length === 0 ? 'none' : available))
+    const available = catalog.models.map((candidate) => JSON.stringify(candidate.id)).join(', ')
+    throw new Error(
+      'unknown harness model ' +
+        JSON.stringify(model) +
+        '; available: ' +
+        (available.length === 0 ? 'none' : available),
+    )
   }
   const efforts = chosen.reasoningEfforts
   if (efforts.length === 0) {
     if (reasoningEffort !== undefined) {
-      throw new Error('model ' + JSON.stringify(chosen.id) + ' does not advertise reasoning efforts')
+      throw new Error(
+        'model ' + JSON.stringify(chosen.id) + ' does not advertise reasoning efforts',
+      )
     }
     return { model: chosen.id }
   }
@@ -156,10 +181,16 @@ export function resolveModelSelection(
     }
     return { model: chosen.id, reasoningEffort: chosen.defaultReasoningEffort }
   }
-  if (!efforts.some(effort => effort.id === reasoningEffort)) {
-    const available = efforts.map(effort => JSON.stringify(effort.id)).join(', ')
-    throw new Error('model ' + JSON.stringify(chosen.id) + ' does not advertise reasoning effort ' + JSON.stringify(reasoningEffort)
-      + '; available: ' + available)
+  if (!efforts.some((effort) => effort.id === reasoningEffort)) {
+    const available = efforts.map((effort) => JSON.stringify(effort.id)).join(', ')
+    throw new Error(
+      'model ' +
+        JSON.stringify(chosen.id) +
+        ' does not advertise reasoning effort ' +
+        JSON.stringify(reasoningEffort) +
+        '; available: ' +
+        available,
+    )
   }
   return { model: chosen.id, reasoningEffort }
 }
@@ -209,16 +240,21 @@ export function validateConfigAgainstCatalog(
       throw new TypeError(subject + ': adapter advertises modes but catalog has no modes')
     }
     if (state.mode === undefined) throw new TypeError(subject + ': missing harness mode')
-    if (!catalog.modes.some(mode => mode.id === state.mode)) {
+    if (!catalog.modes.some((mode) => mode.id === state.mode)) {
       throw new TypeError(subject + ': unknown harness mode ' + JSON.stringify(state.mode))
     }
   } else {
     if (catalog.modes.length > 0) {
       throw new TypeError(subject + ': catalog advertises modes without modes capability')
     }
-    if (state.mode !== undefined) throw new TypeError(subject + ': harness mode requires modes capability')
+    if (state.mode !== undefined)
+      throw new TypeError(subject + ': harness mode requires modes capability')
   }
-  validateProviderOptions(state.providerOptions, catalog.providerOptionsSchema, subject + '.providerOptions')
+  validateProviderOptions(
+    state.providerOptions,
+    catalog.providerOptionsSchema,
+    subject + '.providerOptions',
+  )
 }
 
 export function validateLaunchConfigAgainstCatalog(
@@ -228,12 +264,21 @@ export function validateLaunchConfigAgainstCatalog(
 ): void {
   validateProviderOptionsSchema(catalog.providerOptionsSchema, subject + '.providerOptionsSchema')
   if (config === undefined) return
-  if (config.mode !== null && !catalog.modes.some(mode => mode.id === config.mode)) {
-    const available = catalog.modes.map(mode => JSON.stringify(mode.id)).join(', ')
-    throw new Error('unknown harness mode ' + JSON.stringify(config.mode) + '; available: ' + (available.length === 0 ? 'none' : available))
+  if (config.mode !== null && !catalog.modes.some((mode) => mode.id === config.mode)) {
+    const available = catalog.modes.map((mode) => JSON.stringify(mode.id)).join(', ')
+    throw new Error(
+      'unknown harness mode ' +
+        JSON.stringify(config.mode) +
+        '; available: ' +
+        (available.length === 0 ? 'none' : available),
+    )
   }
   if (config.providerOptions !== undefined) {
-    validateProviderOptions(config.providerOptions, catalog.providerOptionsSchema, subject + '.providerOptions')
+    validateProviderOptions(
+      config.providerOptions,
+      catalog.providerOptionsSchema,
+      subject + '.providerOptions',
+    )
   }
 }
 
@@ -254,13 +299,20 @@ export async function validateAdapterLaunchConfigBeforeOpen(
   reasoningEffort: string | undefined,
   signal: AbortSignal | undefined,
 ): Promise<HarnessCatalogInfo | undefined> {
-  if (config === undefined || (config.mode === null && config.providerOptions === undefined)) return undefined
-  const info = validateCatalogInfo(await entry.adapter.describeCatalog({
-    cwd,
-    ...model === undefined ? {} : { model },
-    ...reasoningEffort === undefined ? {} : { reasoningEffort },
-    config,
-  }, signal ?? new AbortController().signal), entry.info.capabilities)
+  if (config === undefined || (config.mode === null && config.providerOptions === undefined))
+    return undefined
+  const info = validateCatalogInfo(
+    await entry.adapter.describeCatalog(
+      {
+        cwd,
+        ...(model === undefined ? {} : { model }),
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+        config,
+      },
+      signal ?? new AbortController().signal,
+    ),
+    entry.info.capabilities,
+  )
   validateLaunchConfigAgainstCatalog(config, info.catalog, 'launch config')
   return info
 }
@@ -273,13 +325,22 @@ export function validateConfigChanges(
   validateProviderOptionsSchema(catalog.providerOptionsSchema, 'providerOptionsSchema')
   if (changes.mode !== undefined) {
     if (!capabilities.modes) throw new Error('harness adapter does not support modes')
-    if (changes.mode !== null && !catalog.modes.some(mode => mode.id === changes.mode)) {
-      const available = catalog.modes.map(mode => JSON.stringify(mode.id)).join(', ')
-      throw new Error('unknown harness mode ' + JSON.stringify(changes.mode) + '; available: ' + (available.length === 0 ? 'none' : available))
+    if (changes.mode !== null && !catalog.modes.some((mode) => mode.id === changes.mode)) {
+      const available = catalog.modes.map((mode) => JSON.stringify(mode.id)).join(', ')
+      throw new Error(
+        'unknown harness mode ' +
+          JSON.stringify(changes.mode) +
+          '; available: ' +
+          (available.length === 0 ? 'none' : available),
+      )
     }
   }
   if (changes.providerOptions !== undefined) {
-    validateProviderOptions(changes.providerOptions, catalog.providerOptionsSchema, 'providerOptions')
+    validateProviderOptions(
+      changes.providerOptions,
+      catalog.providerOptionsSchema,
+      'providerOptions',
+    )
   }
   return changes
 }
@@ -315,11 +376,13 @@ function validateContentBlocks(
   for (const block of blocks) {
     switch (block.type) {
       case 'text':
-        if (!capabilities.inputs.includes('text')) throw new Error('adapter does not accept text input')
+        if (!capabilities.inputs.includes('text'))
+          throw new Error('adapter does not accept text input')
         break
       case 'image':
       case 'file':
-        if (!capabilities.inputs.includes(block.type)) throw new Error('adapter does not accept ' + block.type + ' input')
+        if (!capabilities.inputs.includes(block.type))
+          throw new Error('adapter does not accept ' + block.type + ' input')
         break
       default:
         throw new TypeError(name + ' has unsupported block type ' + block.type)
@@ -328,8 +391,17 @@ function validateContentBlocks(
 }
 
 export function validateSession(session: unknown, capabilities: HarnessCapabilities): void {
-  if (!isRecord(session)) throw new TypeError('adapter openSession() did not return a session object')
-  for (const method of ['describe', 'send', 'interrupt', 'activity', 'stopActivity', 'events', 'dispose'] as const) {
+  if (!isRecord(session))
+    throw new TypeError('adapter openSession() did not return a session object')
+  for (const method of [
+    'describe',
+    'send',
+    'interrupt',
+    'activity',
+    'stopActivity',
+    'events',
+    'dispose',
+  ] as const) {
     if (typeof Reflect.get(session, method) !== 'function') {
       throw new TypeError('session.' + method + ' must be a function')
     }
@@ -345,7 +417,10 @@ export function validateSession(session: unknown, capabilities: HarnessCapabilit
   requireMethod('listSkills', capabilities.skills)
 }
 
-export function validateSessionInfo(value: unknown, capabilities: HarnessCapabilities): HarnessSessionInfo {
+export function validateSessionInfo(
+  value: unknown,
+  capabilities: HarnessCapabilities,
+): HarnessSessionInfo {
   const parsed = parseSchema(sessionInfoSchema, value, 'harness session info')
   validateConfigAgainstCatalog(parsed.config, parsed.catalog, 'session config', capabilities)
   return parsed
@@ -359,9 +434,17 @@ export function validateCatalogSnapshot(value: unknown): CatalogSnapshot {
   return parseSchema(catalogSnapshotSchema, value, 'harness catalog')
 }
 
-export function validateCatalogInfo(value: unknown, capabilities: HarnessCapabilities): HarnessCatalogInfo {
+export function validateCatalogInfo(
+  value: unknown,
+  capabilities: HarnessCapabilities,
+): HarnessCatalogInfo {
   const parsed = parseSchema(catalogInfoSchema, value, 'harness catalog info')
-  validateConfigAgainstCatalog(parsed.config, parsed.catalog, 'harness catalog info config', capabilities)
+  validateConfigAgainstCatalog(
+    parsed.config,
+    parsed.catalog,
+    'harness catalog info config',
+    capabilities,
+  )
   validateCatalogSnapshot({ commands: parsed.commands, skills: parsed.skills })
   if (!capabilities.commands && parsed.commands.length > 0) {
     throw new TypeError('harness catalog info returned commands without command capability')

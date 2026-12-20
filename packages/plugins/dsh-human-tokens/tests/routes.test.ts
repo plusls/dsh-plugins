@@ -10,9 +10,16 @@ function setup() {
 }
 
 function request(path: string, body?: unknown): Request {
-  return new Request(`http://localhost${path}`, body === undefined
-    ? { method: 'GET' }
-    : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  return new Request(
+    `http://localhost${path}`,
+    body === undefined
+      ? { method: 'GET' }
+      : {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+  )
 }
 
 function valid(batchId = 'b1') {
@@ -20,7 +27,18 @@ function valid(batchId = 'b1') {
     batchId,
     day: '2026-12-06',
     slot: 0,
-    blocks: [{ key: 'k', message: 'm', chars: 100, progress: 100, delta: 100, activeMs: 1000, firstProgress: false, project: '' }],
+    blocks: [
+      {
+        key: 'k',
+        message: 'm',
+        chars: 100,
+        progress: 100,
+        delta: 100,
+        activeMs: 1000,
+        firstProgress: false,
+        project: '',
+      },
+    ],
     produced: [{ message: 'm-out', chars: 50 }],
     typedChars: 4,
     activeTypingMs: 0,
@@ -45,7 +63,9 @@ describe('ingest 路由', () => {
 
   it('rejects a body that is not JSON', async () => {
     const routes = setup()
-    const response = await routes.ingest(new Request(`http://localhost${INGEST_PATH}`, { method: 'POST', body: 'oops' }))
+    const response = await routes.ingest(
+      new Request(`http://localhost${INGEST_PATH}`, { method: 'POST', body: 'oops' }),
+    )
     expect(response.status).toBe(400)
   })
 

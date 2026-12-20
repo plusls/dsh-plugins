@@ -1,6 +1,11 @@
 /** Claude Code 设置页的表单草稿与校验辅助；不依赖 React 或 DSH 客户端运行时。 */
 
-import { EFFORT_LEVELS, isEffortLevel, type ClaudeModeId, type EffortLevelName } from '../catalog.ts'
+import {
+  EFFORT_LEVELS,
+  isEffortLevel,
+  type ClaudeModeId,
+  type EffortLevelName,
+} from '../catalog.ts'
 import type { ClaudeCatalogQuery, ClaudeCatalogQueryModel } from '../catalog-route.ts'
 import { isEnvKey } from '../instance-id.ts'
 import type { InstanceConfig, InstanceOptions } from '../instances.ts'
@@ -46,7 +51,8 @@ export type DraftQueryResult =
 export function draftFromInstance(options: InstanceConfig): InstanceDraft {
   const configuredModel = (options.defaultModel ?? '').trim()
   const defaultModel = configuredModel === 'default' ? '' : configuredModel
-  const efforts: Record<string, string> = options.defaultReasoningEfforts === undefined ? {} : { ...options.defaultReasoningEfforts }
+  const efforts: Record<string, string> =
+    options.defaultReasoningEfforts === undefined ? {} : { ...options.defaultReasoningEfforts }
   if (options.defaultReasoningEffort !== undefined && options.defaultReasoningEffort !== null) {
     const key = defaultModel.length > 0 ? defaultModel : 'default'
     if (efforts[key] === undefined) efforts[key] = options.defaultReasoningEffort
@@ -71,7 +77,11 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function parseEnv(text: string): { readonly ok: true; readonly value: Record<string, string> } | { readonly ok: false; readonly error: 'envInvalid' } {
+function parseEnv(
+  text: string,
+):
+  | { readonly ok: true; readonly value: Record<string, string> }
+  | { readonly ok: false; readonly error: 'envInvalid' } {
   const trimmed = text.trim()
   if (trimmed.length === 0) return { ok: true, value: {} }
   let raw: unknown
@@ -130,21 +140,23 @@ export function buildInstanceOptions(
     delete rawEfforts['default']
   }
   for (const [modelId, effort] of Object.entries(rawEfforts)) {
-    if (modelId.trim().length === 0 || !isEffortLevel(effort)) return { ok: false, error: 'effortInvalid' }
+    if (modelId.trim().length === 0 || !isEffortLevel(effort))
+      return { ok: false, error: 'effortInvalid' }
   }
-  const knownDefault = models.find(model => model.id === defaultModel)
+  const knownDefault = models.find((model) => model.id === defaultModel)
   const defaultEfforts = knownDefault === undefined ? EFFORT_LEVELS : knownDefault.reasoningEfforts
   if (defaultEfforts.length > 0) {
     const effort = rawEfforts[defaultModel]
     if (effort === undefined) return { ok: false, error: 'effortRequired' }
-    if (!isEffortLevel(effort) || !defaultEfforts.includes(effort)) return { ok: false, error: 'effortInvalid' }
+    if (!isEffortLevel(effort) || !defaultEfforts.includes(effort))
+      return { ok: false, error: 'effortInvalid' }
   } else {
     delete rawEfforts[defaultModel]
   }
   const defaultReasoningEfforts: Record<string, EffortLevelName> = {}
   for (const [modelId, effort] of Object.entries(rawEfforts)) {
     if (!isEffortLevel(effort)) return { ok: false, error: 'effortInvalid' }
-    const known = models.find(model => model.id === modelId)
+    const known = models.find((model) => model.id === modelId)
     if (known !== undefined) {
       if (known.reasoningEfforts.length === 0 || !known.reasoningEfforts.includes(effort)) {
         return { ok: false, error: 'effortInvalid' }

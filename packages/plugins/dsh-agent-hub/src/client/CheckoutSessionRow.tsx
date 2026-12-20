@@ -6,7 +6,12 @@ import type { PropsRenderFactories, TranslateNS } from '@deepseek-ai/dsh-client-
 import { HoverCard } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { hubSessionMenuTarget, type ContextMenuOpenerHook } from './context-menu-targets.ts'
 import type { SessionEntryView } from './hub-data.ts'
-import { pendingKindLabel, SessionMark, sessionStateOf, sessionTimeLabel } from './session-status.tsx'
+import {
+  pendingKindLabel,
+  SessionMark,
+  sessionStateOf,
+  sessionTimeLabel,
+} from './session-status.tsx'
 
 export interface CheckoutSessionRowProps {
   readonly session: SessionEntryView
@@ -32,55 +37,63 @@ export function CheckoutSessionRow(props: CheckoutSessionRowProps): ReactNode {
   const target = session.blank
     ? undefined
     : hubSessionMenuTarget({
-      sessionId: session.id,
-      displayTitle: session.title,
-    })
+        sessionId: session.id,
+        displayTitle: session.title,
+      })
   const { getTriggerProps } = useContextMenu()
   const menuOpener = useId()
-  const menuOpen = useContextMenuOpener(opener => opener === menuOpener)
-  const triggerProps = target === undefined ? {} : getTriggerProps(target, { tabIndex: -1 }, menuOpener)
+  const menuOpen = useContextMenuOpener((opener) => opener === menuOpener)
+  const triggerProps =
+    target === undefined ? {} : getTriggerProps(target, { tabIndex: -1 }, menuOpener)
   const row = (
-    <div data-session-panel-row='session' data-menu-open={menuOpen || undefined} {...triggerProps}>
-      <button type='button' data-row-part='body'
+    <div data-session-panel-row="session" data-menu-open={menuOpen || undefined} {...triggerProps}>
+      <button
+        type="button"
+        data-row-part="body"
         aria-current={session.current ? 'page' : undefined}
-        onClick={() => { onOpen(session.id) }}>
-        <span data-row-part='icon'>
-          <span className='ahb-hubSessionSlot'>
-            <SessionMark pendingInteraction={session.pendingInteraction} running={session.running}
-              unread={session.unread} failed={session.failed} cold={session.cold} t={t} />
+        onClick={() => {
+          onOpen(session.id)
+        }}
+      >
+        <span data-row-part="icon">
+          <span className="ahb-hubSessionSlot">
+            <SessionMark
+              pendingInteraction={session.pendingInteraction}
+              running={session.running}
+              unread={session.unread}
+              failed={session.failed}
+              cold={session.cold}
+              t={t}
+            />
           </span>
         </span>
-        <span data-row-part='content'>{displayTitle}</span>
+        <span data-row-part="content">{displayTitle}</span>
       </button>
-      {session.pendingInteraction === undefined
-        ? session.blank
-          ? null
-          : (
-            <span data-row-part='trailing' aria-hidden='true'>
-              {session.adapterLabel === undefined
-                ? null
-                : <span className='ahb-checkoutAdapterTag'>{session.adapterLabel}</span>}
-              {session.cold ? <span className='ahb-checkoutColdTag'>{t('cold')}</span> : null}
-              {sessionTimeLabel(session.updatedAt, now, t)}
-            </span>
-          )
-        : (
-          <span data-row-part='trailing' className='ahb-checkoutTrailing' data-state='warning'>
-            {t(pendingKindLabel(session.pendingInteraction))}
+      {session.pendingInteraction === undefined ? (
+        session.blank ? null : (
+          <span data-row-part="trailing" aria-hidden="true">
+            {session.adapterLabel === undefined ? null : (
+              <span className="ahb-checkoutAdapterTag">{session.adapterLabel}</span>
+            )}
+            {session.cold ? <span className="ahb-checkoutColdTag">{t('cold')}</span> : null}
+            {sessionTimeLabel(session.updatedAt, now, t)}
           </span>
-        )}
-      {target === undefined
-        ? null
-        : (
-          <span data-row-part='menu'>
-            {renderFactorySlot('contextMenu.button', {
-              target,
-              label: t('sessionActionsAria', { name: displayTitle }),
-              size: 'row',
-              opener: menuOpener,
-            })}
-          </span>
-        )}
+        )
+      ) : (
+        <span data-row-part="trailing" className="ahb-checkoutTrailing" data-state="warning">
+          {t(pendingKindLabel(session.pendingInteraction))}
+        </span>
+      )}
+      {target === undefined ? null : (
+        <span data-row-part="menu">
+          {renderFactorySlot('contextMenu.button', {
+            target,
+            label: t('sessionActionsAria', { name: displayTitle }),
+            size: 'row',
+            opener: menuOpener,
+          })}
+        </span>
+      )}
     </div>
   )
   const lines: string[] = []
@@ -90,16 +103,18 @@ export function CheckoutSessionRow(props: CheckoutSessionRowProps): ReactNode {
     title: displayTitle,
     ...(lines.length === 0 ? {} : { lines }),
     status: stateView,
-    ...(session.blank ? {} : { facts: [{ kind: 'duration', label: sessionTimeLabel(session.updatedAt, now, t) }] }),
+    ...(session.blank
+      ? {}
+      : { facts: [{ kind: 'duration', label: sessionTimeLabel(session.updatedAt, now, t) }] }),
   })
   return (
     <HoverCard
       anchor={row}
       content={details}
       grouped
-      side='start'
+      side="start"
       gap={16}
-      surface='theme'
+      surface="theme"
       disabled={menuOpen}
     />
   )

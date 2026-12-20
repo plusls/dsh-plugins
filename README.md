@@ -22,14 +22,14 @@
 - 共享依赖的版本统一写在 `pnpm-workspace.yaml` 的 `catalog`，根 `package.json` 的工具、`@deepseek-ai/*` 类型包和插件包的构建工具都通过 `catalog:` 引用。插件包只声明运行时依赖，以及 git 安装时 `prepare` 需要的构建依赖（例如 `tsdown`、构建时内联的纯数据 DSH 包）；lint、类型检查和单测只在仓库根工具链运行。
 - 运行时 import 的 DSH 共享包写进 `peerDependencies`，并在根 `devDependencies` 放固定版本供类型检查和单测；只用于类型的 DSH 包只需在根 `devDependencies` 声明，都从 npm 安装。无共享实例状态、跨副本安全的工具包（例如 `@deepseek-ai/dsh-brand`）可以放 `dependencies`，git 安装时由 pnpm 直接装上。
 - 仓库根不保存任何本机绝对路径，CI 与别人克隆后可以直接安装。
-- JSON、YAML 和 Markdown 由 Prettier 格式化，YAML 语义规则由 ryl 检查，配置文件分别是 `.prettierrc.json` 和 `.ryl.toml`。
+- JSON、YAML、Markdown 以及 TypeScript、TSX、MJS 由 Prettier 格式化，YAML 语义规则由 ryl 检查，配置文件分别是 `.prettierrc.json` 和 `.ryl.toml`。
 
 ## 开发
 
 ```sh
 pnpm install
 pnpm run hooks:install  # 设置 pre-commit，提交前运行 lint、YAML lint、格式检查和 typecheck
-pnpm format             # 格式化 JSON、YAML 和 Markdown
+pnpm format             # 格式化代码、JSON、YAML 和 Markdown
 pnpm check              # lint、YAML lint、格式检查、类型检查、单测、构建
 pnpm run verify:install # 按 DSH 的 git 安装方式验证 prepare 和安装产物
 ```

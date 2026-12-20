@@ -9,18 +9,15 @@ import { draftOfSession, useHubData } from './hub-data.ts'
 import { NEW_CHECKOUT_STYLES } from './styles.ts'
 import { errorText } from '../shared/error-text.ts'
 
-export type NewCheckoutFieldsProps =
-  & PropsRuntime<'conversation.input.dock'>
-  & PropsLocale<'agentHub'>
+export type NewCheckoutFieldsProps = PropsRuntime<'conversation.input.dock'> &
+  PropsLocale<'agentHub'>
 
 export function NewCheckoutFields(props: NewCheckoutFieldsProps): ReactNode {
-  const {
-    sessionId, t, useInput, useSessions, useWorkspaces, useSessionStatus,
-  } = props
-  const input: InputZone['input'] = props.input ?? useInput(state => state)
-  const sessions = useSessions(state => state)
-  const workspaces = useWorkspaces(state => state)
-  const sessionStatuses = useSessionStatus(state => state)
+  const { sessionId, t, useInput, useSessions, useWorkspaces, useSessionStatus } = props
+  const input: InputZone['input'] = props.input ?? useInput((state) => state)
+  const sessions = useSessions((state) => state)
+  const workspaces = useWorkspaces((state) => state)
+  const sessionStatuses = useSessionStatus((state) => state)
   const data = useHubData(sessions, workspaces, sessionStatuses)
   const draft = draftOfSession(data.hub, sessionId)
   const pendingCheckout = draft?.target.kind === 'new-checkout' ? draft.target : undefined
@@ -60,40 +57,52 @@ export function NewCheckoutFields(props: NewCheckoutFieldsProps): ReactNode {
   const syncTitle = (nextFollow: boolean, nextTitle: string): void => {
     if (pendingCheckout === undefined) return
     setError(undefined)
-    void syncDraftCheckoutTitle(sessionId, nextFollow ? null : nextTitle).catch((caught: unknown) => {
-      setError(t('actionFailed') + ': ' + errorText(caught))
-    })
+    void syncDraftCheckoutTitle(sessionId, nextFollow ? null : nextTitle).catch(
+      (caught: unknown) => {
+        setError(t('actionFailed') + ': ' + errorText(caught))
+      },
+    )
   }
 
   if (pendingCheckout === undefined || data.sessions.byId[sessionId]?.blank !== true) return null
   return (
     <>
       <style>{NEW_CHECKOUT_STYLES}</style>
-      <div className='ahb-newCheckoutCard' data-agent-hub-new-checkout=''>
-        <div className='ahb-newCheckoutHead'>
-          <span className='ahb-newCheckoutTitle'>{t('newCheckoutTitle')}</span>
-          <span className='ahb-newCheckoutHint'>{t('newCheckoutHint')}</span>
+      <div className="ahb-newCheckoutCard" data-agent-hub-new-checkout="">
+        <div className="ahb-newCheckoutHead">
+          <span className="ahb-newCheckoutTitle">{t('newCheckoutTitle')}</span>
+          <span className="ahb-newCheckoutHint">{t('newCheckoutHint')}</span>
         </div>
-        <div className='ahb-newCheckoutRow'>
-          <Checkbox checked={followTitle}
+        <div className="ahb-newCheckoutRow">
+          <Checkbox
+            checked={followTitle}
             onChange={(next) => {
               setFollowTitle(next)
               syncTitle(next, title)
-            }} label={t('followSessionTitle')}
-            className='ahb-newCheckoutCheck' />
-          {followTitle
-            ? null
-            : (
-              <Input className='ahb-newCheckoutInput' type='text' value={title}
-                placeholder={t('checkoutTitle')} aria-label={t('checkoutTitle')}
-                onChange={(event) => {
-                  const next = event.currentTarget.value
-                  setTitle(next)
-                  syncTitle(followTitle, next)
-                }} />
-            )}
+            }}
+            label={t('followSessionTitle')}
+            className="ahb-newCheckoutCheck"
+          />
+          {followTitle ? null : (
+            <Input
+              className="ahb-newCheckoutInput"
+              type="text"
+              value={title}
+              placeholder={t('checkoutTitle')}
+              aria-label={t('checkoutTitle')}
+              onChange={(event) => {
+                const next = event.currentTarget.value
+                setTitle(next)
+                syncTitle(followTitle, next)
+              }}
+            />
+          )}
         </div>
-        {error === undefined ? null : <div className='ahb-error' role='alert'>{error}</div>}
+        {error === undefined ? null : (
+          <div className="ahb-error" role="alert">
+            {error}
+          </div>
+        )}
       </div>
     </>
   )

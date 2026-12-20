@@ -1,9 +1,15 @@
 /** Agent Hub Sidebar、Checkout section 与 composer 控件共享的数据订阅、过滤、排序和注意力分组逻辑。 */
 
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
-import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
+import type {
+  SessionListState,
+  SessionSummary,
+} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { SessionStatus, SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
+import type {
+  SessionStatus,
+  SessionStatusSnapshot,
+} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
@@ -33,11 +39,14 @@ export interface HubSessionAdapterInfo {
 }
 
 /** 从 Hub 状态缓存的 SQLite 会话元数据解析 adapter；未知会话时返回 undefined。 */
-export function hubSessionAdapter(hub: HubState | undefined, sessionId: string): HubSessionAdapterInfo | undefined {
+export function hubSessionAdapter(
+  hub: HubState | undefined,
+  sessionId: string,
+): HubSessionAdapterInfo | undefined {
   if (hub === undefined) return undefined
-  const entry = hub.sessionAdapters.find(candidate => candidate.sessionId === sessionId)
+  const entry = hub.sessionAdapters.find((candidate) => candidate.sessionId === sessionId)
   if (entry === undefined) return undefined
-  const adapter = hub.adapters.find(candidate => candidate.id === entry.adapterId)
+  const adapter = hub.adapters.find((candidate) => candidate.id === entry.adapterId)
   return {
     adapterType: entry.adapterType,
     adapterId: entry.adapterId,
@@ -48,14 +57,20 @@ export function hubSessionAdapter(hub: HubState | undefined, sessionId: string):
 /** 从 Hub 显式状态判断一个会话是否为外部运行时会话；不检查会话 ID 前缀。 */
 export function isHubAdapterSession(hub: HubState | undefined, sessionId: string): boolean {
   if (hub === undefined) return false
-  return hub.sessionAdapters.some(candidate => candidate.sessionId === sessionId)
-    || hub.agents.some(agent => agent.sessionId === sessionId)
+  return (
+    hub.sessionAdapters.some((candidate) => candidate.sessionId === sessionId) ||
+    hub.agents.some((agent) => agent.sessionId === sessionId)
+  )
 }
 
 /** 外部 Hub 会话没有 live Hub Agent 时是冷会话；Hub 状态尚未加载时不判定为冷。 */
 export function hubSessionCold(hub: HubState | undefined, sessionId: string): boolean {
-  if (hub === undefined || !hub.sessionAdapters.some(candidate => candidate.sessionId === sessionId)) return false
-  return !hub.agents.some(agent => agent.sessionId === sessionId)
+  if (
+    hub === undefined ||
+    !hub.sessionAdapters.some((candidate) => candidate.sessionId === sessionId)
+  )
+    return false
+  return !hub.agents.some((agent) => agent.sessionId === sessionId)
 }
 
 /** 与 DSH client/directories 的 selectSessionDirectory 一致；该工具子路径未发布到模块表，需本地内联。 */
@@ -66,9 +81,11 @@ function projectedString(values: object | undefined, key: string): string | unde
 }
 
 function selectSessionDirectory(state: SessionListState, sessionId: SessionId): string | undefined {
-  return projectedString(state.projectionsBySession[sessionId]?.values, 'workingDirectory')
-    ?? projectedString(state.byId[sessionId]?.projectionValues, 'workingDirectory')
-    ?? state.byId[sessionId]?.cwd
+  return (
+    projectedString(state.projectionsBySession[sessionId]?.values, 'workingDirectory') ??
+    projectedString(state.byId[sessionId]?.projectionValues, 'workingDirectory') ??
+    state.byId[sessionId]?.cwd
+  )
 }
 
 interface HubStateSnapshot {
@@ -100,7 +117,9 @@ function getHubStateSnapshot(): HubStateSnapshot {
 
 function subscribeHubState(listener: () => void): () => void {
   hubSnapshotListeners.add(listener)
-  return () => { hubSnapshotListeners.delete(listener) }
+  return () => {
+    hubSnapshotListeners.delete(listener)
+  }
 }
 
 /** 当前 Hub 状态快照；供非 React 的客户端座位同步使用。 */
@@ -115,23 +134,32 @@ export function subscribeHubStateSnapshot(listener: () => void): () => void {
 
 /** 订阅当前 Hub 状态；时间线自定义渲染器依赖其中的 sessionAdapters 元数据。 */
 export function useHubStateSnapshot(): HubState | undefined {
-  return useSyncExternalStore(subscribeHubState, () => hubSnapshot.hub, () => undefined)
+  return useSyncExternalStore(
+    subscribeHubState,
+    () => hubSnapshot.hub,
+    () => undefined,
+  )
 }
 
-export function checkoutOfSession(hub: HubState | undefined, sessionId: string): HubCheckoutView | undefined {
-  return hub?.checkouts.find(checkout => checkout.sessionIds.includes(sessionId))
+export function checkoutOfSession(
+  hub: HubState | undefined,
+  sessionId: string,
+): HubCheckoutView | undefined {
+  return hub?.checkouts.find((checkout) => checkout.sessionIds.includes(sessionId))
 }
 
 /** 当前可用的外部运行时列表；没有可用 adapter 时新建入口直接走原生。 */
-export function availableAdapters(hub: HubState | undefined): readonly import('./api.ts').HubAdapterView[] {
-  return (hub?.adapters ?? []).filter(adapter => adapter.status.available)
+export function availableAdapters(
+  hub: HubState | undefined,
+): readonly import('./api.ts').HubAdapterView[] {
+  return (hub?.adapters ?? []).filter((adapter) => adapter.status.available)
 }
 
 export function draftOfSession(
   hub: HubState | undefined,
   sessionId: string,
 ): HubDraftSessionView | undefined {
-  return hub?.drafts.find(draft => draft.sessionId === sessionId)
+  return hub?.drafts.find((draft) => draft.sessionId === sessionId)
 }
 
 export function draftRuntimeIsAdapter(hub: HubState | undefined, sessionId: string): boolean {
@@ -142,13 +170,16 @@ export function draftRuntimeIsAdapter(hub: HubState | undefined, sessionId: stri
 export function applyHubDraftView(view: HubDraftSessionView): void {
   const hub = hubSnapshot.hub
   if (hub === undefined) return
-  const drafts = hub.drafts.map(draft => draft.sessionId === view.sessionId ? view : draft)
+  const drafts = hub.drafts.map((draft) => (draft.sessionId === view.sessionId ? view : draft))
   publishHubSnapshot({ ...hubSnapshot, hub: { ...hub, drafts } })
 }
 
-export function workspaceTitleOf(hub: HubState | undefined, workspaceId: string | undefined): string | undefined {
+export function workspaceTitleOf(
+  hub: HubState | undefined,
+  workspaceId: string | undefined,
+): string | undefined {
   if (workspaceId === undefined) return undefined
-  return hub?.workspaces.find(workspace => workspace.id === workspaceId)?.title
+  return hub?.workspaces.find((workspace) => workspace.id === workspaceId)?.title
 }
 
 function scheduleHubStateRefresh(delayMs: number): void {
@@ -168,33 +199,40 @@ function fetchHubStateNow(): Promise<void> {
   const controller = new AbortController()
   hubFetchController = controller
   publishHubSnapshot({ ...hubSnapshot, loading: true })
-  const run = fetchHubState(controller.signal).then(
-    (hub) => {
+  const run = fetchHubState(controller.signal)
+    .then(
+      (hub) => {
+        if (hubFetchGeneration !== generation) return
+        publishHubSnapshot({ hub, error: undefined, loading: false })
+      },
+      (caught: unknown) => {
+        if (controller.signal.aborted || hubFetchGeneration !== generation) return
+        publishHubSnapshot({ ...hubSnapshot, error: errorText(caught), loading: false })
+      },
+    )
+    .finally(() => {
       if (hubFetchGeneration !== generation) return
-      publishHubSnapshot({ hub, error: undefined, loading: false })
-    },
-    (caught: unknown) => {
-      if (controller.signal.aborted || hubFetchGeneration !== generation) return
-      publishHubSnapshot({ ...hubSnapshot, error: errorText(caught), loading: false })
-    },
-  ).finally(() => {
-    if (hubFetchGeneration !== generation) return
-    if (hubFetchController === controller) hubFetchController = undefined
-    if (hubFetchInFlight === run) hubFetchInFlight = undefined
-    if (hubFetchRerun) {
-      hubFetchRerun = false
-      scheduleHubStateRefresh(0)
-    }
-  })
+      if (hubFetchController === controller) hubFetchController = undefined
+      if (hubFetchInFlight === run) hubFetchInFlight = undefined
+      if (hubFetchRerun) {
+        hubFetchRerun = false
+        scheduleHubStateRefresh(0)
+      }
+    })
   hubFetchInFlight = run
   return run
 }
 
-function onFocusOrOnline(): void { scheduleHubStateRefresh(0) }
-function onVisibilityChange(): void {
-  if (typeof document !== 'undefined' && document.visibilityState === 'visible') scheduleHubStateRefresh(0)
+function onFocusOrOnline(): void {
+  scheduleHubStateRefresh(0)
 }
-function onHubStateChanged(): void { scheduleHubStateRefresh(60) }
+function onVisibilityChange(): void {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible')
+    scheduleHubStateRefresh(0)
+}
+function onHubStateChanged(): void {
+  scheduleHubStateRefresh(60)
+}
 
 /** 安装全局同步：SSE、同页动作事件、焦点/可见性恢复与网络恢复都触发合并刷新。 */
 export function installHubStateSync(): () => void {
@@ -243,7 +281,9 @@ export function useHubData(
     hub: state.hub,
     error: state.error,
     loading: state.loading,
-    refresh: () => { scheduleHubStateRefresh(0) },
+    refresh: () => {
+      scheduleHubStateRefresh(0)
+    },
   }
 }
 
@@ -280,7 +320,11 @@ export function mainViewSessionId(state: SessionListState): string | undefined {
   return [...mainViewSessionIds(state)][0]
 }
 
-function excluded(summary: SessionSummary, archivedSessionIds: ReadonlySet<string>, id: string): boolean {
+function excluded(
+  summary: SessionSummary,
+  archivedSessionIds: ReadonlySet<string>,
+  id: string,
+): boolean {
   if (summary.origin === 'subagent' || summary.origin === 'side') return true
   return archivedSessionIds.has(id)
 }
@@ -338,13 +382,18 @@ function entriesOf(
       unread: status?.completionUnread === true,
       failed: status?.completionFailed === true,
       current,
-      ...adapter === undefined ? {} : { adapterId: adapter.adapterId, adapterLabel: adapter.adapterLabel },
+      ...(adapter === undefined
+        ? {}
+        : { adapterId: adapter.adapterId, adapterLabel: adapter.adapterLabel }),
       cold: hubSessionCold(hub, id),
     })
   }
-  return entries.toSorted((left, right) => entryRank(left) - entryRank(right)
-    || right.updatedAt - left.updatedAt
-    || left.id.localeCompare(right.id))
+  return entries.toSorted(
+    (left, right) =>
+      entryRank(left) - entryRank(right) ||
+      right.updatedAt - left.updatedAt ||
+      left.id.localeCompare(right.id),
+  )
 }
 
 export interface CheckoutGroupView {
@@ -359,7 +408,13 @@ export interface CheckoutGroupView {
 }
 
 function pathBasename(path: string): string {
-  return path.replaceAll('\\', '/').split('/').filter(part => part.length > 0).at(-1) ?? path
+  return (
+    path
+      .replaceAll('\\', '/')
+      .split('/')
+      .filter((part) => part.length > 0)
+      .at(-1) ?? path
+  )
 }
 
 /**
@@ -371,9 +426,10 @@ export function checkoutDisplayTitle(
   sessions?: SessionListState,
 ): string {
   if (checkout.title !== null) return checkout.title
-  const first = sessions === undefined
-    ? undefined
-    : sessions.byId[brandString<SessionId>(checkout.firstSessionId)]
+  const first =
+    sessions === undefined
+      ? undefined
+      : sessions.byId[brandString<SessionId>(checkout.firstSessionId)]
   const sessionTitle = first?.title
   if (sessionTitle !== undefined && sessionTitle.length > 0) return sessionTitle
   return pathBasename(checkout.path)
@@ -439,7 +495,7 @@ function buildSidebarTreeWithArchived(
   sessionStatuses: ReadonlyMap<string, SessionStatus>,
   showArchived: boolean,
 ): SidebarTreeView {
-  const knownWorkspaces = new Set(hub.workspaces.map(workspace => workspace.id))
+  const knownWorkspaces = new Set(hub.workspaces.map((workspace) => workspace.id))
   const checkoutsByWorkspace = new Map<string, HubCheckoutView[]>()
   for (const workspaceId of knownWorkspaces) checkoutsByWorkspace.set(workspaceId, [])
   const ungrouped: HubCheckoutView[] = []
@@ -450,10 +506,15 @@ function buildSidebarTreeWithArchived(
   }
   const visibleCheckouts = (checkouts: readonly HubCheckoutView[]): CheckoutGroupView[] =>
     checkouts
-      .filter(checkout => checkout.archived === showArchived)
-      .map(checkout => {
+      .filter((checkout) => checkout.archived === showArchived)
+      .map((checkout) => {
         const entries = entriesOf(
-          checkout.sessionIds, sessions, archivedSessionIds, currentSessionIds, sessionStatuses, hub,
+          checkout.sessionIds,
+          sessions,
+          archivedSessionIds,
+          currentSessionIds,
+          sessionStatuses,
+          hub,
         )
         return {
           checkout,
@@ -463,12 +524,15 @@ function buildSidebarTreeWithArchived(
           latestUpdatedAt: entries.reduce((latest, entry) => Math.max(latest, entry.updatedAt), 0),
         }
       })
-      .toSorted((left, right) => checkoutRank(left) - checkoutRank(right)
-        || right.latestUpdatedAt - left.latestUpdatedAt
-        || left.checkout.createdAt - right.checkout.createdAt)
+      .toSorted(
+        (left, right) =>
+          checkoutRank(left) - checkoutRank(right) ||
+          right.latestUpdatedAt - left.latestUpdatedAt ||
+          left.checkout.createdAt - right.checkout.createdAt,
+      )
   return {
     workspaces: hub.workspaces
-      .map(workspace => {
+      .map((workspace) => {
         const checkouts = visibleCheckouts(checkoutsByWorkspace.get(workspace.id) ?? [])
         return {
           id: workspace.id,
@@ -478,7 +542,7 @@ function buildSidebarTreeWithArchived(
           ...sumCounts(checkouts),
         }
       })
-      .filter(workspace => workspace.checkouts.length > 0),
+      .filter((workspace) => workspace.checkouts.length > 0),
     ungrouped: visibleCheckouts(ungrouped),
   }
 }
@@ -490,7 +554,14 @@ export function buildSidebarTree(
   currentSessionIds: ReadonlySet<string>,
   sessionStatuses: ReadonlyMap<string, SessionStatus>,
 ): SidebarTreeView {
-  return buildSidebarTreeWithArchived(hub, sessions, archivedSessionIds, currentSessionIds, sessionStatuses, false)
+  return buildSidebarTreeWithArchived(
+    hub,
+    sessions,
+    archivedSessionIds,
+    currentSessionIds,
+    sessionStatuses,
+    false,
+  )
 }
 
 /** 已归档 Checkout 视图：只收集 archived=true 的 Checkout，成员列表为空且不参与注意力计数。 */
@@ -501,7 +572,14 @@ export function buildArchivedSidebarTree(
   currentSessionIds: ReadonlySet<string>,
   sessionStatuses: ReadonlyMap<string, SessionStatus>,
 ): SidebarTreeView {
-  return buildSidebarTreeWithArchived(hub, sessions, archivedSessionIds, currentSessionIds, sessionStatuses, true)
+  return buildSidebarTreeWithArchived(
+    hub,
+    sessions,
+    archivedSessionIds,
+    currentSessionIds,
+    sessionStatuses,
+    true,
+  )
 }
 
 /** Checkout 行也按等待、运行、最近更新排序；空 Checkout 保持可见但排在最后。 */
@@ -561,11 +639,12 @@ export function attentionSessions(
       id,
       title: summary.displayTitle,
       checkoutTitle: checkout === undefined ? undefined : checkoutDisplayTitle(checkout, sessions),
-      ...adapter === undefined ? {} : { adapterLabel: adapter.adapterLabel },
+      ...(adapter === undefined ? {} : { adapterLabel: adapter.adapterLabel }),
       unread: status?.completionUnread === true,
       updatedAt: summary.updatedAt,
     }
-    if (pendingInteraction !== undefined) waiting.push({ ...base, state: 'waiting', pendingInteraction })
+    if (pendingInteraction !== undefined)
+      waiting.push({ ...base, state: 'waiting', pendingInteraction })
     else running.push({ ...base, state: 'running' })
   }
   return { waiting: waiting.toSorted(byUpdatedAt), running: running.toSorted(byUpdatedAt) }

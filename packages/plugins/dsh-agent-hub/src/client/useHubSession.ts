@@ -86,7 +86,9 @@ function installWindowListeners(): void {
     const sessionId = Reflect.get(detail, 'sessionId')
     if (typeof sessionId === 'string') notifyHubSessionChanged(sessionId)
   })
-  window.addEventListener(HUB_SESSION_REFRESH_EVENT, () => { notifyHubEventsOpened() })
+  window.addEventListener(HUB_SESSION_REFRESH_EVENT, () => {
+    notifyHubEventsOpened()
+  })
 }
 
 export function getHubSessionStateSnapshot(sessionId: string): HubSessionSnapshot {
@@ -137,26 +139,38 @@ export function refreshHubSessionState(sessionId: string): Promise<void> {
   entry.snapshot = { ...entry.snapshot, loading: true }
   notify(entry)
   let run: Promise<void>
-  run = fetchHubSession(sessionId, controller.signal).then(
-    (session) => {
-      if (entries.get(sessionId) !== entry || entry.generation !== generation) return
-      entry.snapshot = { session, error: undefined, errorStatus: undefined, loading: false }
-      notify(entry)
-    },
-    (caught: unknown) => {
-      if (controller.signal.aborted || entries.get(sessionId) !== entry || entry.generation !== generation) return
-      const errorStatus = caught instanceof HubHttpError ? caught.status : undefined
-      entry.snapshot = { ...entry.snapshot, error: errorText(caught), errorStatus, loading: false }
-      notify(entry)
-    },
-  ).finally(() => {
-    if (entry.inFlight === run) entry.inFlight = undefined
-    if (entry.controller === controller) entry.controller = undefined
-    if (entries.get(sessionId) === entry && entry.rerun) {
-      entry.rerun = false
-      void refreshHubSessionState(sessionId)
-    }
-  })
+  run = fetchHubSession(sessionId, controller.signal)
+    .then(
+      (session) => {
+        if (entries.get(sessionId) !== entry || entry.generation !== generation) return
+        entry.snapshot = { session, error: undefined, errorStatus: undefined, loading: false }
+        notify(entry)
+      },
+      (caught: unknown) => {
+        if (
+          controller.signal.aborted ||
+          entries.get(sessionId) !== entry ||
+          entry.generation !== generation
+        )
+          return
+        const errorStatus = caught instanceof HubHttpError ? caught.status : undefined
+        entry.snapshot = {
+          ...entry.snapshot,
+          error: errorText(caught),
+          errorStatus,
+          loading: false,
+        }
+        notify(entry)
+      },
+    )
+    .finally(() => {
+      if (entry.inFlight === run) entry.inFlight = undefined
+      if (entry.controller === controller) entry.controller = undefined
+      if (entries.get(sessionId) === entry && entry.rerun) {
+        entry.rerun = false
+        void refreshHubSessionState(sessionId)
+      }
+    })
   entry.inFlight = run
   return run
 }
@@ -173,19 +187,27 @@ export function notifyHubEventsOpened(): void {
 }
 
 export function useHubSessionState(sessionId: string, enabled = true): HubSessionStateView {
-  const subscribe = useCallback((listener: () => void) => enabled
-    ? subscribeHubSessionState(sessionId, listener)
-    : () => {}, [enabled, sessionId])
-  const getSnapshot = useCallback(() => enabled
-    ? getHubSessionStateSnapshot(sessionId)
-    : DISABLED_SNAPSHOT, [enabled, sessionId])
+  const subscribe = useCallback(
+    (listener: () => void) => (enabled ? subscribeHubSessionState(sessionId, listener) : () => {}),
+    [enabled, sessionId],
+  )
+  const getSnapshot = useCallback(
+    () => (enabled ? getHubSessionStateSnapshot(sessionId) : DISABLED_SNAPSHOT),
+    [enabled, sessionId],
+  )
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  const setSession = useCallback((next: HubSessionState): void => {
-    writeHubSessionState(sessionId, next)
-  }, [sessionId])
-  const setError = useCallback((error: string | undefined): void => {
-    setHubSessionError(sessionId, error)
-  }, [sessionId])
+  const setSession = useCallback(
+    (next: HubSessionState): void => {
+      writeHubSessionState(sessionId, next)
+    },
+    [sessionId],
+  )
+  const setError = useCallback(
+    (error: string | undefined): void => {
+      setHubSessionError(sessionId, error)
+    },
+    [sessionId],
+  )
   const refresh = useCallback(async (): Promise<void> => {
     if (enabled) await refreshHubSessionState(sessionId)
   }, [enabled, sessionId])

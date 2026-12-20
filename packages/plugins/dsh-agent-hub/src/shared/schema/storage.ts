@@ -1,7 +1,13 @@
 /** Hub 自有 SQLite domain 的记录 schema。 */
 
 import { z } from 'zod'
-import { jsonValueSchema, nonEmptyStringSchema, nonNullJsonValueSchema, positiveIntegerSchema, timestampSchema } from './common.ts'
+import {
+  jsonValueSchema,
+  nonEmptyStringSchema,
+  nonNullJsonValueSchema,
+  positiveIntegerSchema,
+  timestampSchema,
+} from './common.ts'
 import { providerOptionsValueSchema } from './adapter.ts'
 
 export const birthRecordSchema = z.strictObject({
@@ -46,7 +52,9 @@ const rawCheckoutRecordSchema = z.strictObject({
 })
 
 /** 旧版 SQLite 记录可能把空标题存成空字符串；读取时统一视为未自定义标题。 */
-function normalizeStoredCheckoutRecord(record: z.infer<typeof rawCheckoutRecordSchema>): StoredCheckoutRecord {
+function normalizeStoredCheckoutRecord(
+  record: z.infer<typeof rawCheckoutRecordSchema>,
+): StoredCheckoutRecord {
   const title = record.title === null || record.title.trim().length === 0 ? null : record.title
   return {
     id: record.id,
@@ -56,7 +64,7 @@ function normalizeStoredCheckoutRecord(record: z.infer<typeof rawCheckoutRecordS
     archived: record.archived,
     createdAt: record.createdAt,
     title,
-    ...record.firstSessionId === undefined ? {} : { firstSessionId: record.firstSessionId },
+    ...(record.firstSessionId === undefined ? {} : { firstSessionId: record.firstSessionId }),
   }
 }
 
@@ -137,7 +145,9 @@ export const storedSessionAdapterResumeHandleSchema = z.strictObject({
   adapter_resume_protocol_version: positiveIntegerSchema,
   data_json: jsonValueSchema,
 })
-export type StoredSessionAdapterResumeHandle = z.infer<typeof storedSessionAdapterResumeHandleSchema>
+export type StoredSessionAdapterResumeHandle = z.infer<
+  typeof storedSessionAdapterResumeHandleSchema
+>
 
 /** 会话恢复点：restoreToken 由 adapter 解释，只保存可恢复消息的身份对应关系。 */
 export const sessionRevertPointSchema = z.strictObject({
