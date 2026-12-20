@@ -1,0 +1,13 @@
+# ryl 检查 YAML 语义和行长，其他排版交给 Prettier。
+exclude = ["pnpm-lock.yaml", ".agents/", "node_modules/", "lib/", "coverage/"]
+
+[files]
+yaml = ["**/*.yml", "**/*.yaml"]
+
+[lint.rules]
+key-duplicates = "enable"
+schema-dependent-values = "enable"
+unicode-line-breaks = "enable"
+
+[lint.rules.line-length]
+max = 120

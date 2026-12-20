@@ -180,6 +180,9 @@ catalogs:
     '@deepseek-ai/dsh-workspace':
       specifier: 0.3.0-rc.1
       version: 0.3.0-rc.1
+    '@owenlamont/ryl':
+      specifier: 0.30.1
+      version: 0.30.1
     '@types/node':
       specifier: ^26.6.11
       version: 26.6.11
@@ -192,6 +195,9 @@ catalogs:
     oxlint-tsgolint:
       specifier: 7.0.2009
       version: 7.0.2009
+    prettier:
+      specifier: 3.10.3
+      version: 3.10.3
     react:
       specifier: ^19.3.1
       version: 19.3.1
@@ -380,6 +386,9 @@ importers:
       '@deepseek-ai/dsh-workspace':
         specifier: 'catalog:'
         version: 0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session-persistence@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0))))(@deepseek-ai/dsh-timeout@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)))(@deepseek-ai/dsh-session@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0))))(@deepseek-ai/dsh-storage-domain@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-storage@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)))(@deepseek-ai/dsh-storage@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0))(@deepseek-ai/dsh-typert-protocol@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)))
+      '@owenlamont/ryl':
+        specifier: 'catalog:'
+        version: 0.30.1
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -395,6 +404,9 @@ importers:
       oxlint-tsgolint:
         specifier: 'catalog:'
         version: 7.0.2009
+      prettier:
+        specifier: 'catalog:'
+        version: 3.10.3
       react:
         specifier: 'catalog:'
         version: 19.3.1
@@ -719,23 +731,11 @@ packages:
     cpu: [x64]
     os: [darwin]
 
-  '@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.3.337':
-    resolution: {integrity: sha512-vSseFHOCbto6sk7cnnwMMcfo6ksrVmcdxXbZ+busqNBPSIC3eSdN674jpyoDjXhxBJIE0iyN3JMvoNyBhD8TCQ==}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
   '@anthropic-ai/claude-agent-sdk-linux-arm64@0.3.337':
     resolution: {integrity: sha512-BV8IEFrtRf4IfE3iTonXOcSGGb7ofZqDKzXIMFBU+gzfygTTk5lk8nGG00/o2iPoTp/fvjdapfEv9/cF+/ickQ==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
-
-  '@anthropic-ai/claude-agent-sdk-linux-x64-musl@0.3.337':
-    resolution: {integrity: sha512-m2VolTUf6/jwGMwHqzmcaiorfnaNh4c9ju+rLMp5x5BtOL/hjznRSFuI030XBh1/MFCXIwR3vDOq5d0iK00N2g==}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
 
   '@anthropic-ai/claude-agent-sdk-linux-x64@0.3.337':
     resolution: {integrity: sha512-4O0BKnqie2cr4Ey2KT3s5jwt7xHVz+qTWcqSJ8tNyiSr2p0DJbxcoHwT8neP+5+KV75kjN+UixBCpXPdcWe/4w==}
@@ -1750,18 +1750,6 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  '@img/sharp-libvips-linuxmusl-arm64@1.3.4':
-    resolution: {integrity: sha512-hvulFwtjUcagsis6BBxHwGFwWoNZjgYmULGVrZcyfNbjA8hKILbRxGg15/7w5HDyXHXUos/j6baAWqnCyQ2DWA==}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
-  '@img/sharp-libvips-linuxmusl-x64@1.3.4':
-    resolution: {integrity: sha512-6zXKeE/p39I1AmA3cJG35eyBGNqNddLnUXjhwBnsGjFPWqf5VKkDBEqaEkPDoTEtkxwi2vv8Tcr2mDyP4So7Fg==}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
-
   '@img/sharp-linux-arm64@0.35.5':
     resolution: {integrity: sha512-LYVx5JTsOM2CBzmxreh+nl64/3H6Xb09iSLknqH47z2T2DFFxDeFLP5y4dJwe6H7uGQlHPyEEtIqyo3DYsRwdQ==}
     engines: {node: '>=20.9.0'}
@@ -1803,20 +1791,6 @@ packages:
     cpu: [x64]
     os: [linux]
     libc: [glibc]
-
-  '@img/sharp-linuxmusl-arm64@0.35.5':
-    resolution: {integrity: sha512-9HbMclmI1zlNkFRs3z9/eBtDjfD0sGlrX1z6b1qwmiFY5ElDLh4BC0LPBdVp7z1DXFiKlIcznf+ZlsuZzLxQqg==}
-    engines: {node: '>=20.9.0'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
-  '@img/sharp-linuxmusl-x64@0.35.5':
-    resolution: {integrity: sha512-4KOphqB035HrVdqLZfCgMzzERrQkkzOwRhl4OAkRO1YCldbaFjySXMaK534Mo0V+LndnlJk+sbUyLeU0ULyD1A==}
-    engines: {node: '>=20.9.0'}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
 
   '@img/sharp-wasm32@0.35.5':
     resolution: {integrity: sha512-Ptsga1su4tQx+LLF1ECS9U6nz5kmrXKo6XVbtR48Ke3ZRxxgaWBu7IDtEe1quo8hiupwm6WFqxVlXaSf7IINGQ==}
@@ -1948,6 +1922,58 @@ packages:
       '@cfworker/json-schema':
         optional: true
 
+  '@owenlamont/ryl-darwin-arm64@0.30.1':
+    resolution: {integrity: sha512-H0yNwKtNx30DKyU5ORj727JEm+WoYCWaP3cguYeVO3UaLZpXOH2gWOqgLilKL6Z0H5YEYtghT5c6Ar5agIw1Lg==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@owenlamont/ryl-linux-arm64-musl@0.30.1':
+    resolution: {integrity: sha512-ispwKC3DAanMYn1P35encyfokyi+zv6bnXq3hd5Hr0YEA2NPEnZ1F3pfFfGo6FBwFwbJZyBJbSLJuVZzQQa+UQ==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@owenlamont/ryl-linux-armv7-gnu@0.30.1':
+    resolution: {integrity: sha512-utoFmWEieQyx5hM9XNLliH2tF1KgxPtssR5/RC3Cdf0F6emJmhFEaLaPcLqyBMkuLON+WoXI27N6A/KMRMaPww==}
+    cpu: [arm]
+    os: [linux]
+
+  '@owenlamont/ryl-linux-ia32-gnu@0.30.1':
+    resolution: {integrity: sha512-e5pnRwk5gj4mz3RYbFUC/HSV47nzZ9uLJKF+U9+TA/Id3SbAMLNsbXcRPERFcPnfQFVO/udxUahc+2l37YnkiA==}
+    cpu: [ia32]
+    os: [linux]
+
+  '@owenlamont/ryl-linux-ppc64le-gnu@0.30.1':
+    resolution: {integrity: sha512-X8IK6ztL2D8sTCi+T82RUAm/f0HO53F8NE6XO17GQ+Sb+2Bg4w8T8PNGBjmBCqpJUpg+C0QlpHFAU8NWPVmrjw==}
+    cpu: [ppc64]
+    os: [linux]
+
+  '@owenlamont/ryl-linux-s390x-gnu@0.30.1':
+    resolution: {integrity: sha512-RFsOnTqlwlqNCtpElQe6Sc5PEOiIwZG+iHAa9mrmIBhZPicRDj13PzasZILT0BTdiP9BjAvb+QtdV9QWAN43iw==}
+    cpu: [s390x]
+    os: [linux]
+
+  '@owenlamont/ryl-linux-x64-musl@0.30.1':
+    resolution: {integrity: sha512-ZoZZ+pE6CQvQUiy82utd0xa3FLFRG0+pmLmjtQhcbs9/Fz9gVwAPrTGtGKtt8WtQ78HFUM8UalnBZmK+y7rrPA==}
+    cpu: [x64]
+    os: [linux]
+
+  '@owenlamont/ryl-win32-arm64-msvc@0.30.1':
+    resolution: {integrity: sha512-kOqhNMgZt8Sw7DRcvACN+2O3azCyBke4/Vq85yBi4ZIA1ZdEppLKEF4HlD1ApJ9J/DCKls+fxgvY9IZ9AfON5w==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@owenlamont/ryl-win32-x64-msvc@0.30.1':
+    resolution: {integrity: sha512-P1uiXRHK6FF+1JoIZmuO5twXG06Amrp6SzDnSktRj2cxDziUU5aF1ezm4Z4REFiGrZZRwx837BhH7sBU/sq8gg==}
+    cpu: [x64]
+    os: [win32]
+
+  '@owenlamont/ryl@0.30.1':
+    resolution: {integrity: sha512-4ThfW0wwcqOikIIckMVMTSbTblUCOvyb307eyzzdeIPj3X2N+CJMACacUqJA6ezPols/CuNofEzkNtW3G3xqxA==}
+    engines: {node: '>=18.0.0'}
+    cpu: [x64, arm64, arm, ia32, ppc64, s390x]
+    os: [darwin, linux, win32]
+    hasBin: true
+
   '@oxc-project/types@0.160.0':
     resolution: {integrity: sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA==}
 
@@ -2030,13 +2056,6 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  '@oxlint/binding-linux-arm64-musl@1.96.0':
-    resolution: {integrity: sha512-sPqrWFuk8IsDx5ftGQVCaxRfnR95b3aXFQrknHDsb0W6UGYkhmhU6ZcirV/9Etyf44dAYo3ZMyA30bRow1sz5w==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
   '@oxlint/binding-linux-ppc64-gnu@1.96.0':
     resolution: {integrity: sha512-41bcNpgz0TDw2bPseL18MWtiyxrkadp5XVqRPr3TmGSDO2NpXdrHQ3UbXOiSpi5Dko7H22iNg9kcl/q/TZrcWA==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -2051,13 +2070,6 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  '@oxlint/binding-linux-riscv64-musl@1.96.0':
-    resolution: {integrity: sha512-J+JcvoObB6gsi3TxaY8tu0gc2ZEcxYbKz7t0N85RurdEU1ubXHTJqKOe8D5aH3KPSmlT3+8f81UhVI4qF4WoUQ==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-    cpu: [riscv64]
-    os: [linux]
-    libc: [musl]
-
   '@oxlint/binding-linux-s390x-gnu@1.96.0':
     resolution: {integrity: sha512-wON5n7KlNpVWMhzYt9G3Ew2iuL6hHt0LV69dg51quv78mx7jOWFZp/+2ny2vARWl1542RRSip70hb7DAj2yy+Q==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -2071,13 +2083,6 @@ packages:
     cpu: [x64]
     os: [linux]
     libc: [glibc]
-
-  '@oxlint/binding-linux-x64-musl@1.96.0':
-    resolution: {integrity: sha512-4+qtiKtCov+b8psbs4/O3nOtNh40bZN/QYxjjmOgV7OHmcD8rBwJqV4AeeXGZ/pSUCGNYGm1sQtiy4AAhJ5xqQ==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
 
   '@oxlint/binding-openharmony-arm64@1.96.0':
     resolution: {integrity: sha512-eYZmZlTFgwz3c0+nLlZc+QdFTJJQ9B98vvLSk8LPJm+edhhiuLOe6jIUiLWwc52s95GKz5US05cAsVd8e5BzOA==}
@@ -2149,13 +2154,6 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  '@rolldown/binding-linux-arm64-musl@1.3.4':
-    resolution: {integrity: sha512-Gr78X2ur/AgLCkmZgHffk/FerIX8S5zb/eII4bCcvJo0ANzeXhTShahdNbpnY6bpiszIAgIfiuKS9ziziWsamw==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
   '@rolldown/binding-linux-ppc64-gnu@1.3.4':
     resolution: {integrity: sha512-o9Wcn8nWrsQasaBRYM4d//FwhlBsTJYWkPVlhlt6FwzpwEoovY4IopRZjk5Fq3+ntRuSDORJjF/nA8sFeF2q6w==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -2176,13 +2174,6 @@ packages:
     cpu: [x64]
     os: [linux]
     libc: [glibc]
-
-  '@rolldown/binding-linux-x64-musl@1.3.4':
-    resolution: {integrity: sha512-8B+ofyQZ7/aCmkqnyMonPr5zKLqMVNczhRGFNtdIuItiwNn8iQWJawMq2E58r7bxD1XEbtRRsULY/eCWwZQ01Q==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
 
   '@rolldown/binding-openharmony-arm64@1.3.4':
     resolution: {integrity: sha512-TlD0FSZaC7o2B4NCe9V5N11ugTnhzTM9ksj4sgRLvrKosDzjEkvlsTX3ehkw4ZlPv8AADimZZTvJGEa16pfXug==}
@@ -2916,26 +2907,12 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  lightningcss-linux-arm64-musl@1.33.0:
-    resolution: {integrity: sha512-yiO5ROMuYQgXbC60yjZU5CYSFZGKXL0HFATXt9mHJn1+zW55oCtMI9NfcVhYLMFDL7gV7oBPon/EmMMGg2OvtQ==}
-    engines: {node: '>= 12.0.0'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
   lightningcss-linux-x64-gnu@1.33.0:
     resolution: {integrity: sha512-ar+Ju7LmcN0Jo4FpL4hpFybwNG9/3A/Br5KW2n2jyODg3MEZXaDYADdemoNS+BDNfMgKvylJLj4S5tyRActuAg==}
     engines: {node: '>= 12.0.0'}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
-
-  lightningcss-linux-x64-musl@1.33.0:
-    resolution: {integrity: sha512-RYiYbkokw0trfKqqzfF55lginwEPrD3OJDfTuJzFs1MK6iFnDenaz1fqLLtX4ITG3OktJQXOeTaw1awrBAlZPw==}
-    engines: {node: '>= 12.0.0'}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
 
   lightningcss-win32-arm64-msvc@1.33.0:
     resolution: {integrity: sha512-1K+MPfLSFVpphzpdbfkhlWk6wBrTObBzS2T6db10PNOZgR9GoVsAWzwNyuhUYYbTp23j+4RrncfujZ4uAzXvwA==}
@@ -3029,26 +3006,12 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  node-addon-require-builtin-linux-arm64-musl@0.1.10:
-    resolution: {integrity: sha512-wGNyRGhIptURcL51eMtwdm3c5qHkahD/gLiPd9iJzcR5BP0krmZz19ayNqKjSAWz0pqvtURItV1fGytsxLiIhg==}
-    engines: {node: '>=20'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
   node-addon-require-builtin-linux-x64-gnu@0.1.10:
     resolution: {integrity: sha512-56djgaTd3gHJAbt0Cs26EZJdE3Op+ZOAO0yRQodU3ncld9GwCdjTE9TWeIjPYNXQY2pVl8K+sVdzbSUaOGxVDg==}
     engines: {node: '>=20'}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
-
-  node-addon-require-builtin-linux-x64-musl@0.1.10:
-    resolution: {integrity: sha512-I9JAS0zhtX7Ch5GGrj5lzAS6eHda8tHyOv9h+TBQcOl65j/qzjD4mIhQcny9zSpjZehU3bDEPP1gT+cOWv+g+g==}
-    engines: {node: '>=20'}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
 
   node-addon-require-builtin-win32-arm64-msvc@0.1.10:
     resolution: {integrity: sha512-KbAyauCiw1Sdbc3Y/yUcNrjfbc08cQ7dizWqUdcfrko6EhX5fS5Yk1g/2DXc4U/DvCfL8ShFBwk9mkGpZ3ZDfg==}
@@ -3149,6 +3112,11 @@ packages:
   postcss@8.5.34:
     resolution: {integrity: sha512-P1Qzj0XXZjMda74C7qiVnBG90UKNbyNUAOeQRBW8X63RsIMV57gevRqjnkELdwtZ/S2/uQFksJhmwuN8xShLPw==}
     engines: {node: ^10 || ^12 || >=14}
+
+  prettier@3.10.3:
+    resolution: {integrity: sha512-BTnIlluKDaNehpeqxmLdnGWzqQymkp9A7bk0oPcKBeXaTGreVa0Kc/Wmu/T1baKNCbxvDPBVCaRP4ZGCfL16QA==}
+    engines: {node: '>=14'}
+    hasBin: true
 
   proxy-addr@2.0.8:
     resolution: {integrity: sha512-5nnx0yGyVUcY6t9RnWcARWtwT9F1D8O9rt08htPvnd49W1IgZtmLkhu9WfMzQj1cFxjHIO6connUNVW5k7AVyQ==}
@@ -3526,6 +3494,12 @@ packages:
   zod@4.6.6:
     resolution: {integrity: sha512-4UmzQUF5fxvfcYHlbjBmejU+w+hbDnWFx4aS8kBx7nPBHcO2SqPbpAG8snbdg+Xse4pRefR98hgjFgIMCI/UhA==}
 
+ignoredOptionalDependencies:
+  - '!@owenlamont/ryl-linux-arm64-musl'
+  - '!@owenlamont/ryl-linux-x64-musl'
+  - '*-linuxmusl-*'
+  - '*-musl'
+
 snapshots:
 
   '@antfu/install-pkg@2.1.0':
@@ -3539,13 +3513,7 @@ snapshots:
   '@anthropic-ai/claude-agent-sdk-darwin-x64@0.3.337':
     optional: true
 
-  '@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.3.337':
-    optional: true
-
   '@anthropic-ai/claude-agent-sdk-linux-arm64@0.3.337':
-    optional: true
-
-  '@anthropic-ai/claude-agent-sdk-linux-x64-musl@0.3.337':
     optional: true
 
   '@anthropic-ai/claude-agent-sdk-linux-x64@0.3.337':
@@ -3566,9 +3534,7 @@ snapshots:
       '@anthropic-ai/claude-agent-sdk-darwin-arm64': 0.3.337
       '@anthropic-ai/claude-agent-sdk-darwin-x64': 0.3.337
       '@anthropic-ai/claude-agent-sdk-linux-arm64': 0.3.337
-      '@anthropic-ai/claude-agent-sdk-linux-arm64-musl': 0.3.337
       '@anthropic-ai/claude-agent-sdk-linux-x64': 0.3.337
-      '@anthropic-ai/claude-agent-sdk-linux-x64-musl': 0.3.337
       '@anthropic-ai/claude-agent-sdk-win32-arm64': 0.3.337
       '@anthropic-ai/claude-agent-sdk-win32-x64': 0.3.337
 
@@ -4642,12 +4608,6 @@ snapshots:
   '@img/sharp-libvips-linux-x64@1.3.4':
     optional: true
 
-  '@img/sharp-libvips-linuxmusl-arm64@1.3.4':
-    optional: true
-
-  '@img/sharp-libvips-linuxmusl-x64@1.3.4':
-    optional: true
-
   '@img/sharp-linux-arm64@0.35.5':
     optionalDependencies:
       '@img/sharp-libvips-linux-arm64': 1.3.4
@@ -4676,16 +4636,6 @@ snapshots:
   '@img/sharp-linux-x64@0.35.5':
     optionalDependencies:
       '@img/sharp-libvips-linux-x64': 1.3.4
-    optional: true
-
-  '@img/sharp-linuxmusl-arm64@0.35.5':
-    optionalDependencies:
-      '@img/sharp-libvips-linuxmusl-arm64': 1.3.4
-    optional: true
-
-  '@img/sharp-linuxmusl-x64@0.35.5':
-    optionalDependencies:
-      '@img/sharp-libvips-linuxmusl-x64': 1.3.4
     optional: true
 
   '@img/sharp-wasm32@0.35.5':
@@ -4791,6 +4741,45 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  '@owenlamont/ryl-darwin-arm64@0.30.1':
+    optional: true
+
+  '@owenlamont/ryl-linux-arm64-musl@0.30.1':
+    optional: true
+
+  '@owenlamont/ryl-linux-armv7-gnu@0.30.1':
+    optional: true
+
+  '@owenlamont/ryl-linux-ia32-gnu@0.30.1':
+    optional: true
+
+  '@owenlamont/ryl-linux-ppc64le-gnu@0.30.1':
+    optional: true
+
+  '@owenlamont/ryl-linux-s390x-gnu@0.30.1':
+    optional: true
+
+  '@owenlamont/ryl-linux-x64-musl@0.30.1':
+    optional: true
+
+  '@owenlamont/ryl-win32-arm64-msvc@0.30.1':
+    optional: true
+
+  '@owenlamont/ryl-win32-x64-msvc@0.30.1':
+    optional: true
+
+  '@owenlamont/ryl@0.30.1':
+    optionalDependencies:
+      '@owenlamont/ryl-darwin-arm64': 0.30.1
+      '@owenlamont/ryl-linux-arm64-musl': 0.30.1
+      '@owenlamont/ryl-linux-armv7-gnu': 0.30.1
+      '@owenlamont/ryl-linux-ia32-gnu': 0.30.1
+      '@owenlamont/ryl-linux-ppc64le-gnu': 0.30.1
+      '@owenlamont/ryl-linux-s390x-gnu': 0.30.1
+      '@owenlamont/ryl-linux-x64-musl': 0.30.1
+      '@owenlamont/ryl-win32-arm64-msvc': 0.30.1
+      '@owenlamont/ryl-win32-x64-msvc': 0.30.1
+
   '@oxc-project/types@0.160.0': {}
 
   '@oxlint-tsgolint/darwin-arm64@7.0.2009':
@@ -4835,25 +4824,16 @@ snapshots:
   '@oxlint/binding-linux-arm64-gnu@1.96.0':
     optional: true
 
-  '@oxlint/binding-linux-arm64-musl@1.96.0':
-    optional: true
-
   '@oxlint/binding-linux-ppc64-gnu@1.96.0':
     optional: true
 
   '@oxlint/binding-linux-riscv64-gnu@1.96.0':
     optional: true
 
-  '@oxlint/binding-linux-riscv64-musl@1.96.0':
-    optional: true
-
   '@oxlint/binding-linux-s390x-gnu@1.96.0':
     optional: true
 
   '@oxlint/binding-linux-x64-gnu@1.96.0':
-    optional: true
-
-  '@oxlint/binding-linux-x64-musl@1.96.0':
     optional: true
 
   '@oxlint/binding-openharmony-arm64@1.96.0':
@@ -4893,9 +4873,6 @@ snapshots:
   '@rolldown/binding-linux-arm64-gnu@1.3.4':
     optional: true
 
-  '@rolldown/binding-linux-arm64-musl@1.3.4':
-    optional: true
-
   '@rolldown/binding-linux-ppc64-gnu@1.3.4':
     optional: true
 
@@ -4903,9 +4880,6 @@ snapshots:
     optional: true
 
   '@rolldown/binding-linux-x64-gnu@1.3.4':
-    optional: true
-
-  '@rolldown/binding-linux-x64-musl@1.3.4':
     optional: true
 
   '@rolldown/binding-openharmony-arm64@1.3.4':
@@ -5647,13 +5621,7 @@ snapshots:
   lightningcss-linux-arm64-gnu@1.33.0:
     optional: true
 
-  lightningcss-linux-arm64-musl@1.33.0:
-    optional: true
-
   lightningcss-linux-x64-gnu@1.33.0:
-    optional: true
-
-  lightningcss-linux-x64-musl@1.33.0:
     optional: true
 
   lightningcss-win32-arm64-msvc@1.33.0:
@@ -5672,9 +5640,7 @@ snapshots:
       lightningcss-freebsd-x64: 1.33.0
       lightningcss-linux-arm-gnueabihf: 1.33.0
       lightningcss-linux-arm64-gnu: 1.33.0
-      lightningcss-linux-arm64-musl: 1.33.0
       lightningcss-linux-x64-gnu: 1.33.0
-      lightningcss-linux-x64-musl: 1.33.0
       lightningcss-win32-arm64-msvc: 1.33.0
       lightningcss-win32-x64-msvc: 1.33.0
 
@@ -5751,17 +5717,7 @@ snapshots:
       node-addon-native-custom-loader: 0.1.10
     optional: true
 
-  node-addon-require-builtin-linux-arm64-musl@0.1.10:
-    dependencies:
-      node-addon-native-custom-loader: 0.1.10
-    optional: true
-
   node-addon-require-builtin-linux-x64-gnu@0.1.10:
-    dependencies:
-      node-addon-native-custom-loader: 0.1.10
-    optional: true
-
-  node-addon-require-builtin-linux-x64-musl@0.1.10:
     dependencies:
       node-addon-native-custom-loader: 0.1.10
     optional: true
@@ -5788,9 +5744,7 @@ snapshots:
       node-addon-require-builtin-darwin-arm64: 0.1.10
       node-addon-require-builtin-darwin-x64: 0.1.10
       node-addon-require-builtin-linux-arm64-gnu: 0.1.10
-      node-addon-require-builtin-linux-arm64-musl: 0.1.10
       node-addon-require-builtin-linux-x64-gnu: 0.1.10
-      node-addon-require-builtin-linux-x64-musl: 0.1.10
       node-addon-require-builtin-win32-arm64-msvc: 0.1.10
       node-addon-require-builtin-win32-ia32-msvc: 0.1.10
       node-addon-require-builtin-win32-x64-msvc: 0.1.10
@@ -5828,13 +5782,10 @@ snapshots:
       '@oxlint/binding-linux-arm-gnueabihf': 1.96.0
       '@oxlint/binding-linux-arm-musleabihf': 1.96.0
       '@oxlint/binding-linux-arm64-gnu': 1.96.0
-      '@oxlint/binding-linux-arm64-musl': 1.96.0
       '@oxlint/binding-linux-ppc64-gnu': 1.96.0
       '@oxlint/binding-linux-riscv64-gnu': 1.96.0
-      '@oxlint/binding-linux-riscv64-musl': 1.96.0
       '@oxlint/binding-linux-s390x-gnu': 1.96.0
       '@oxlint/binding-linux-x64-gnu': 1.96.0
-      '@oxlint/binding-linux-x64-musl': 1.96.0
       '@oxlint/binding-openharmony-arm64': 1.96.0
       '@oxlint/binding-win32-arm64-msvc': 1.96.0
       '@oxlint/binding-win32-ia32-msvc': 1.96.0
@@ -5873,6 +5824,8 @@ snapshots:
       nanoid: 3.3.20
       picocolors: 1.1.1
       source-map-js: 1.3.0
+
+  prettier@3.10.3: {}
 
   proxy-addr@2.0.8:
     dependencies:
@@ -5932,11 +5885,9 @@ snapshots:
       '@rolldown/binding-freebsd-x64': 1.3.4
       '@rolldown/binding-linux-arm-gnueabihf': 1.3.4
       '@rolldown/binding-linux-arm64-gnu': 1.3.4
-      '@rolldown/binding-linux-arm64-musl': 1.3.4
       '@rolldown/binding-linux-ppc64-gnu': 1.3.4
       '@rolldown/binding-linux-s390x-gnu': 1.3.4
       '@rolldown/binding-linux-x64-gnu': 1.3.4
-      '@rolldown/binding-linux-x64-musl': 1.3.4
       '@rolldown/binding-openharmony-arm64': 1.3.4
       '@rolldown/binding-wasm32-wasi': 1.3.4
       '@rolldown/binding-win32-arm64-msvc': 1.3.4
@@ -6013,16 +5964,12 @@ snapshots:
       '@img/sharp-libvips-linux-riscv64': 1.3.4
       '@img/sharp-libvips-linux-s390x': 1.3.4
       '@img/sharp-libvips-linux-x64': 1.3.4
-      '@img/sharp-libvips-linuxmusl-arm64': 1.3.4
-      '@img/sharp-libvips-linuxmusl-x64': 1.3.4
       '@img/sharp-linux-arm': 0.35.5
       '@img/sharp-linux-arm64': 0.35.5
       '@img/sharp-linux-ppc64': 0.35.5
       '@img/sharp-linux-riscv64': 0.35.5
       '@img/sharp-linux-s390x': 0.35.5
       '@img/sharp-linux-x64': 0.35.5
-      '@img/sharp-linuxmusl-arm64': 0.35.5
-      '@img/sharp-linuxmusl-x64': 0.35.5
       '@img/sharp-webcontainers-wasm32': 0.35.5
       '@img/sharp-win32-arm64': 0.35.5
       '@img/sharp-win32-ia32': 0.35.5

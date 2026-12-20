@@ -2,10 +2,12 @@
 set -eu
 
 if ! command -v pnpm >/dev/null 2>&1; then
-  echo "pre-commit: 未找到 pnpm，无法运行 lint 和 typecheck" >&2
+  echo "pre-commit: 未找到 pnpm，无法运行 lint、YAML lint、格式检查和 typecheck" >&2
   exit 1
 fi
 
-echo "pre-commit: 运行 lint 和 typecheck"
+echo "pre-commit: 运行 lint、YAML lint、格式检查和 typecheck"
 pnpm run lint
+pnpm run lint:yaml
+pnpm run format:check
 pnpm run typecheck

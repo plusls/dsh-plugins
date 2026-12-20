@@ -21,9 +21,11 @@ export const inject = ['agentHub']
 
 export async function apply(ctx: Context): Promise<void> {
   const hub: AgentHubService = ctx.agentHub
-  const adapter: HarnessAdapter = { /* 实现契约方法 */ }
+  const adapter: HarnessAdapter = {/* 实现契约方法 */}
   const dispose = await hub.registerAdapter(adapter)
-  ctx.effect(() => () => { void dispose() })
+  ctx.effect(() => () => {
+    void dispose()
+  })
 }
 ```
 
@@ -49,20 +51,21 @@ export async function apply(ctx: Context): Promise<void> {
 ## 三、输入投递、事件流与轮次规则
 
 ### 1. 输入模式（`session.send(input, mode, context)`）
+
 - `context.turnId` 唯一标识当前轮次，该轮产生的所有流式增量、完整回复、外部工具与结束事件都必须原样携带同一 `turnId`。
 - `mode` 取值：`"followup"` 开启新轮次（接收用户消息数组或斜杠命令）；`"steer"` 在运行中插入下一步引导；`"inject"` 在轮次开始前或上下文变化时注入宿主运行时环境快照。
 
 ### 2. 事件判别联合（`session.events()`）
 
-| 事件 `type` | 作用域 | 关键语义约束 |
-| --- | --- | --- |
-| `assistant-delta` | 轮次内 | 按块下标增量流式推送 `text` 或 `reasoning` 文本片段 |
-| `assistant` | 轮次内 | 提交完整回复块数组；仅当本轮正在执行取消时允许标记 `interrupted: true`；可选携带非 `null` 的 `revertToken` 供消息级回退使用 |
-| `external-tool-call` / `external-tool-result` | 轮次内 | 上报外部原生工具调用与结果（内置 9 种标准工具 `kind` 及 `adapter_custom`），宿主校验配对后写入统一时间线记录 |
-| `timeline` | 轮次内 | 上报非工具类的自定义时间线卡片（同 `id` 增量覆盖最新 `data`，保持首次出现位置） |
-| `turn-end` | 轮次内 | 判别联合：`reason: "error"` 分支必须携带 `{ message, code: string \| null }`；`"completed"`、`"aborted"`、`"max-tokens"`、`"refusal"` 分支不带 `error` |
-| `config` / `commands` / `cwd` | 会话级 | 主动同步配置目录变更、斜杠命令与技能列表更新、或外部工作目录变更 |
-| `fatal` | 会话级 | 报告不可恢复的运行时故障，宿主会终止活跃轮次、中止在途本地工具并释放当前连接 |
+| 事件 `type`                                   | 作用域 | 关键语义约束                                                                                                                                           |
+| --------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `assistant-delta`                             | 轮次内 | 按块下标增量流式推送 `text` 或 `reasoning` 文本片段                                                                                                    |
+| `assistant`                                   | 轮次内 | 提交完整回复块数组；仅当本轮正在执行取消时允许标记 `interrupted: true`；可选携带非 `null` 的 `revertToken` 供消息级回退使用                            |
+| `external-tool-call` / `external-tool-result` | 轮次内 | 上报外部原生工具调用与结果（内置 9 种标准工具 `kind` 及 `adapter_custom`），宿主校验配对后写入统一时间线记录                                           |
+| `timeline`                                    | 轮次内 | 上报非工具类的自定义时间线卡片（同 `id` 增量覆盖最新 `data`，保持首次出现位置）                                                                        |
+| `turn-end`                                    | 轮次内 | 判别联合：`reason: "error"` 分支必须携带 `{ message, code: string \| null }`；`"completed"`、`"aborted"`、`"max-tokens"`、`"refusal"` 分支不带 `error` |
+| `config` / `commands` / `cwd`                 | 会话级 | 主动同步配置目录变更、斜杠命令与技能列表更新、或外部工作目录变更                                                                                       |
+| `fatal`                                       | 会话级 | 报告不可恢复的运行时故障，宿主会终止活跃轮次、中止在途本地工具并释放当前连接                                                                           |
 
 - **取消协议（`session.interrupt()`）**：宿主请求取消活跃轮次时调用，返回的 Promise 必须在外部轮次彻底结算后才 resolve；若需保留半截回复，必须在发出 `turn-end` 之前先发出带 `interrupted: true` 的 `assistant` 事件。
 
@@ -88,6 +91,16 @@ import {
   registerHarnessTimelineRenderer,
 } from '@plusls/dsh-agent-hub/client'
 
-const disposeTool = registerHarnessExternalToolRenderer('claude-code', 'NotebookEdit', 1, ({ view }) => /* ReactNode */ null)
-const disposeCard = registerHarnessTimelineRenderer('claude-code', 'subagent-progress', 1, ({ data }) => /* ReactNode */ null)
+const disposeTool = registerHarnessExternalToolRenderer(
+  'claude-code',
+  'NotebookEdit',
+  1,
+  ({ view }) => /* ReactNode */ null,
+)
+const disposeCard = registerHarnessTimelineRenderer(
+  'claude-code',
+  'subagent-progress',
+  1,
+  ({ data }) => /* ReactNode */ null,
+)
 ```
