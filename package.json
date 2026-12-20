@@ -10,6 +10,7 @@
     "build": "pnpm -r --if-present run build",
     "lint": "oxlint .",
     "lint:yaml": "ryl check .",
+    "changeset": "changeset",
     "format": "prettier --write \"**/*.{json,jsonc,yml,yaml,md,ts,tsx,mjs}\"",
     "format:check": "prettier --check \"**/*.{json,jsonc,yml,yaml,md,ts,tsx,mjs}\"",
     "typecheck": "pnpm -r --if-present run typecheck",
@@ -20,6 +21,7 @@
     "verify:install": "bash tools/verify-git-install.sh"
   },
   "devDependencies": {
+    "@changesets/cli": "catalog:",
     "@deepseek-ai/cordis": "catalog:",
     "@deepseek-ai/dsh-agent": "catalog:",
     "@deepseek-ai/dsh-agent-loop": "catalog:",
