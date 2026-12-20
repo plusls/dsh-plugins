@@ -8,13 +8,13 @@ import {
 import { parseCatalogQueryResult } from '../src/catalog-route.ts'
 
 const MODELS = [
-  { id: 'gpt-6.2-sol', reasoningEfforts: ['low', 'high'] as const },
-  { id: 'gpt-6.2-luna', reasoningEfforts: ['low', 'high'] as const },
+  { id: 'gpt-6.2-sol', reasoningEfforts: ['low', 'high'] as const, defaultReasoningEffort: 'low' },
+  { id: 'gpt-6.2-luna', reasoningEfforts: ['low', 'high'] as const, defaultReasoningEffort: 'low' },
 ]
 
 const LUNA_WITHOUT_EFFORTS = [
-  { id: 'gpt-6.2-sol', reasoningEfforts: ['low', 'high'] as const },
-  { id: 'gpt-6.2-luna', reasoningEfforts: [] as const },
+  { id: 'gpt-6.2-sol', reasoningEfforts: ['low', 'high'] as const, defaultReasoningEffort: 'low' },
+  { id: 'gpt-6.2-luna', reasoningEfforts: [] as const, defaultReasoningEffort: null },
 ]
 
 describe('Codex settings instance draft', () => {
@@ -72,13 +72,27 @@ describe('Codex settings instance draft', () => {
     })
   })
 
-  it('requires a concrete model and concrete efforts for known and custom models', () => {
+  it('accepts catalog models without an explicit effort and validates explicit efforts', () => {
     expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex' }, MODELS))
       .toEqual({ ok: false, error: 'defaultModelRequired' })
     expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', defaultModel: 'default' }, MODELS))
       .toEqual({ ok: false, error: 'defaultModelInvalid' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', defaultModel: 'gpt-6.2-sol' }, MODELS))
-      .toEqual({ ok: false, error: 'effortRequired' })
+    expect(buildInstanceOptions({
+      ...EMPTY_DRAFT,
+      displayName: 'Codex',
+      defaultModel: 'gpt-6.2-sol',
+    }, MODELS)).toEqual({
+      ok: true,
+      value: {
+        displayName: 'Codex',
+        executable: null,
+        configDir: null,
+        env: {},
+        defaultModel: 'gpt-6.2-sol',
+        defaultMode: 'default',
+        defaultReasoningEfforts: {},
+      },
+    })
     expect(buildInstanceOptions({
       ...EMPTY_DRAFT,
       displayName: 'Codex',
@@ -163,6 +177,7 @@ describe('Codex settings instance draft', () => {
     expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', envText: '{"1BAD":"x"}' })).toEqual({ ok: false, error: 'envInvalid' })
     expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', envText: '{"OPENAI_API_KEY":"x"}' })).toEqual({ ok: false, error: 'envInvalid' })
     expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', configDir: '/tmp/codex', envText: '{"CODEX_HOME":"/other"}' })).toEqual({ ok: false, error: 'configDirConflict' })
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', configDir: '/tmp/codex', envText: '{"codex_home":"/other"}' })).toEqual({ ok: false, error: 'configDirConflict' })
   })
 
   it('builds a catalog query from connection fields without requiring a default model', () => {
@@ -182,19 +197,24 @@ describe('Codex settings instance draft', () => {
     expect(buildInstanceQuery({ ...EMPTY_DRAFT, envText: 'NOT_JSON' })).toEqual({ ok: false, error: 'envInvalid' })
     expect(buildInstanceQuery({ ...EMPTY_DRAFT, configDir: '/tmp/codex', envText: '{"CODEX_HOME":"/other"}' }))
       .toEqual({ ok: false, error: 'configDirConflict' })
+    expect(buildInstanceQuery({ ...EMPTY_DRAFT, configDir: '/tmp/codex', envText: '{"codex_home":"/other"}' }))
+      .toEqual({ ok: false, error: 'configDirConflict' })
   })
 
   it('validates model catalog query responses from the Host', () => {
     expect(parseCatalogQueryResult({
-      models: [{ id: 'gpt-6.2-sol', name: 'Sol', reasoningEfforts: ['low', 'ultra'] }],
+      models: [{ id: 'gpt-6.2-sol', name: 'Sol', reasoningEfforts: ['low', 'ultra'], defaultReasoningEffort: 'low' }],
       defaultModel: 'gpt-6.3-astra',
     })).toEqual({
-      models: [{ id: 'gpt-6.2-sol', name: 'Sol', reasoningEfforts: ['low', 'ultra'] }],
+      models: [{ id: 'gpt-6.2-sol', name: 'Sol', reasoningEfforts: ['low', 'ultra'], defaultReasoningEffort: 'low' }],
       defaultModel: 'gpt-6.3-astra',
     })
     expect(parseCatalogQueryResult({ models: [], defaultModel: null })).toEqual({ models: [], defaultModel: null })
+    expect(parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: ['low'], defaultReasoningEffort: null }], defaultModel: null }))
+      .toEqual({ models: [{ id: 'x', reasoningEfforts: ['low'], defaultReasoningEffort: null }], defaultModel: null })
     expect(parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: [''] }], defaultModel: null })).toBeUndefined()
-    expect(parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: [] }], defaultModel: 1 })).toBeUndefined()
+    expect(parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: [], defaultReasoningEffort: 1 }], defaultModel: null })).toBeUndefined()
+    expect(parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: [] }], defaultModel: null })).toBeUndefined()
     expect(parseCatalogQueryResult({ models: 'bad', defaultModel: null })).toBeUndefined()
   })
 })

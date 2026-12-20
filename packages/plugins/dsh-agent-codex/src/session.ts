@@ -24,6 +24,7 @@ import {
 } from '@plusls/dsh-agent-hub'
 import {
   buildHubCatalog,
+  defaultReasoningEffortOf,
   modeDefinitionOf,
   parseModelCatalog,
   prepareModelCatalog,
@@ -33,7 +34,6 @@ import {
   withExplicitModel,
   isModeId,
   type CodexModeId,
-  type CodexModelCatalog,
 } from './catalog.ts'
 import { instanceEnvironment, type CodexInstance } from './instances.ts'
 import { handleCodexServerRequest } from './permissions.ts'
@@ -164,16 +164,17 @@ interface PendingAssistant {
 
 interface ActiveTurn {
   readonly turnId: string
+  readonly model: string
   nativeTurnId: string | undefined
   readonly turnWaiters: ((turnId: string | undefined) => void)[]
   cancelRequested: boolean
   cancelSettled?: Promise<void>
+  cancelError?: unknown
   resolveCancel?: () => void
-  rejectCancel?: (error: unknown) => void
   pendingAssistant: PendingAssistant | undefined
   pendingReasoning: ContentBlock[]
   pendingUsage: AssistantUsage | undefined
-  emittedAssistant: boolean
+  emittedFinalAnswer: boolean
   planText: string | undefined
   externalToolCalls: Map<string, ExternalToolCallState>
   dshToolCallIds: Set<string>
@@ -340,21 +341,31 @@ export class CodexSession implements HarnessSession {
     let mountedSkill: MountedSharedSkill | undefined
     let server: CodexAppServer | undefined
     let session: CodexSession | undefined
+    let createdThreadId: string | undefined
+    const onStartupAbort = (): void => {
+      if (server !== undefined) void server.close()
+      else void toolBridge.close()
+    }
+    launch.signal.addEventListener('abort', onStartupAbort, { once: true })
     try {
       await toolBridge.refresh()
+      launch.signal.throwIfAborted()
       await toolBridge.start()
+      launch.signal.throwIfAborted()
       mountedSkill = await mountSharedSkill(readSharedSkill())
+      launch.signal.throwIfAborted()
       server = await openCodexAppServer(runtime, {
         executable,
         env: instanceEnvironment(instance),
         cwd: launch.cwd,
         warn,
-      })
+      }, launch.signal)
       server.onServerRequest(async ({ method, params, signal }) =>
         await handleCodexServerRequest(launch, method, params, signal))
       await server.request('skills/extraRoots/set', { extraRoots: [mountedSkill.path] })
+      launch.signal.throwIfAborted()
       const { rawModels, defaults: configDefaults } = await queryCodexModels(server, launch.cwd)
-      const parsedCatalog = parseModelCatalogWithDefaults(rawModels, configDefaults)
+      const parsedCatalog = parseModelCatalog(rawModels, configDefaults.model)
       const prepared = prepareModelCatalog(parsedCatalog, {
         defaultModel: instance.defaultModel,
         defaultReasoningEfforts: instance.defaultReasoningEfforts,
@@ -398,6 +409,19 @@ export class CodexSession implements HarnessSession {
       } else if (origin.kind !== 'resume' && origin.kind !== 'import') {
         requestedEffective = modelDefaults.defaultModel
         addExplicitModel(requestedEffective)
+      }
+      if (requestedEffective !== undefined) {
+        const target = modelCatalog.models.find(model => model.id === requestedEffective)
+        if (target === undefined) {
+          throw new Error('Codex model ' + JSON.stringify(requestedEffective) + ' is missing from the catalog')
+        }
+        if (launch.reasoningEffort !== undefined) {
+          if (!target.reasoningEfforts.includes(launch.reasoningEffort)) {
+            throw new TypeError('unknown Codex reasoning effort ' + JSON.stringify(launch.reasoningEffort) + ' for model ' + JSON.stringify(requestedEffective))
+          }
+        } else {
+          defaultReasoningEffortOf(modelDefaults, target)
+        }
       }
       const sharedConfig = { mcp_servers: { dsh: toolBridge.mcpServerConfig() } }
       let nativeThreadId: string
@@ -462,6 +486,7 @@ export class CodexSession implements HarnessSession {
           throw new Error('unknown Codex launch origin ' + String(exhaustive))
         }
       }
+      if (writeHandle) createdThreadId = nativeThreadId
       let effectiveModel = requestedEffective ?? nativeModel ?? modelDefaults.defaultModel
       effectiveModel = resolveRequestedModel(modelCatalog, effectiveModel)
       addExplicitModel(effectiveModel)
@@ -495,16 +520,28 @@ export class CodexSession implements HarnessSession {
         defaultMode: instance.defaultMode,
       })
       mountedSkill = undefined
-      server = undefined
+      launch.signal.removeEventListener('abort', onStartupAbort)
       if (launch.signal.aborted) {
+        if (createdThreadId !== undefined) await archiveCreatedThread(server, warn, createdThreadId)
         await session.dispose()
         throw new Error('Codex session start was aborted')
       }
+      server = undefined
+      createdThreadId = undefined
       return session
     } catch (error: unknown) {
+      launch.signal.removeEventListener('abort', onStartupAbort)
       if (session !== undefined) {
-        await session.dispose().catch(() => undefined)
+        if (createdThreadId !== undefined && server !== undefined) {
+          await archiveCreatedThread(server, warn, createdThreadId)
+        }
+        await session.dispose().catch((cleanupError: unknown) => {
+          warn('codex: session cleanup failed: ' + messageOfError(cleanupError))
+        })
       } else {
+        if (createdThreadId !== undefined && server !== undefined) {
+          await archiveCreatedThread(server, warn, createdThreadId)
+        }
         try { await server?.close() } catch (cleanupError: unknown) {
           warn('codex: app-server cleanup failed: ' + messageOfError(cleanupError))
         }
@@ -553,19 +590,21 @@ export class CodexSession implements HarnessSession {
       this.pendingInject.push(...userInputs)
       return
     }
-    const combined = [...this.pendingInject.splice(0), ...userInputs]
+    const buffered = this.pendingInject.splice(0)
+    const combined = [...buffered, ...userInputs]
     if (combined.length === 0) throw new TypeError('Codex input contains no deliverable content')
     if (mode === 'followup') {
       await this.toolBridge.refresh()
       const turn: ActiveTurn = {
         turnId: context.turnId,
+        model: this.configValue.model,
         nativeTurnId: undefined,
         turnWaiters: [],
         cancelRequested: false,
         pendingAssistant: undefined,
         pendingReasoning: [],
         pendingUsage: undefined,
-        emittedAssistant: false,
+        emittedFinalAnswer: false,
         planText: undefined,
         externalToolCalls: new Map(),
         dshToolCallIds: new Set(),
@@ -573,7 +612,7 @@ export class CodexSession implements HarnessSession {
         nextStreamIndex: 0,
       }
       this.activeTurn = turn
-      const params = this.turnStartParams(combined)
+      const params = this.turnStartParams(turn, combined)
       try {
         const response = await this.server.request('turn/start', params)
         const turnRecord = asRecord(asRecord(response)?.['turn'])
@@ -581,24 +620,30 @@ export class CodexSession implements HarnessSession {
         if (id !== undefined) this.setNativeTurnId(turn, id)
       } catch (error: unknown) {
         if (this.activeTurn === turn) this.clearActiveTurn(turn)
+        this.pendingInject.unshift(...buffered)
         throw error
       }
       return
     }
     if (active === undefined) throw new Error('Codex steer input requires an active turn')
-    const nativeTurnId = await this.waitNativeTurnId(active)
-    if (this.disposed) throw new Error('Codex session is disposed')
-    if (nativeTurnId === undefined || this.activeTurn !== active) {
-      throw new Error('Codex active turn ended before steer was delivered')
-    }
-    const response = await this.server.request('turn/steer', {
-      threadId: this.nativeThreadId,
-      input: combined,
-      expectedTurnId: nativeTurnId,
-    })
-    const acknowledged = stringValue(asRecord(response) ?? {}, 'turnId')
-    if (acknowledged !== undefined && acknowledged !== nativeTurnId) {
-      throw new Error('Codex returned an invalid steer acknowledgement')
+    try {
+      const nativeTurnId = await this.waitNativeTurnId(active)
+      if (this.disposed) throw new Error('Codex session is disposed')
+      if (nativeTurnId === undefined || this.activeTurn !== active) {
+        throw new Error('Codex active turn ended before steer was delivered')
+      }
+      const response = await this.server.request('turn/steer', {
+        threadId: this.nativeThreadId,
+        input: combined,
+        expectedTurnId: nativeTurnId,
+      })
+      const acknowledged = stringValue(asRecord(response) ?? {}, 'turnId')
+      if (acknowledged !== undefined && acknowledged !== nativeTurnId) {
+        throw new Error('Codex returned an invalid steer acknowledgement')
+      }
+    } catch (error: unknown) {
+      this.pendingInject.unshift(...buffered)
+      throw error
     }
   }
 
@@ -632,31 +677,42 @@ export class CodexSession implements HarnessSession {
     if (turn === undefined) return
     if (turn.cancelRequested) {
       await turn.cancelSettled
+      if (turn.cancelError !== undefined) throw turn.cancelError
       return
     }
     turn.cancelRequested = true
     const settled = Promise.withResolvers<void>()
     turn.cancelSettled = settled.promise
     turn.resolveCancel = settled.resolve
-    turn.rejectCancel = settled.reject
     const nativeTurnId = await this.waitNativeTurnId(turn)
     if (this.activeTurn !== turn) {
       await settled.promise
+      if (turn.cancelError !== undefined) throw turn.cancelError
       return
     }
     if (nativeTurnId === undefined) {
+      const error = new Error('Codex turn ended before interrupt was sent')
+      turn.cancelError = error
       this.clearActiveTurn(turn)
-      turn.rejectCancel?.(new Error('Codex turn ended before interrupt was sent'))
-      throw new Error('Codex turn ended before interrupt was sent')
+      throw error
     }
     try {
       await this.server.request('turn/interrupt', { threadId: this.nativeThreadId, turnId: nativeTurnId })
     } catch (error: unknown) {
-      if (this.activeTurn === turn) this.clearActiveTurn(turn)
-      turn.rejectCancel?.(error)
+      turn.cancelError = error
+      if (this.activeTurn === turn) {
+        this.flushPendingAssistant(turn, { interrupted: true })
+        this.settleExternalToolCalls(turn, { status: 'cancelled', output: null, error: null, truncated: false })
+        this.eventQueue.push({ type: 'turn-end', turnId: turn.turnId, reason: 'aborted' })
+        this.clearActiveTurn(turn)
+      } else {
+        turn.resolveCancel?.()
+      }
+      this.eventQueue.close()
       throw error
     }
     await settled.promise
+    if (turn.cancelError !== undefined) throw turn.cancelError
   }
 
   async activity(): Promise<readonly HarnessActivity[]> {
@@ -683,7 +739,7 @@ export class CodexSession implements HarnessSession {
     if (turn !== undefined) {
       this.activeTurn = undefined
       this.resolveTurnWaiters(turn, undefined)
-      turn.resolveCancel?.()
+      if (turn.cancelRequested) turn.resolveCancel?.()
     }
     try { await this.server.close() } catch (error: unknown) {
       this.warn('codex: app-server close failed: ' + messageOfError(error))
@@ -695,7 +751,14 @@ export class CodexSession implements HarnessSession {
     try { await this.disposeSharedSkill() } catch (error: unknown) {
       this.warn('codex: shared skill cleanup failed: ' + messageOfError(error))
     }
-    const mediaDir = this.mediaDir
+    let mediaDir = this.mediaDir
+    if (mediaDir === undefined && this.mediaDirPromise !== undefined) {
+      try {
+        mediaDir = await this.mediaDirPromise
+      } catch (error: unknown) {
+        this.warn('codex: media directory creation failed: ' + messageOfError(error))
+      }
+    }
     if (mediaDir !== undefined) {
       try { await rm(mediaDir, { recursive: true, force: true }) } catch (error: unknown) {
         this.warn('codex: media cleanup failed: ' + messageOfError(error))
@@ -704,6 +767,7 @@ export class CodexSession implements HarnessSession {
   }
 
   private async ensureMediaDir(): Promise<string> {
+    if (this.disposed) throw new Error('Codex session is disposed')
     if (this.mediaDir !== undefined) return this.mediaDir
     this.mediaDirPromise ??= mkdtemp(join(tmpdir(), 'dsh-agent-codex-media-')).then(dir => {
       this.mediaDir = dir
@@ -721,9 +785,15 @@ export class CodexSession implements HarnessSession {
           break
         case 'image': {
           const image = await this.launch.attachments.readImage(block.attachment, signal)
+          if (this.disposed) throw new Error('Codex session is disposed')
           const dir = await this.ensureMediaDir()
+          if (this.disposed) throw new Error('Codex session is disposed')
           const path = join(dir, randomUUID() + '.' + extensionOfMediaType(image.attachment.mediaType))
           await writeFile(path, image.data)
+          if (this.disposed) {
+            await rm(path, { force: true }).catch(() => undefined)
+            throw new Error('Codex session is disposed')
+          }
           inputs.push({ type: 'localImage', path })
           break
         }
@@ -736,12 +806,12 @@ export class CodexSession implements HarnessSession {
     return inputs
   }
 
-  private turnStartParams(input: readonly Record<string, unknown>[]): Record<string, unknown> {
+  private turnStartParams(turn: ActiveTurn, input: readonly Record<string, unknown>[]): Record<string, unknown> {
     const modeDef = modeDefinitionOf(this.configValue.mode)
     return {
       threadId: this.nativeThreadId,
       input,
-      model: this.configValue.model,
+      model: turn.model,
       effort: this.configValue.reasoningEffort,
       approvalPolicy: modeDef.approvalPolicy,
       sandboxPolicy: sandboxPolicyFor(modeDef),
@@ -750,7 +820,7 @@ export class CodexSession implements HarnessSession {
           collaborationMode: {
             mode: 'plan',
             settings: {
-              model: this.configValue.model,
+              model: turn.model,
               reasoning_effort: this.configValue.reasoningEffort,
               developer_instructions: null,
             },
@@ -771,12 +841,11 @@ export class CodexSession implements HarnessSession {
     }
     this.flushPendingAssistant(turn)
     turn.dshToolCallIds.add(call.callId)
-    turn.emittedAssistant = true
     this.eventQueue.push({
       type: 'assistant',
       turnId: turn.turnId,
       content: [toolCallBlockOf(call.callId, call.name, call.arguments)],
-      model: this.configValue.model,
+      model: turn.model,
     })
     this.resetStreamState(turn)
   }
@@ -801,6 +870,7 @@ export class CodexSession implements HarnessSession {
   private clearActiveTurn(turn: ActiveTurn): void {
     if (this.activeTurn === turn) this.activeTurn = undefined
     this.resolveTurnWaiters(turn, undefined)
+    if (turn.cancelRequested) turn.resolveCancel?.()
   }
 
   private resetStreamState(turn: ActiveTurn): void {
@@ -820,28 +890,33 @@ export class CodexSession implements HarnessSession {
     this.eventQueue.push({ type: 'assistant-delta', turnId: turn.turnId, block, index, text })
   }
 
-  private flushPendingAssistant(turn: ActiveTurn, options?: { readonly interrupted?: boolean; readonly revertToken?: RevertToken }): void {
+  private flushPendingAssistant(turn: ActiveTurn, options?: {
+    readonly interrupted?: boolean
+    readonly revertToken?: RevertToken
+    readonly includeReasoning?: boolean
+  }): boolean {
     const pending = turn.pendingAssistant
-    const reasoning = turn.pendingReasoning.splice(0)
-    if (pending === undefined && reasoning.length === 0) return
+    const reasoning = options?.includeReasoning === false ? [] : turn.pendingReasoning.splice(0)
+    if (pending === undefined && reasoning.length === 0) return false
     const blocks: ContentBlock[] = [...reasoning]
     if (pending !== undefined && pending.text.length > 0) blocks.push({ type: 'text', text: pending.text })
     turn.pendingAssistant = undefined
-    if (blocks.length === 0) return
-    turn.emittedAssistant = true
+    if (blocks.length === 0) return false
+    if (pending !== undefined && pending.phase !== 'commentary') turn.emittedFinalAnswer = true
     const usage = turn.pendingUsage
     turn.pendingUsage = undefined
     const event: HarnessEvent = {
       type: 'assistant',
       turnId: turn.turnId,
       content: blocks,
-      model: this.configValue.model,
+      model: turn.model,
       ...(usage === undefined ? {} : { usage }),
       ...(options?.interrupted === true ? { interrupted: true } : {}),
       ...(options?.interrupted !== true && options?.revertToken !== undefined ? { revertToken: options.revertToken } : {}),
     }
     this.eventQueue.push(event)
     this.resetStreamState(turn)
+    return true
   }
 
   private ensureExternalToolCall(turn: ActiveTurn, item: Readonly<Record<string, unknown>>): ExternalToolCallState | undefined {
@@ -980,7 +1055,9 @@ export class CodexSession implements HarnessSession {
   private handleItemStarted(turn: ActiveTurn, item: Readonly<Record<string, unknown>>): void {
     const type = stringValue(item, 'type')
     if (type === undefined) return
-    if (turn.pendingAssistant !== undefined || turn.pendingReasoning.length > 0) {
+    if (type === 'agentMessage' || type === 'plan') {
+      if (turn.pendingAssistant !== undefined) this.flushPendingAssistant(turn, { includeReasoning: false })
+    } else if (turn.pendingAssistant !== undefined || turn.pendingReasoning.length > 0) {
       this.flushPendingAssistant(turn)
     }
     if (type === 'commandExecution' || type === 'fileChange' || type === 'mcpToolCall'
@@ -997,7 +1074,8 @@ export class CodexSession implements HarnessSession {
     if (type === undefined) return
     if (type === 'agentMessage') {
       const text = agentMessageText(item)
-      const itemId = stringValue(item, 'id') ?? 'assistant'
+      const itemId = stringValue(item, 'id')
+      if (itemId === undefined) throw new TypeError('Codex agentMessage item has no id')
       if (text !== undefined && text.length > 0) {
         if (turn.pendingAssistant !== undefined && turn.pendingAssistant.itemId !== itemId) {
           this.flushPendingAssistant(turn)
@@ -1012,8 +1090,9 @@ export class CodexSession implements HarnessSession {
       return
     }
     if (type === 'plan') {
-      const text = stringValue(item, 'text')
-      if (text !== undefined) turn.planText = text
+      const text = item['text']
+      if (typeof text !== 'string') throw new TypeError('Codex plan item text must be a string')
+      if (text.length > 0) turn.planText = text
       return
     }
     if (type === 'commandExecution' || type === 'fileChange' || type === 'mcpToolCall'
@@ -1043,18 +1122,33 @@ export class CodexSession implements HarnessSession {
     if (turn.cancelRequested) {
       this.flushPendingAssistant(turn, { interrupted: true })
       this.settleExternalToolCalls(turn, { status: 'cancelled', output: null, error: null, truncated: false })
-      this.clearActiveTurn(turn)
       this.eventQueue.push({ type: 'turn-end', turnId: turn.turnId, reason: 'aborted' })
-      turn.resolveCancel?.()
+      this.clearActiveTurn(turn)
       return
     }
     if (outcome.reason === 'completed') {
-      if (!turn.emittedAssistant && turn.pendingAssistant === undefined && turn.pendingReasoning.length === 0
-        && turn.planText !== undefined) {
-        turn.pendingAssistant = { itemId: 'plan', text: turn.planText, phase: 'final_answer' }
+      if (!turn.emittedFinalAnswer) {
+        const pendingIsFinal = turn.pendingAssistant !== undefined && turn.pendingAssistant.phase !== 'commentary'
+        if (!pendingIsFinal && turn.planText !== undefined) {
+          if (turn.pendingAssistant !== undefined) this.flushPendingAssistant(turn, { includeReasoning: false })
+          turn.pendingAssistant = { itemId: 'plan', text: turn.planText, phase: 'final_answer' }
+        }
       }
-      if (nativeTurnId !== undefined) {
-        this.flushPendingAssistant(turn, { revertToken: { version: 1, lastTurnId: nativeTurnId } })
+      const revertToken: RevertToken | undefined = nativeTurnId === undefined
+        ? undefined
+        : { version: 1, lastTurnId: nativeTurnId }
+      if (revertToken !== undefined) {
+        const flushed = this.flushPendingAssistant(turn, { revertToken })
+        if (!flushed) {
+          this.eventQueue.push({
+            type: 'assistant',
+            turnId: turn.turnId,
+            content: [],
+            model: turn.model,
+            revertToken,
+          })
+          this.resetStreamState(turn)
+        }
       } else {
         this.flushPendingAssistant(turn)
       }
@@ -1064,10 +1158,10 @@ export class CodexSession implements HarnessSession {
     this.settleExternalToolCalls(turn, outcome.reason === 'aborted'
       ? { status: 'cancelled', output: null, error: null, truncated: false }
       : { status: 'failed', output: null, error: 'Tool result was not reported', truncated: false })
-    this.clearActiveTurn(turn)
     this.eventQueue.push(outcome.reason === 'error'
       ? { type: 'turn-end', turnId: turn.turnId, reason: 'error', error: outcome.error }
       : { type: 'turn-end', turnId: turn.turnId, reason: outcome.reason })
+    this.clearActiveTurn(turn)
   }
 
   private handleServerExit(info: CodexExitInfo): void {
@@ -1078,27 +1172,28 @@ export class CodexSession implements HarnessSession {
       : 'Codex app-server exited before the turn completed (code ' + String(info.code) + ', signal ' + String(info.signal) + ')'
     const message = tail.length === 0 ? reason : reason + '\nCodex stderr:\n' + tail.slice(-2000)
     const turn = this.activeTurn
-    if (turn !== undefined) {
-      if (turn.cancelRequested) {
-        this.flushPendingAssistant(turn, { interrupted: true })
-        this.settleExternalToolCalls(turn, { status: 'cancelled', output: null, error: null, truncated: false })
-        this.clearActiveTurn(turn)
-        this.eventQueue.push({ type: 'turn-end', turnId: turn.turnId, reason: 'aborted' })
-        turn.resolveCancel?.()
-        return
-      }
-      this.flushPendingAssistant(turn)
-      this.settleExternalToolCalls(turn, { status: 'failed', output: null, error: 'Codex process failed', truncated: false })
-      this.clearActiveTurn(turn)
-      this.eventQueue.push({
-        type: 'turn-end',
-        turnId: turn.turnId,
-        reason: 'error',
-        error: { message, code: 'CODEX_PROCESS' },
-      })
+    if (turn === undefined) {
+      this.eventQueue.close()
       return
     }
-    this.eventQueue.push({ type: 'fatal', error: { message, code: 'CODEX_PROCESS' } })
+    if (turn.cancelRequested) {
+      this.flushPendingAssistant(turn, { interrupted: true })
+      this.settleExternalToolCalls(turn, { status: 'cancelled', output: null, error: null, truncated: false })
+      this.eventQueue.push({ type: 'turn-end', turnId: turn.turnId, reason: 'aborted' })
+      this.clearActiveTurn(turn)
+      this.eventQueue.close()
+      return
+    }
+    this.flushPendingAssistant(turn)
+    this.settleExternalToolCalls(turn, { status: 'failed', output: null, error: 'Codex process failed', truncated: false })
+    this.eventQueue.push({
+      type: 'turn-end',
+      turnId: turn.turnId,
+      reason: 'error',
+      error: { message, code: 'CODEX_PROCESS' },
+    })
+    this.clearActiveTurn(turn)
+    this.eventQueue.close()
   }
 
   private reportCwd(cwd: string): void {
@@ -1116,13 +1211,14 @@ function threadIdOfResponse(response: unknown): string {
   return id
 }
 
-function parseModelCatalogWithDefaults(
-  rawModels: readonly unknown[],
-  defaults: { readonly model: string | undefined; readonly reasoningEffort: string | undefined },
-): CodexModelCatalog {
-  return parseModelCatalog(rawModels, defaults.model)
-}
-
 function serverStderr(server: CodexAppServer | undefined): string {
   return server === undefined ? '' : server.stderrTail().trim()
+}
+
+async function archiveCreatedThread(server: CodexAppServer, warn: (message: string) => void, threadId: string): Promise<void> {
+  try {
+    await server.request('thread/archive', { threadId })
+  } catch (error: unknown) {
+    warn('codex: failed to archive orphan thread ' + threadId + ': ' + messageOfError(error))
+  }
 }

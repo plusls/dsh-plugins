@@ -11,7 +11,7 @@ class TestHost implements InstanceHost {
   readonly refreshed: string[] = []
   readonly warnings: string[] = []
   readonly errors: string[] = []
-  private updateListener: (() => void) | undefined
+  private updateListener: (() => void | Promise<void>) | undefined
   private disposeCallback: (() => Promise<void>) | undefined
 
   async registerAdapter(adapter: HarnessAdapter): Promise<() => Promise<void>> {
@@ -31,7 +31,7 @@ class TestHost implements InstanceHost {
     this.refreshed.push(id)
   }
 
-  onVolatileUpdate(listener: () => void): () => void {
+  onVolatileUpdate(listener: () => void | Promise<void>): () => void {
     this.updateListener = listener
     return () => { if (this.updateListener === listener) this.updateListener = undefined }
   }
@@ -43,7 +43,9 @@ class TestHost implements InstanceHost {
   warn(message: string): void { this.warnings.push(message) }
   error(message: string): void { this.errors.push(message) }
 
-  volatileUpdate(): void { this.updateListener?.() }
+  async volatileUpdate(): Promise<void> {
+    await this.updateListener?.()
+  }
 
   async dispose(): Promise<void> {
     const dispose = this.disposeCallback
@@ -84,14 +86,6 @@ function mutableSource(initial: Record<string, InstanceOptions>): {
   }
 }
 
-async function waitFor(check: () => boolean | Promise<boolean>, label: string): Promise<void> {
-  for (let index = 0; index < 200; index++) {
-    if (await check()) return
-    await new Promise(resolve => setTimeout(resolve, 2))
-  }
-  throw new Error('timed out waiting for ' + label)
-}
-
 describe('Codex plugin instance registration', () => {
   it('registers no adapter until an instance is configured', async () => {
     const host = new TestHost()
@@ -103,8 +97,8 @@ describe('Codex plugin instance registration', () => {
       'codex-ds': options({ displayName: 'Codex (DS)' }),
       'codex-main': options(),
     })
-    host.volatileUpdate()
-    await waitFor(() => host.adapters.size === 2, 'two registered adapters')
+    await host.volatileUpdate()
+    expect(host.adapters.size).toBe(2)
     expect([...host.adapters.keys()]).toEqual(['codex-ds', 'codex-main'])
     expect(host.adapters.get('codex-ds')?.type).toBe('codex')
     expect((await host.adapters.get('codex-ds')!.describe()).displayName).toBe('Codex (DS)')
@@ -130,8 +124,7 @@ describe('Codex plugin instance registration', () => {
     await host.dispose()
     expect(host.adapters.size).toBe(0)
     expect(host.unregistered).toEqual(['codex-ds', 'codex-main'])
-    host.volatileUpdate()
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await host.volatileUpdate()
     expect(host.adapters.size).toBe(0)
   })
 
@@ -152,8 +145,8 @@ describe('Codex plugin instance registration', () => {
     })
 
     source.set({ 'codex-main': options({ defaultMode: 'plan', defaultModel: 'gpt-6.2-luna' }) })
-    host.volatileUpdate()
-    await waitFor(() => host.refreshed.includes('codex-main'), 'adapter status refresh')
+    await host.volatileUpdate()
+    expect(host.refreshed).toEqual(['codex-main'])
     expect(host.adapters.get('codex-main')).toBe(first)
     expect(host.unregistered).toEqual([])
     const status = await first.status()
@@ -161,21 +154,21 @@ describe('Codex plugin instance registration', () => {
     expect(status.info).toContainEqual({ label: '默认权限模式', value: 'plan', description: null })
 
     source.set({ 'codex-main': options({ defaultMode: 'plan', defaultModel: 'gpt-6.2-luna', configDir: '/tmp/codex-ds' }) })
-    host.volatileUpdate()
-    await waitFor(() => host.refreshed.length >= 2, 'adapter status refresh after configDir change')
+    await host.volatileUpdate()
+    expect(host.refreshed).toEqual(['codex-main', 'codex-main'])
     expect(host.adapters.get('codex-main')).toBe(first)
     expect(host.unregistered).toEqual([])
     expect((await first.status()).info).toContainEqual({ label: '配置目录', value: '/tmp/codex-ds', description: null })
 
     source.set({ 'codex-main': options({ displayName: 'Renamed' }) })
-    host.volatileUpdate()
-    await waitFor(async () => (await host.adapters.get('codex-main')!.describe()).displayName === 'Renamed', 'display name change')
+    await host.volatileUpdate()
+    expect((await host.adapters.get('codex-main')!.describe()).displayName).toBe('Renamed')
     expect(host.unregistered).toEqual(['codex-main'])
     expect(host.registered).toEqual(['codex-main', 'codex-main'])
 
     source.set({})
-    host.volatileUpdate()
-    await waitFor(() => host.adapters.size === 0, 'instance removal')
+    await host.volatileUpdate()
+    expect(host.adapters.size).toBe(0)
     expect(host.unregistered).toEqual(['codex-main', 'codex-main'])
     await host.dispose()
   })

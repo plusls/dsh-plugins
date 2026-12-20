@@ -15,6 +15,7 @@ class FakeCatalogServer implements CodexAppServer {
   readonly requests: { readonly method: string; readonly params: unknown }[] = []
   closed = false
   historyMode = 'paginated'
+  configReadError: Error | undefined
 
   async request(method: string, params?: unknown): Promise<unknown> {
     this.requests.push({ method, params })
@@ -23,6 +24,7 @@ class FakeCatalogServer implements CodexAppServer {
       case 'initialize':
         return { userAgent: 'codex-cli 0.170.0' }
       case 'config/read':
+        if (this.configReadError !== undefined) throw this.configReadError
         return { config: { model: 'custom-default', model_reasoning_effort: 'high' } }
       case 'model/list':
         return {
@@ -31,11 +33,18 @@ class FakeCatalogServer implements CodexAppServer {
               id: 'sol',
               displayName: 'Sol',
               description: 'fast',
-              supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
+              supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }, { reasoningEffort: 'high', description: '' }],
               defaultReasoningEffort: 'low',
               isDefault: true,
             },
-            { id: 'hidden', hidden: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
+            {
+              id: 'hidden',
+              displayName: 'Hidden',
+              description: '',
+              hidden: true,
+              supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }],
+              defaultReasoningEffort: 'low',
+            },
           ],
           nextCursor: null,
         }
@@ -236,5 +245,20 @@ describe('Codex adapter', () => {
     expect(archiveRuntime.servers.flatMap(server => server.requests.map(request => request.method))).toEqual([
       'initialize', 'thread/archive', 'initialize', 'thread/unarchive',
     ])
+  })
+
+  it('propagates config/read failures instead of silently using model/list defaults', async () => {
+    const runtime = new FakeRuntime()
+    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER })
+    const originalStart = runtime.start.bind(runtime)
+    runtime.start = async (options) => {
+      const server = await originalStart(options)
+      if (server instanceof FakeCatalogServer) server.configReadError = new Error('config read failed')
+      return server
+    }
+    await expect(adapter.describeCatalog({
+      cwd: '/tmp',
+      config: { mode: null },
+    }, new AbortController().signal)).rejects.toThrow(/config read failed/)
   })
 })

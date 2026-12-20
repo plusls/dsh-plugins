@@ -1,6 +1,6 @@
 /** Codex 设置页的表单草稿与校验辅助；不依赖 React 或 DSH 客户端运行时。 */
 
-import { EFFORT_LEVELS, isEffortLevel, type CodexModeId, type EffortLevelName } from '../catalog.ts'
+import { isEffortLevel, type CodexModeId, type EffortLevelName } from '../catalog.ts'
 import type { CodexCatalogQuery, CodexCatalogQueryModel } from '../catalog-route.ts'
 import { isEnvKey } from '../instance-id.ts'
 import type { InstanceConfig, InstanceOptions } from '../instances.ts'
@@ -58,6 +58,10 @@ export function draftFromInstance(options: InstanceConfig): InstanceDraft {
   }
 }
 
+function hasCodexHome(env: Readonly<Record<string, string>>): boolean {
+  return Object.keys(env).some(key => key.toUpperCase() === 'CODEX_HOME')
+}
+
 function optionalPath(value: string): string | null {
   const trimmed = value.trim()
   return trimmed.length === 0 ? null : trimmed
@@ -90,7 +94,7 @@ export function buildInstanceQuery(draft: InstanceDraft): DraftQueryResult {
   const env = parseEnv(draft.envText)
   if (!env.ok) return env
   const configDir = optionalPath(draft.configDir)
-  if (configDir !== null && Object.hasOwn(env.value, 'CODEX_HOME')) {
+  if (configDir !== null && hasCodexHome(env.value)) {
     return { ok: false, error: 'configDirConflict' }
   }
   return {
@@ -113,7 +117,7 @@ export function buildInstanceOptions(
   const env = parseEnv(draft.envText)
   if (!env.ok) return env
   const configDir = optionalPath(draft.configDir)
-  if (configDir !== null && Object.hasOwn(env.value, 'CODEX_HOME')) {
+  if (configDir !== null && hasCodexHome(env.value)) {
     return { ok: false, error: 'configDirConflict' }
   }
   const defaultModel = draft.defaultModel.trim()
@@ -121,21 +125,21 @@ export function buildInstanceOptions(
   if (defaultModel === 'default') return { ok: false, error: 'defaultModelInvalid' }
 
   const rawEfforts: Record<string, string> = { ...draft.defaultReasoningEfforts }
-  if (rawEfforts['default'] !== undefined) {
-    if (rawEfforts[defaultModel] === undefined) rawEfforts[defaultModel] = rawEfforts['default']
-    delete rawEfforts['default']
-  }
   for (const [modelId, effort] of Object.entries(rawEfforts)) {
     if (modelId.trim().length === 0 || !isEffortLevel(effort)) return { ok: false, error: 'effortInvalid' }
   }
   const knownDefault = models.find(model => model.id === defaultModel)
-  const defaultEfforts: readonly string[] = knownDefault === undefined ? EFFORT_LEVELS : knownDefault.reasoningEfforts
-  if (defaultEfforts.length > 0) {
+  if (knownDefault === undefined) {
     const effort = rawEfforts[defaultModel]
     if (effort === undefined) return { ok: false, error: 'effortRequired' }
-    if (!isEffortLevel(effort) || !defaultEfforts.includes(effort)) return { ok: false, error: 'effortInvalid' }
-  } else {
+    if (!isEffortLevel(effort)) return { ok: false, error: 'effortInvalid' }
+  } else if (knownDefault.reasoningEfforts.length === 0) {
     delete rawEfforts[defaultModel]
+  } else {
+    const effort = rawEfforts[defaultModel]
+    if (effort !== undefined && (!isEffortLevel(effort) || !knownDefault.reasoningEfforts.includes(effort))) {
+      return { ok: false, error: 'effortInvalid' }
+    }
   }
   const defaultReasoningEfforts: Record<string, EffortLevelName> = {}
   for (const [modelId, effort] of Object.entries(rawEfforts)) {

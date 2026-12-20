@@ -3,7 +3,6 @@
 import type { HarnessAdapter } from '@plusls/dsh-agent-hub'
 import { CodexAdapter } from './adapter.ts'
 import { resolveInstances, type CodexInstance, type InstanceConfig } from './instances.ts'
-import { supportsNativeSessionDiscovery } from './instance-id.ts'
 import { messageOfError } from './translate.ts'
 
 export interface InstanceHost {
@@ -18,7 +17,6 @@ export interface InstanceHost {
 interface RegisteredInstance {
   readonly adapter: CodexAdapter
   instance: CodexInstance
-  readonly nativeSessionDiscovery: boolean
   readonly unregister: () => Promise<void>
 }
 
@@ -61,7 +59,6 @@ export async function installInstances(
     registered.set(instance.id, {
       adapter,
       instance,
-      nativeSessionDiscovery: supportsNativeSessionDiscovery(instance),
       unregister,
     })
   }
@@ -82,9 +79,8 @@ export async function installInstances(
         await register(instance)
         continue
       }
-      if (current.instance.displayName !== instance.displayName
-        || current.nativeSessionDiscovery !== supportsNativeSessionDiscovery(instance)) {
-        // Hub 在注册时缓存 adapter 描述；改名或能力变化需要重新注册该实例。
+      if (current.instance.displayName !== instance.displayName) {
+        // Hub 在注册时缓存 adapter 描述；改名需要重新注册该实例。
         registered.delete(instance.id)
         await current.unregister()
         if (disposed) return
@@ -127,11 +123,9 @@ export async function installInstances(
     await unregisterAll()
   }, 'agentCodex.adapters')
 
-  off = host.onVolatileUpdate(() => {
-    void schedule().catch((error: unknown) => {
-      host.error('codex: configuration reconcile failed: ' + messageOfError(error))
-    })
-  })
+  off = host.onVolatileUpdate(() => schedule().catch((error: unknown) => {
+    host.error('codex: configuration reconcile failed: ' + messageOfError(error))
+  }))
 
   try {
     await schedule()

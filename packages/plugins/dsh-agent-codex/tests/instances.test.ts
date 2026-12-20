@@ -25,8 +25,6 @@ describe('Codex instance configuration', () => {
           defaultMode: 'plan',
           defaultReasoningEfforts: { 'gpt-6.2-sol': 'high', 'gpt-6-luna': 'low' },
         },
-        legacy: { displayName: 'Legacy', defaultReasoningEffort: 'high' },
-        'legacy-concrete': { displayName: 'Legacy concrete', defaultModel: 'gpt-6.2-sol', defaultReasoningEffort: 'xhigh' },
       },
     })
     expect(resolveInstances(config.instances.get())).toEqual([
@@ -50,26 +48,6 @@ describe('Codex instance configuration', () => {
         defaultMode: 'plan',
         defaultReasoningEfforts: { 'gpt-6.2-sol': 'high', 'gpt-6-luna': 'low' },
       },
-      {
-        id: 'legacy',
-        displayName: 'Legacy',
-        executable: null,
-        configDir: null,
-        env: {},
-        defaultModel: 'default',
-        defaultMode: 'default',
-        defaultReasoningEfforts: { default: 'high' },
-      },
-      {
-        id: 'legacy-concrete',
-        displayName: 'Legacy concrete',
-        executable: null,
-        configDir: null,
-        env: {},
-        defaultModel: 'gpt-6.2-sol',
-        defaultMode: 'default',
-        defaultReasoningEfforts: { 'gpt-6.2-sol': 'xhigh' },
-      },
     ])
   })
 
@@ -79,18 +57,18 @@ describe('Codex instance configuration', () => {
     expect(() => Config({ instances: { codex: {} } })).toThrow()
     expect(() => Config({ instances: { codex: { displayName: '   ' } } })).toThrow()
     expect(() => Config({ instances: { codex: { displayName: 'Codex', executable: '' } } })).toThrow()
-    // @ts-expect-error invalid mode is rejected by the runtime schema
+    // @ts-expect-error 运行期 schema 会拒绝非法模式
     expect(() => Config({ instances: { codex: { displayName: 'Codex', defaultMode: 'auto' } } })).toThrow()
-    // @ts-expect-error invalid effort is rejected by the runtime schema
+    // @ts-expect-error 运行期 schema 会拒绝非法推理强度
     expect(() => Config({ instances: { codex: { displayName: 'Codex', defaultReasoningEfforts: { sol: 'off' } } } })).toThrow()
-    // @ts-expect-error null override effort is rejected by the runtime schema
+    // @ts-expect-error 运行期 schema 会拒绝为空的推理强度覆盖
     expect(() => Config({ instances: { codex: { displayName: 'Codex', defaultReasoningEfforts: { sol: null } } } })).toThrow()
     expect(() => Config({ instances: { codex: { displayName: 'Codex', env: { 'BAD KEY': 'x' } } } })).toThrow()
     expect(() => Config({ instances: { codex: { displayName: 'Codex', env: { OPENAI_API_KEY: 'x' } } } })).toThrow()
     expect(() => Config({ instances: { codex: { displayName: 'Codex', configDir: '/tmp/codex', env: { CODEX_HOME: '/other' } } } })).toThrow()
-    // @ts-expect-error null instance value is rejected by the runtime schema
+    // @ts-expect-error 运行期 schema 会拒绝为空的实例值
     expect(() => Config({ instances: { codex: null } })).toThrow()
-    // @ts-expect-error null environment value is rejected by the runtime schema
+    // @ts-expect-error 运行期 schema 会拒绝为空的环境变量值
     expect(() => Config({ instances: { codex: { displayName: 'Codex', env: { SAFE: null } } } })).toThrow()
   })
 
@@ -115,7 +93,6 @@ describe('Codex instance configuration', () => {
         defaultModel: 'gpt-6.2-sol',
         defaultMode: 'read-only',
         defaultReasoningEfforts: { 'gpt-6.2-sol': 'low' },
-        defaultReasoningEffort: 'high',
       },
     })
     expect(resolved).toEqual([{

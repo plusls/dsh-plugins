@@ -83,7 +83,7 @@ function probeVersion(file: string, env: NodeJS.ProcessEnv): Promise<string> {
     }, (error, stdout, stderr) => {
       if (error !== null) {
         const detail = stderr.trim() || error.message
-        reject(new Error(`${file} --version failed: ${detail}`))
+        reject(new Error(`${file} --version failed: ${detail}`, { cause: error }))
         return
       }
       const output = stdout.trim()

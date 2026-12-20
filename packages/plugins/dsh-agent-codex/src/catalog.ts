@@ -128,41 +128,70 @@ export interface CodexModelCatalog {
   readonly defaultModelId: string | undefined
 }
 
-function parseEfforts(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return []
+function parseEfforts(raw: unknown, modelId: string): string[] {
+  if (!Array.isArray(raw)) {
+    throw new TypeError('Codex model ' + JSON.stringify(modelId) + ' supportedReasoningEfforts must be an array')
+  }
   const seen = new Set<string>()
   const efforts: string[] = []
   for (const entry of raw) {
-    const effort = typeof entry === 'string'
-      ? nonEmptyString(entry)
-      : (isRecord(entry) ? nonEmptyString(entry['reasoningEffort']) : undefined)
-    if (effort === undefined || seen.has(effort)) continue
+    if (!isRecord(entry)) {
+      throw new TypeError('Codex model ' + JSON.stringify(modelId) + ' reasoning effort option must be an object')
+    }
+    const effort = nonEmptyString(entry['reasoningEffort'])
+    if (effort === undefined) {
+      throw new TypeError('Codex model ' + JSON.stringify(modelId) + ' has an effort option without reasoningEffort')
+    }
+    if (entry['description'] !== undefined && typeof entry['description'] !== 'string') {
+      throw new TypeError('Codex model ' + JSON.stringify(modelId) + ' effort description must be a string')
+    }
+    if (seen.has(effort)) {
+      throw new TypeError('Codex model ' + JSON.stringify(modelId) + ' repeats reasoning effort ' + JSON.stringify(effort))
+    }
     seen.add(effort)
     efforts.push(effort)
   }
   return efforts
 }
 
-function parseModel(raw: unknown, index: number): CodexModel {
-  if (!isRecord(raw)) throw new TypeError(`Codex model ${index} is not an object`)
-  const id = nonEmptyString(raw['id']) ?? nonEmptyString(raw['model'])
-  if (id === undefined) throw new TypeError(`Codex model ${index} has no usable id`)
-  const name = nonEmptyString(raw['displayName']) ?? nonEmptyString(raw['name'])
-  const description = nonEmptyString(raw['description'])
-  const reasoningEfforts = parseEfforts(raw['supportedReasoningEfforts'])
-  const defaultReasoningEffort = nonEmptyString(raw['defaultReasoningEffort'])
-  if (reasoningEfforts.length === 0 && defaultReasoningEffort !== undefined) {
-    throw new TypeError('Codex model ' + JSON.stringify(id) + ' advertises a default reasoning effort without supported efforts')
+function parseModel(raw: unknown, index: number): { readonly model: CodexModel; readonly hidden: boolean; readonly isDefault: boolean } {
+  if (!isRecord(raw)) throw new TypeError('Codex model ' + String(index) + ' is not an object')
+  const id = nonEmptyString(raw['id'])
+  if (id === undefined) throw new TypeError('Codex model ' + String(index) + ' has no usable id')
+  const name = nonEmptyString(raw['displayName'])
+  if (name === undefined) throw new TypeError('Codex model ' + JSON.stringify(id) + ' has no displayName')
+  const description = raw['description']
+  if (typeof description !== 'string') {
+    throw new TypeError('Codex model ' + JSON.stringify(id) + ' description must be a string')
   }
-  if (defaultReasoningEffort !== undefined && !reasoningEfforts.includes(defaultReasoningEffort)) {
-    throw new TypeError('Codex model ' + JSON.stringify(id) + ' default reasoning effort is not supported')
+  const reasoningEfforts = parseEfforts(raw['supportedReasoningEfforts'], id)
+  const defaultEffortRaw = raw['defaultReasoningEffort']
+  if (typeof defaultEffortRaw !== 'string' || defaultEffortRaw.trim().length === 0) {
+    throw new TypeError('Codex model ' + JSON.stringify(id) + ' has no defaultReasoningEffort')
+  }
+  let defaultReasoningEffort: string | undefined
+  if (reasoningEfforts.length > 0) {
+    if (!reasoningEfforts.includes(defaultEffortRaw)) {
+      throw new TypeError('Codex model ' + JSON.stringify(id) + ' default reasoning effort is not supported')
+    }
+    defaultReasoningEffort = defaultEffortRaw
+  }
+  if (raw['hidden'] !== undefined && typeof raw['hidden'] !== 'boolean') {
+    throw new TypeError('Codex model ' + JSON.stringify(id) + ' hidden must be a boolean')
+  }
+  if (raw['isDefault'] !== undefined && typeof raw['isDefault'] !== 'boolean') {
+    throw new TypeError('Codex model ' + JSON.stringify(id) + ' isDefault must be a boolean')
   }
   return {
-    id,
-    ...(name === undefined ? {} : { name }),
-    ...(description === undefined ? {} : { description }),
-    reasoningEfforts,
-    ...(defaultReasoningEffort === undefined ? {} : { defaultReasoningEffort }),
+    model: {
+      id,
+      name,
+      description,
+      reasoningEfforts,
+      ...(defaultReasoningEffort === undefined ? {} : { defaultReasoningEffort }),
+    },
+    hidden: raw['hidden'] === true,
+    isDefault: raw['isDefault'] === true,
   }
 }
 
@@ -175,12 +204,11 @@ export function parseModelCatalog(rawModels: unknown, defaultModelId?: string): 
   const seen = new Set<string>()
   let catalogDefault: string | undefined
   for (const [index, raw] of rawModels.entries()) {
-    if (isRecord(raw) && raw['hidden'] === true) continue
-    const model = parseModel(raw, index)
-    if (seen.has(model.id)) throw new TypeError('Codex advertised duplicate model ' + JSON.stringify(model.id))
-    seen.add(model.id)
-    if (catalogDefault === undefined && isRecord(raw) && raw['isDefault'] === true) catalogDefault = model.id
-    parsed.push(model)
+    const entry = parseModel(raw, index)
+    if (seen.has(entry.model.id)) throw new TypeError('Codex advertised duplicate model ' + JSON.stringify(entry.model.id))
+    seen.add(entry.model.id)
+    if (catalogDefault === undefined && entry.isDefault) catalogDefault = entry.model.id
+    if (!entry.hidden) parsed.push(entry.model)
   }
   if (parsed.length === 0) throw new TypeError('Codex did not advertise any usable models')
   const resolvedDefault = nonEmptyString(defaultModelId) ?? catalogDefault
@@ -230,24 +258,17 @@ function resolveConfiguredDefaultModel(catalog: CodexModelCatalog, configured: s
   return resolveCodexModelId(catalog, trimmed) ?? trimmed
 }
 
-/** 归一实例默认配置：解析默认模型别名，并把旧配置里挂在 default 上的覆盖搬到具体模型上。 */
+/** 归一实例默认配置：解析默认模型别名；目录外模型按标准档位补进目录。 */
 export function prepareModelCatalog(
   catalog: CodexModelCatalog,
   options: ModelDefaultOptions,
 ): { readonly catalog: CodexModelCatalog; readonly defaults: ReasoningDefaults } {
   const defaultModel = resolveConfiguredDefaultModel(catalog, options.defaultModel)
   const prepared = withExplicitModel(catalog, defaultModel)
-  const efforts = { ...options.defaultReasoningEfforts }
-  const raw = options.defaultModel.trim()
-  if (raw !== defaultModel && efforts[raw] !== undefined) {
-    if (efforts[defaultModel] === undefined) efforts[defaultModel] = efforts[raw]
-    delete efforts[raw]
+  return {
+    catalog: prepared,
+    defaults: { defaultModel, defaultReasoningEfforts: { ...options.defaultReasoningEfforts } },
   }
-  if (defaultModel !== 'default' && efforts['default'] !== undefined) {
-    if (efforts[defaultModel] === undefined) efforts[defaultModel] = efforts['default']
-    delete efforts['default']
-  }
-  return { catalog: prepared, defaults: { defaultModel, defaultReasoningEfforts: efforts } }
 }
 
 /** 计算模型在 Hub 目录中的具体默认档位；缺少可用默认值时直接报错。 */

@@ -22,7 +22,6 @@ import {
   prepareModelCatalog,
   resolveRequestedModel,
   withExplicitModel,
-  type CodexModelCatalog,
 } from './catalog.ts'
 import type { CodexCatalogQuery, CodexCatalogQueryModel, CodexCatalogQueryResult } from './catalog-route.ts'
 import { instanceEnvironment, type CodexInstance } from './instances.ts'
@@ -57,20 +56,15 @@ async function withAppServer<T>(
   fn: (server: CodexAppServer) => Promise<T>,
 ): Promise<T> {
   signal?.throwIfAborted()
-  const server = await openCodexAppServer(runtime, options)
+  const server = await openCodexAppServer(runtime, options, signal)
   const onAbort = (): void => { void server.close() }
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
-    signal?.throwIfAborted()
     return await fn(server)
   } finally {
     signal?.removeEventListener('abort', onAbort)
     await server.close().catch(() => undefined)
   }
-}
-
-function parseCatalogWithDefaults(rawModels: readonly unknown[], defaultsModel: string | undefined): CodexModelCatalog {
-  return parseModelCatalog(rawModels, defaultsModel)
 }
 
 export async function queryCodexCatalog(
@@ -93,16 +87,17 @@ export async function queryCodexCatalog(
     warn,
   }, signal, async server => {
     const { rawModels, defaults } = await queryCodexModels(server, process.cwd())
-    const parsed = parseCatalogWithDefaults(rawModels, defaults.model)
+    const parsed = parseModelCatalog(rawModels, defaults.model)
     const models: CodexCatalogQueryModel[] = parsed.models.map(model => ({
       id: model.id,
       ...(model.name === undefined ? {} : { name: model.name }),
       ...(model.description === undefined ? {} : { description: model.description }),
       reasoningEfforts: [...model.reasoningEfforts],
+      defaultReasoningEffort: model.defaultReasoningEffort ?? null,
     }))
     const defaultModel = defaults.model ?? parsed.defaultModelId ?? null
     if (defaultModel !== null && !models.some(model => model.id === defaultModel)) {
-      models.push({ id: defaultModel, reasoningEfforts: [...EFFORT_LEVELS] })
+      models.push({ id: defaultModel, reasoningEfforts: [...EFFORT_LEVELS], defaultReasoningEffort: null })
     }
     return { models, defaultModel }
   })
@@ -203,7 +198,7 @@ export class CodexAdapter implements HarnessAdapter {
       warn: this.warn,
     }, signal, async server => {
       const { rawModels, defaults: configDefaults } = await queryCodexModels(server, request.cwd)
-      const parsedCatalog = parseCatalogWithDefaults(rawModels, configDefaults.model)
+      const parsedCatalog = parseModelCatalog(rawModels, configDefaults.model)
       const prepared = prepareModelCatalog(parsedCatalog, {
         defaultModel: instance.defaultModel,
         defaultReasoningEfforts: instance.defaultReasoningEfforts,

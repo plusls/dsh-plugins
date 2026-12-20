@@ -33,23 +33,29 @@ async function requestAllModels(server: CodexAppServer): Promise<unknown[]> {
   throw new Error('Codex model/list pagination exceeded the page limit')
 }
 
-function nonEmptyString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim().length > 0 ? value : undefined
-}
-
 export async function readCodexConfigDefaults(server: CodexAppServer, cwd: string): Promise<CodexConfigDefaults> {
-  try {
-    const raw = await server.request('config/read', { cwd })
-    const record = asRecord(raw)
-    const config = record === undefined ? undefined : asRecord(record['config'])
-    return {
-      model: nonEmptyString(config?.['model']),
-      reasoningEffort: nonEmptyString(config?.['model_reasoning_effort']),
+  const raw = await server.request('config/read', { cwd })
+  const record = asRecord(raw)
+  if (record === undefined) throw new TypeError('Codex config/read returned a non-object response')
+  const config = asRecord(record['config'])
+  if (config === undefined) throw new TypeError('Codex config/read response has no config object')
+  const rawModel = config['model']
+  let model: string | undefined
+  if (rawModel !== null && rawModel !== undefined) {
+    if (typeof rawModel !== 'string' || rawModel.trim().length === 0) {
+      throw new TypeError('Codex config/read config.model must be a non-empty string or null')
     }
-  } catch {
-    // 旧版或受限配置下 config/read 可能失败；后续按 model/list 的默认模型解析。
-    return { model: undefined, reasoningEffort: undefined }
+    model = rawModel
   }
+  const rawEffort = config['model_reasoning_effort']
+  let reasoningEffort: string | undefined
+  if (rawEffort !== null && rawEffort !== undefined) {
+    if (typeof rawEffort !== 'string' || rawEffort.trim().length === 0) {
+      throw new TypeError('Codex config/read config.model_reasoning_effort must be a non-empty string or null')
+    }
+    reasoningEffort = rawEffort
+  }
+  return { model, reasoningEffort }
 }
 
 /** 把配置里的默认模型补进 model/list 结果，避免自定义 provider 模型不在目录里时无法解析默认模型。 */
@@ -58,14 +64,14 @@ export function withConfiguredDefaultModel(rawModels: readonly unknown[], defaul
   if (model === undefined) return [...rawModels]
   const exists = rawModels.some(entry => {
     const record = asRecord(entry)
-    return record !== undefined && (record['id'] === model || record['model'] === model)
+    return record !== undefined && record['id'] === model
   })
   if (exists) return [...rawModels]
-  const efforts = EFFORT_LEVELS.map(reasoningEffort => ({ reasoningEffort }))
-  const preferred = defaults.reasoningEffort
-  const configuredEffort = preferred !== undefined && (EFFORT_LEVELS as readonly string[]).includes(preferred)
-    ? preferred
-    : 'medium'
+  const configuredEffort = defaults.reasoningEffort ?? 'medium'
+  const effortNames = (EFFORT_LEVELS as readonly string[]).includes(configuredEffort)
+    ? [...EFFORT_LEVELS]
+    : [...EFFORT_LEVELS, configuredEffort]
+  const efforts = effortNames.map(reasoningEffort => ({ reasoningEffort, description: '' }))
   const hasDefault = rawModels.some(entry => isRecord(entry) && entry['isDefault'] === true)
   return [...rawModels, {
     id: model,

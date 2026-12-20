@@ -81,7 +81,13 @@ describe('Codex translation', () => {
       type: 'fileChange',
       changes: [{ path: 'b.txt', kind: { type: 'add' }, diff: '' }],
       status: 'inProgress',
-    })).toMatchObject({ kind: 'adapter_custom', name: 'fileChange', data: [{ path: 'b.txt' }] })
+    })).toEqual({
+      id: 'call_patch',
+      kind: 'adapter_custom',
+      adapterCustomKindVersion: 1,
+      name: 'fileChange',
+      data: [{ path: 'b.txt', kind: { type: 'add' }, diff: '' }],
+    })
 
     expect(toolCallFromItem({ id: 'call_dsh', type: 'mcpToolCall', server: 'dsh', tool: 'smoke_echo' })).toBeUndefined()
     const mcpCall = toolCallFromItem({
@@ -202,8 +208,16 @@ describe('Codex translation', () => {
       name: 'smoke_echo',
       arguments: '{}',
     })
-    const call = toolCallFromItem({ id: 'call_1', type: 'commandExecution', command: 'ls' })!
+    const call = toolCallFromItem({ id: 'call_1', type: 'commandExecution', command: 'ls', cwd: '/tmp' })!
     expect(externalToolResultFor(call, { status: 'completed', output: '', error: null, truncated: false }, 3))
       .toMatchObject({ data: { exitCode: 3 } })
+    expect(() => toolCallFromItem({ id: 'call_1', type: 'commandExecution', command: 'ls' })).toThrow(/cwd/)
+    expect(() => toolResultFromItem(call, {
+      id: 'call_1',
+      type: 'commandExecution',
+      status: 'completed',
+      aggregatedOutput: 'x',
+      exitCode: 'bad',
+    })).toThrow(/exitCode/)
   })
 })
