@@ -54,6 +54,7 @@ export async function apply(ctx: Context): Promise<void> {
 
 - `context.turnId` 唯一标识当前轮次，该轮产生的所有流式增量、完整回复、外部工具与结束事件都必须原样携带同一 `turnId`。
 - `mode` 取值：`"followup"` 开启新轮次（接收用户消息数组或斜杠命令）；`"steer"` 在运行中插入下一步引导；`"inject"` 在轮次开始前或上下文变化时注入宿主运行时环境快照。
+  - `inject` 只添加上下文，不代表新的用户请求，也不应自己触发一次额外的模型查询。支持在不触发查询的情况下追加消息的外部 harness 应直接送达；没有这种接口的 harness 可以在下一次 `followup` 或 `steer` 时把暂存的上下文前置合并到模型输入中，但不得静默丢弃，也不得把上下文单独当成用户轮次发起请求。
 
 ### 2. 事件判别联合（`session.events()`）
 
@@ -67,19 +68,23 @@ export async function apply(ctx: Context): Promise<void> {
 | `config` / `commands` / `cwd`                 | 会话级 | 主动同步配置目录变更、斜杠命令与技能列表更新、或外部工作目录变更                                                                                       |
 | `fatal`                                       | 会话级 | 报告不可恢复的运行时故障，宿主会终止活跃轮次、中止在途本地工具并释放当前连接                                                                           |
 
+- **恢复点（`revertToken`）**：`assistant` 事件可选携带 `revertToken`，其内容和粒度由 adapter 根据原生 harness 的能力决定，Hub 只原样保存。assistant 消息仅在其事件携带 `revertToken` 时记录恢复点；每轮首步的用户消息继承最近一条带 `revertToken` 的 assistant 消息的恢复点，之前没有这类消息时不记录。回退入口仅在消息有恢复点、adapter 在 `describe()` 中声明 `revertConversation: true`、且会话不是 `subagent` 或 `side` 类型时显示；`launch.origin.kind === 'revert'` 会携带对应 token。adapter 可以只为原生历史支持的边界提供恢复点，不要求所有 harness 都支持任意消息粒度的历史切分。
 - **取消协议（`session.interrupt()`）**：宿主请求取消活跃轮次时调用，返回的 Promise 必须在外部轮次彻底结算后才 resolve；若需保留半截回复，必须在发出 `turn-end` 之前先发出带 `interrupted: true` 的 `assistant` 事件。
 
 ## 四、DSH 工具桥接、共享 Skill 与交互审批
 
 1. **进程内工具服务（`launch.tools`）与 MCP 命名**：
-   - `launch.tools` 提供同进程内的 `listTools()` 与 `callTool({ callId, name, arguments, signal })`（非网络地址；独立 CLI 型适配器需自行搭建本地 stdio 或 socket MCP 桥转接回 `launch.tools`）。
+   - `launch.tools` 提供同进程内的 `listTools()` 与 `callTool({ callId, name, arguments, signal })`（非网络地址；Hub 不提供跨进程 transport，独立 CLI 型适配器需自行搭建本地 stdio 或 socket MCP 桥，把 harness 的 `tools/list` 与 `tools/call` 转接回 `launch.tools`）。
    - 挂载到外部模型时，统一使用 MCP 服务名 `HARNESS_MCP_SERVER_NAME`（`"dsh"`）与工具名前缀 `HARNESS_MCP_TOOL_PREFIX`（`"mcp__dsh__"`）。
-   - **工具声明配对**：调用 `callTool` 时传入的 `callId` 必须与同一轮 `assistant` 事件中声明的 `tool-call` 块 `id` 一致（宿主设有认领等待屏障，确保会话事件顺序严密闭合；外部自身执行的本地工具走 `external-tool-*` 事件，不经过 `callTool`）。
+   - **工具声明配对**：调用 `callTool` 时传入的 `callId` 与 `name` 必须分别匹配同一轮 `assistant` 事件中声明的 `tool-call` 块的 `id` 与 `name`；`callId` 在整条会话历史中不能复用，重复或跨 turn 复用会被拒绝（宿主设有认领等待屏障，确保会话事件顺序严密闭合；外部自身执行的本地工具走 `external-tool-*` 事件，不经过 `callTool`）。
+   - **进程外调用 id 映射**：独立进程 harness 的 MCP 调用不经过同进程通道，adapter 需要把 harness 随工具调用携带的原生调用 id 映射为 `callId`，并把工具调用映射回原始 DSH 工具名。例如 Codex app-server 在 MCP `tools/call` 的 `params._meta.callId` 中携带原生调用 id，Claude Code 使用 `claudecode/toolUseId`；这些字段由各家 harness 约定，Hub 只校验映射后的 `callId`、`name` 满足上面的声明配对规则并在会话内唯一。
 2. **共享 DSH Skill**：调用 `readSharedSkill()` 读取本包内置的 `skills/dsh/SKILL.md`，以各外部工具支持的本地插件或技能目录形式挂载，向外部模型说明 `mcp__dsh__*` 工具分工，避免将整段原生 DSH 系统提示词硬拼进自带预设的外部工具中。
 3. **用户交互与权限审批（`launch.interactions.request`）**：
    - 支持 `permission`、`plan`、`questions`、`form` 四类交互请求，响应均为严格的判别联合类型：
      - `permission`：`decision: "allowed-once"` 携带非空 `actionId` 与 `updatedInput: JsonValue | null`（`null` 表示未修改原参数）；`decision: "rejected"` 携带 `actionId: string | null` 与 `reason: string | null`；`"cancelled"` 与 `"unavailable"` 无附加字段。
      - `plan`：`approved: true` 无附加字段；`approved: false` 携带 `feedback: string | null`。
+   - Hub 会把 adapter Session 的 DSH 权限固定写为全通：`permission/preset` 与 `sandbox/mode` 为 `danger-full-access`，`approval/policy` 为 `never`。因此经 `launch.tools.callTool` 执行的 DSH 工具不会触发 DSH approval 或 auto-review，是否询问用户由外部 harness 的权限机制决定。
+   - 外部 harness 发起且需要用户决定的权限请求（包括其原生工具与 MCP 工具）必须由 adapter 通过 `launch.interactions.request` 交给 Hub，并遵守返回的允许、拒绝或取消结果；Hub 通过 DSH `userQuestions` 展示并记录 `approval/asked`、`approval/decided` 审计事件，该通道不读取也不受该 Session 的 DSH approval policy 影响。adapter 不应在未询问用户的情况下把这类请求改为允许。
 
 ## 五、客户端自定义时间线渲染器（可选）
 
