@@ -1,8 +1,10 @@
 /** Agent Codex 插件入口：按显式实例表注册 harness adapter，并在配置更新时增量同步。 */
 
+import { randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentHubService } from '@plusls/dsh-agent-hub'
-import { queryCodexCatalog } from './adapter.ts'
+import { CodexAdapter, queryCodexCatalog, type CodexRuntimeAmbient } from './adapter.ts'
 import { CATALOG_ROUTE, codexCatalogQuerySchema, type CodexCatalogQuery } from './catalog-route.ts'
 import { expandHomePath } from './discovery.ts'
 import type { Config as CodexConfig } from './instances.ts'
@@ -25,19 +27,24 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-function parseCatalogQuery(body: unknown): CodexCatalogQuery {
+function parseCatalogQuery(body: unknown, home: string): CodexCatalogQuery {
   const parsed = codexCatalogQuerySchema.parse(body)
   return {
-    executable: parsed.executable === null ? null : expandHomePath(parsed.executable),
-    configDir: parsed.configDir === null ? null : expandHomePath(parsed.configDir),
+    executable: parsed.executable === null ? null : expandHomePath(parsed.executable, home),
+    configDir: parsed.configDir === null ? null : expandHomePath(parsed.configDir, home),
     env: parsed.env,
   }
 }
 
 export async function apply(ctx: Context, config: CodexConfig): Promise<void> {
   const hub: AgentHubService = ctx.agentHub
-  const routeCwd = process.cwd()
-  const routeBaseEnv = process.env
+  const ambient: CodexRuntimeAmbient = {
+    now: Date.now,
+    cwd: () => process.cwd(),
+    baseEnv: process.env,
+    home: homedir(),
+    newId: randomUUID,
+  }
   ctx.inject(['connection'], (scope) => {
     const connection = scope.connection
     scope.effect(() => connection.fetch.register({
@@ -56,7 +63,7 @@ export async function apply(ctx: Context, config: CodexConfig): Promise<void> {
         }
         let query: CodexCatalogQuery
         try {
-          query = parseCatalogQuery(body)
+          query = parseCatalogQuery(body, ambient.home)
         } catch (error: unknown) {
           return Response.json(
             { error: messageOfError(error) },
@@ -65,9 +72,10 @@ export async function apply(ctx: Context, config: CodexConfig): Promise<void> {
         }
         try {
           const result = await queryCodexCatalog(query, request.signal, {
-            cwd: routeCwd,
+            cwd: ambient.cwd(),
             warn: message => { ctx.logger.warn(message) },
-            baseEnv: routeBaseEnv,
+            baseEnv: ambient.baseEnv,
+            home: ambient.home,
           })
           return Response.json(result, { headers: { 'cache-control': 'no-store' } })
         } catch (error: unknown) {
@@ -89,5 +97,5 @@ export async function apply(ctx: Context, config: CodexConfig): Promise<void> {
     onDispose: (dispose, label) => { ctx.effect(() => dispose, label) },
     warn: message => { ctx.logger.warn(message) },
     error: message => { ctx.logger.error(message) },
-  }, () => config.instances.get())
+  }, () => config.instances.get(), (instance, warn) => new CodexAdapter({ instance, warn, ambient }), ambient.home)
 }

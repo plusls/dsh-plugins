@@ -137,6 +137,21 @@ describe('Codex catalog', () => {
       data: [{ id: 'x', displayName: 'X', description: '', supportedReasoningEfforts: [] }],
       nextCursor: null,
     })).toThrow()
+    expect(() => modelListResponseSchema.parse({
+      data: [{
+        id: 'x',
+        displayName: 'X',
+        description: '',
+        hidden: false,
+        isDefault: false,
+        supportedReasoningEfforts: [
+          { reasoningEffort: 'low', description: '' },
+          { reasoningEffort: 'low', description: '' },
+        ],
+        defaultReasoningEffort: 'low',
+      }],
+      nextCursor: null,
+    })).toThrow(/duplicates/)
   })
 
   it('adds the configured default model with configured effort', () => {

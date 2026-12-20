@@ -279,6 +279,9 @@ async function openSession(
     version: '0.170.0',
     instance,
     warn: () => undefined,
+    baseEnv: process.env,
+    newId: () => 'test-id',
+    now: () => 0,
   })
   openSessions.push(session)
   const events: HarnessEvent[] = []
@@ -520,6 +523,17 @@ describe('Codex session', () => {
       turnId: 'hub-turn-2',
       reason: 'completed',
     })
+    await session.configure({ mode: 'default' })
+    await session.send(userInput('next'), 'followup', { turnId: 'hub-turn-2b' })
+    const secondStart = paramsOf(server.requests.filter(request => request.method === 'turn/start').at(-1)?.params)
+    expect(secondStart).toMatchObject({
+      collaborationMode: {
+        mode: 'default',
+        settings: { model: 'gpt-6.2-luna', reasoning_effort: null, developer_instructions: null },
+      },
+    })
+    server.emit('turn/completed', { threadId: 'thread-1', turn: { id: 'native-2', status: 'completed', error: null } })
+    await waitFor(() => events.filter(event => event.type === 'turn-end').length === 2, 'second turn end')
   })
 
   it('interrupts a running turn and reports partial output as interrupted', async () => {
@@ -591,8 +605,13 @@ describe('Codex session', () => {
     expect((await resumed.describe()).config.model).toBe('gpt-6.2-sol')
     expect(readNativeSession({ version: 1, data: { threadId: 't', models: [] } })).toEqual({ threadId: 't', explicitModels: [] })
     expect(readNativeThreadId({ version: 1, data: { threadId: 't', models: [] } })).toBe('t')
+    expect(readNativeSession({ version: 1, data: { threadId: 't' } })).toEqual({ threadId: 't', explicitModels: [] })
+    expect(readNativeSession({ version: 1, data: { threadId: 't', models: ['default', 'gpt-6.2-sol'] } }))
+      .toEqual({ threadId: 't', explicitModels: ['gpt-6.2-sol'] })
+    expect(readNativeSession({ version: 2, data: { threadId: 't', models: ['default'] } }))
+      .toEqual({ threadId: 't', explicitModels: ['default'] })
     expect(() => readNativeSession(null)).toThrow(/missing/)
-    expect(() => readNativeSession({ version: 2, data: { threadId: 't', models: [] } })).toThrow(/invalid Codex native session handle/)
+    expect(() => readNativeSession({ version: 3, data: { threadId: 't', models: [] } })).toThrow(/invalid Codex native session handle/)
     expect(() => readNativeSession({ version: 1, data: { threadId: 1, models: [] } })).toThrow(/invalid Codex native session handle/)
   })
 
@@ -712,6 +731,44 @@ describe('Codex session', () => {
     await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
   })
 
+  it('keeps injected context when refreshing tools before a followup fails', async () => {
+    const runtime = new FakeRuntime()
+    const persistence = makePersistence()
+    const baseLaunch = makeLaunch({ persistence: persistence.store, mode: null })
+    let failRefresh = false
+    const launch: HarnessLaunch = {
+      ...baseLaunch,
+      tools: {
+        ...baseLaunch.tools,
+        listTools: async () => {
+          if (failRefresh) {
+            failRefresh = false
+            throw new Error('listTools failed')
+          }
+          return [{
+            name: 'smoke_echo',
+            description: 'Echo text',
+            parameters: { type: 'object', properties: { text: { type: 'string' } } },
+          }]
+        },
+      },
+    }
+    const { session, events } = await openSession(runtime, launch)
+    const server = runtime.server
+    await session.send(userInput('context'), 'inject', { turnId: 'hub-turn-refresh' })
+    failRefresh = true
+    await expect(session.send(userInput('ask'), 'followup', { turnId: 'hub-turn-refresh' })).rejects.toThrow(/listTools failed/)
+    expect(server.requests.some(request => request.method === 'turn/start')).toBe(false)
+    await session.send(userInput('ask again'), 'followup', { turnId: 'hub-turn-refresh' })
+    const turnStart = paramsOf(server.requests.find(request => request.method === 'turn/start')?.params)
+    expect(turnStart['input']).toEqual([
+      { type: 'text', text: 'context', text_elements: [] },
+      { type: 'text', text: 'ask again', text_elements: [] },
+    ])
+    server.emit('turn/completed', { threadId: 'thread-1', turn: { id: 'native-1', status: 'completed', error: null } })
+    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
+  })
+
   it('rejects invalid launch reasoning before creating a native thread', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
@@ -773,22 +830,31 @@ describe('Codex session', () => {
       version: '0.170.0',
       instance: makeInstance(),
       warn: () => undefined,
+      baseEnv: process.env,
+      newId: () => 'test-id',
+      now: () => 0,
     })).rejects.toThrow(/Codex session startup failed/)
   })
 
-  it('rejects malformed item params at the zod boundary', async () => {
+  it('fails the active turn when a notification cannot be parsed', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    const { session, events } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const { session, events, closed } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
     const server = runtime.server
     await session.send(userInput('hello'), 'followup', { turnId: 'hub-turn-bad' })
-    expect(() => server.emit('item/completed', {
+    server.emit('item/completed', {
       threadId: 'thread-1',
       turnId: 'native-1',
       item: { type: 'agentMessage', id: 'm', text: 'x', phase: 'invalid-phase' },
-    })).toThrow()
-    server.emit('turn/completed', { threadId: 'thread-1', turn: { id: 'native-1', status: 'completed', error: null } })
-    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
+    })
+    await closed
+    expect(events.at(-1)).toMatchObject({
+      type: 'turn-end',
+      turnId: 'hub-turn-bad',
+      reason: 'error',
+      error: { code: 'CODEX_PROTOCOL' },
+    })
+    expect(server.closed).toBe(true)
   })
 
   it('fails interrupt without unhandled rejection and closes a desynced stream', async () => {

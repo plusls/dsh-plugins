@@ -26,15 +26,15 @@ export interface InstanceOptions {
 /** 配置 schema 解析出的实例值。 */
 export interface InstanceConfig {
   readonly displayName: string
-  /** null 表示自动发现本机 Codex。 */
+  /** null 表示自动发现本机 Codex；省略表示使用配置 schema 的默认值 null。 */
   readonly executable?: string | null
-  /** null 表示沿用 Codex 默认配置目录。 */
+  /** null 表示沿用 Codex 默认配置目录；省略表示使用配置 schema 的默认值 null。 */
   readonly configDir?: string | null
   readonly env: Readonly<Record<string, string>>
-  /** null 表示按 Codex 配置解析默认模型。 */
+  /** null 表示按 Codex 配置解析默认模型；省略表示使用配置 schema 的默认值 null。 */
   readonly defaultModel?: string | null
-  readonly defaultMode?: CodexModeId
-  readonly defaultReasoningEfforts?: Readonly<Record<string, EffortLevelName>>
+  readonly defaultMode: CodexModeId
+  readonly defaultReasoningEfforts: Readonly<Record<string, EffortLevelName>>
 }
 
 export interface CodexInstance extends InstanceOptions {
@@ -81,16 +81,17 @@ export const Config = Schema.object({
 
 const zodEffortLevelSchema = z.enum(EFFORT_LEVELS)
 const zodNonEmptyStringSchema = z.string().refine(value => value.trim().length > 0, 'must not be blank')
+const zodPathSchema = z.string().trim().min(1)
 
 const instanceConfigSchema = z.strictObject({
   displayName: zodNonEmptyStringSchema,
   /** null 表示自动发现本机 Codex。 */
-  executable: z.string().min(1).nullable().default(null),
+  executable: zodPathSchema.nullable().default(null),
   /** null 表示沿用 Codex 默认配置目录。 */
-  configDir: z.string().min(1).nullable().default(null),
+  configDir: zodPathSchema.nullable().default(null),
   env: z.record(z.string().regex(ENV_KEY_PATTERN), z.string()).default({}),
   /** null 表示按 Codex 配置解析默认模型。 */
-  defaultModel: z.string().min(1).nullable().default(null),
+  defaultModel: zodPathSchema.nullable().default(null),
   defaultMode: codexModeIdSchema.default('default'),
   defaultReasoningEfforts: z.record(z.string(), zodEffortLevelSchema).default({}),
 }).superRefine((value, context) => {
@@ -99,12 +100,12 @@ const instanceConfigSchema = z.strictObject({
   }
 })
 
-function normalizePath(value: string | null): string | null {
-  return value === null ? null : expandHomePath(value.trim())
+function normalizePath(value: string | null, home: string): string | null {
+  return value === null ? null : expandHomePath(value, home)
 }
 
 /** 把实例表按运行期 schema 解析并归一成完整实例列表。 */
-export function resolveInstances(raw: Readonly<Record<string, InstanceConfig>>): readonly CodexInstance[] {
+export function resolveInstances(raw: Readonly<Record<string, InstanceConfig>>, home: string): readonly CodexInstance[] {
   return Object.entries(raw).map(([id, options]) => {
     const parsed = instanceConfigSchema.safeParse(options)
     if (!parsed.success) {
@@ -114,8 +115,8 @@ export function resolveInstances(raw: Readonly<Record<string, InstanceConfig>>):
     return {
       id,
       displayName: value.displayName,
-      executable: normalizePath(value.executable),
-      configDir: normalizePath(value.configDir),
+      executable: normalizePath(value.executable, home),
+      configDir: normalizePath(value.configDir, home),
       env: { ...value.env },
       defaultModel: value.defaultModel,
       defaultMode: value.defaultMode,
@@ -125,7 +126,7 @@ export function resolveInstances(raw: Readonly<Record<string, InstanceConfig>>):
 }
 
 /** 生成该实例的 Codex 进程与 CLI 探测环境。 */
-export function instanceEnvironment(instance: Pick<CodexInstance, 'configDir' | 'env'>, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function instanceEnvironment(instance: Pick<CodexInstance, 'configDir' | 'env'>, base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base, ...instance.env }
   if (instance.configDir !== null) env['CODEX_HOME'] = instance.configDir
   return env

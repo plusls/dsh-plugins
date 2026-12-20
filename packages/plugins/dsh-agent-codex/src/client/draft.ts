@@ -29,7 +29,6 @@ export const EMPTY_DRAFT: InstanceDraft = {
 
 export type DraftErrorKey =
   | 'displayNameRequired'
-  | 'defaultModelRequired'
   | 'configDirConflict'
   | 'envInvalid'
   | 'effortRequired'
@@ -46,16 +45,14 @@ export type DraftQueryResult =
   | { readonly ok: false; readonly error: DraftErrorKey }
 
 export function draftFromInstance(options: InstanceConfig): InstanceDraft {
-  const defaultModel = (options.defaultModel ?? '').trim()
-  const efforts: Record<string, string> = options.defaultReasoningEfforts === undefined ? {} : { ...options.defaultReasoningEfforts }
   return {
     displayName: options.displayName,
     executable: options.executable ?? '',
     configDir: options.configDir ?? '',
-    envText: JSON.stringify(options.env ?? {}, null, 2),
-    defaultModel,
-    defaultMode: options.defaultMode ?? 'default',
-    defaultReasoningEfforts: efforts,
+    envText: JSON.stringify(options.env, null, 2),
+    defaultModel: (options.defaultModel ?? '').trim(),
+    defaultMode: options.defaultMode,
+    defaultReasoningEfforts: { ...options.defaultReasoningEfforts },
   }
 }
 
@@ -100,10 +97,10 @@ export function buildInstanceQuery(draft: InstanceDraft): DraftQueryResult {
   }
 }
 
-/** 校验并生成实例配置；传入模型目录时按模型实际支持的档位校验默认档位与覆盖。 */
+/** 校验并生成实例配置；models 为 null 表示目录尚未查询，此时只校验通用约束。 */
 export function buildInstanceOptions(
   draft: InstanceDraft,
-  models: readonly CodexCatalogQueryModel[] = [],
+  models: readonly CodexCatalogQueryModel[] | null,
 ): DraftBuildResult {
   const displayName = draft.displayName.trim()
   if (displayName.length === 0) return { ok: false, error: 'displayNameRequired' }
@@ -114,28 +111,47 @@ export function buildInstanceOptions(
     return { ok: false, error: 'configDirConflict' }
   }
   const defaultModel = draft.defaultModel.trim()
-  if (defaultModel.length === 0) return { ok: false, error: 'defaultModelRequired' }
 
-  const rawEfforts: Record<string, string> = { ...draft.defaultReasoningEfforts }
-  for (const [modelId, effort] of Object.entries(rawEfforts)) {
+  const validatedEfforts: Record<string, EffortLevelName> = {}
+  for (const [modelId, effort] of Object.entries(draft.defaultReasoningEfforts)) {
     if (modelId.trim().length === 0 || !isEffortLevel(effort)) return { ok: false, error: 'effortInvalid' }
+    validatedEfforts[modelId] = effort
   }
-  const knownDefault = models.find(model => model.id === defaultModel)
-  if (knownDefault === undefined) {
-    const effort = rawEfforts[defaultModel]
-    if (effort === undefined) return { ok: false, error: 'effortRequired' }
-    if (!isEffortLevel(effort)) return { ok: false, error: 'effortInvalid' }
-  } else if (knownDefault.reasoningEfforts.length === 0) {
-    delete rawEfforts[defaultModel]
-  } else {
-    const effort = rawEfforts[defaultModel]
-    if (effort !== undefined && (!isEffortLevel(effort) || !knownDefault.reasoningEfforts.includes(effort))) {
-      return { ok: false, error: 'effortInvalid' }
+
+  if (models === null) {
+    return {
+      ok: true,
+      value: {
+        displayName,
+        executable: optionalPath(draft.executable),
+        configDir,
+        env: env.value,
+        defaultModel: defaultModel.length === 0 ? null : defaultModel,
+        defaultMode: draft.defaultMode,
+        defaultReasoningEfforts: validatedEfforts,
+      },
     }
   }
+
+  if (defaultModel.length > 0) {
+    const knownDefault = models.find(model => model.id === defaultModel)
+    if (knownDefault === undefined) {
+      if (validatedEfforts[defaultModel] === undefined) return { ok: false, error: 'effortRequired' }
+    } else if (knownDefault.reasoningEfforts.length === 0) {
+      delete validatedEfforts[defaultModel]
+    } else {
+      const effort = validatedEfforts[defaultModel]
+      if (effort !== undefined && !knownDefault.reasoningEfforts.includes(effort)) {
+        return { ok: false, error: 'effortInvalid' }
+      }
+      if (effort === undefined && knownDefault.defaultReasoningEffort === null) {
+        return { ok: false, error: 'effortRequired' }
+      }
+    }
+  }
+
   const defaultReasoningEfforts: Record<string, EffortLevelName> = {}
-  for (const [modelId, effort] of Object.entries(rawEfforts)) {
-    if (!isEffortLevel(effort)) return { ok: false, error: 'effortInvalid' }
+  for (const [modelId, effort] of Object.entries(validatedEfforts)) {
     const known = models.find(model => model.id === modelId)
     if (known !== undefined) {
       if (known.reasoningEfforts.length === 0 || !known.reasoningEfforts.includes(effort)) {
@@ -151,7 +167,7 @@ export function buildInstanceOptions(
       executable: optionalPath(draft.executable),
       configDir,
       env: env.value,
-      defaultModel,
+      defaultModel: defaultModel.length === 0 ? null : defaultModel,
       defaultMode: draft.defaultMode,
       defaultReasoningEfforts,
     },

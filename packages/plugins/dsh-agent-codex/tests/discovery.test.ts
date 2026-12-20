@@ -53,5 +53,6 @@ describe('Codex discovery', () => {
     expect(expandHomePath('~/bin/codex', '/home/me')).toBe('/home/me/bin/codex')
     expect(expandHomePath('~', '/home/me')).toBe('/home/me')
     expect(expandHomePath('/abs/codex', '/home/me')).toBe('/abs/codex')
+    await expect(discoverCodexExecutable({ explicit: '   ' })).rejects.toThrow(/empty/)
   })
 })

@@ -11,9 +11,9 @@ const envSchema = z.record(envKeySchema, z.string())
 
 const catalogQuerySchema = z.strictObject({
   /** null 表示自动发现本机 Codex。 */
-  executable: z.string().min(1).nullable(),
+  executable: z.string().trim().min(1).nullable(),
   /** null 表示沿用 Codex 默认配置目录。 */
-  configDir: z.string().min(1).nullable(),
+  configDir: z.string().trim().min(1).nullable(),
   env: envSchema,
 }).superRefine((value, context) => {
   if (value.configDir !== null && Object.keys(value.env).some(key => key.toUpperCase() === 'CODEX_HOME')) {
@@ -26,7 +26,7 @@ export const codexCatalogQuerySchema = catalogQuerySchema
 
 const catalogQueryModelSchema = z.object({
   id: z.string().min(1),
-  name: z.string(),
+  name: z.string().min(1),
   description: z.string(),
   reasoningEfforts: z.array(z.string().min(1)),
   /** null 表示该模型没有可用默认推理档位。 */

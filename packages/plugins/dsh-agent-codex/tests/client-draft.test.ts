@@ -17,6 +17,10 @@ const LUNA_WITHOUT_EFFORTS = [
   { id: 'gpt-6.2-luna', name: 'Luna', description: '', reasoningEfforts: [], defaultReasoningEffort: null },
 ]
 
+const CUSTOM_WITHOUT_DEFAULT = [
+  { id: 'custom', name: 'Custom', description: '', reasoningEfforts: ['low', 'high'], defaultReasoningEffort: null },
+]
+
 describe('Codex settings instance draft', () => {
   it('round-trips concrete default model, effort overrides and lossless environment JSON', () => {
     const env = { A: ' one ', B: 'two\nC=three', CUSTOM: 'x=y' }
@@ -74,7 +78,18 @@ describe('Codex settings instance draft', () => {
 
   it('accepts catalog models without an explicit effort and validates explicit efforts', () => {
     expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex' }, MODELS))
-      .toEqual({ ok: false, error: 'defaultModelRequired' })
+      .toEqual({
+        ok: true,
+        value: {
+          displayName: 'Codex',
+          executable: null,
+          configDir: null,
+          env: {},
+          defaultModel: null,
+          defaultMode: 'default',
+          defaultReasoningEfforts: {},
+        },
+      })
 
     expect(buildInstanceOptions({
       ...EMPTY_DRAFT,
@@ -148,6 +163,40 @@ describe('Codex settings instance draft', () => {
     })
   })
 
+  it('allows saving without a catalog query and requires effort for models without a default effort', () => {
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', defaultModel: 'gpt-6.2-sol' }, null)).toEqual({
+      ok: true,
+      value: {
+        displayName: 'Codex',
+        executable: null,
+        configDir: null,
+        env: {},
+        defaultModel: 'gpt-6.2-sol',
+        defaultMode: 'default',
+        defaultReasoningEfforts: {},
+      },
+    })
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', defaultModel: 'custom' }, CUSTOM_WITHOUT_DEFAULT))
+      .toEqual({ ok: false, error: 'effortRequired' })
+    expect(buildInstanceOptions({
+      ...EMPTY_DRAFT,
+      displayName: 'Codex',
+      defaultModel: 'custom',
+      defaultReasoningEfforts: { custom: 'low' },
+    }, CUSTOM_WITHOUT_DEFAULT)).toEqual({
+      ok: true,
+      value: {
+        displayName: 'Codex',
+        executable: null,
+        configDir: null,
+        env: {},
+        defaultModel: 'custom',
+        defaultMode: 'default',
+        defaultReasoningEfforts: { custom: 'low' },
+      },
+    })
+  })
+
   it('omits effort configuration for a known model without reasoning efforts', () => {
     expect(buildInstanceOptions({
       ...EMPTY_DRAFT,
@@ -169,14 +218,14 @@ describe('Codex settings instance draft', () => {
   })
 
   it('rejects missing names, invalid env values and conflicting config directories', () => {
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: '  ' })).toEqual({ ok: false, error: 'displayNameRequired' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', envText: 'NOT_JSON' })).toEqual({ ok: false, error: 'envInvalid' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', envText: '[]' })).toEqual({ ok: false, error: 'envInvalid' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', envText: '{"A":1}' })).toEqual({ ok: false, error: 'envInvalid' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', envText: '{"1BAD":"x"}' })).toEqual({ ok: false, error: 'envInvalid' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', envText: '{"OPENAI_API_KEY":"x"}' })).toEqual({ ok: false, error: 'envInvalid' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', configDir: '/tmp/codex', envText: '{"CODEX_HOME":"/other"}' })).toEqual({ ok: false, error: 'configDirConflict' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', configDir: '/tmp/codex', envText: '{"codex_home":"/other"}' })).toEqual({ ok: false, error: 'configDirConflict' })
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: '  ' }, null)).toEqual({ ok: false, error: 'displayNameRequired' })
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', envText: 'NOT_JSON' }, null)).toEqual({ ok: false, error: 'envInvalid' })
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', envText: '[]' }, null)).toEqual({ ok: false, error: 'envInvalid' })
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', envText: '{"A":1}' }, null)).toEqual({ ok: false, error: 'envInvalid' })
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', envText: '{"1BAD":"x"}' }, null)).toEqual({ ok: false, error: 'envInvalid' })
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', envText: '{"OPENAI_API_KEY":"x"}' }, null)).toEqual({ ok: false, error: 'envInvalid' })
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', configDir: '/tmp/codex', envText: '{"CODEX_HOME":"/other"}' }, null)).toEqual({ ok: false, error: 'configDirConflict' })
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', configDir: '/tmp/codex', envText: '{"codex_home":"/other"}' }, null)).toEqual({ ok: false, error: 'configDirConflict' })
   })
 
   it('builds a catalog query from connection fields without requiring a default model', () => {

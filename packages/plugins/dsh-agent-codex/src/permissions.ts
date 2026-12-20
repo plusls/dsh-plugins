@@ -16,6 +16,9 @@ import {
   mcpServerElicitationParamsSchema,
   permissionsApprovalParamsSchema,
   userInputRequestParamsSchema,
+  type AdditionalFileSystemPermissions,
+  type AdditionalNetworkPermissions,
+  type CommandExecutionApprovalDecision,
   type CommandExecutionApprovalParams,
   type FileChangeApprovalParams,
   type LegacyExecApprovalParams,
@@ -23,6 +26,7 @@ import {
   type McpFormFieldSchema,
   type McpFormSchema,
   type McpServerElicitationParams,
+  type McpStringFormat,
   type NetworkPolicyAmendment,
   type PermissionsApprovalParams,
   type UserInputRequestParams,
@@ -48,9 +52,9 @@ function uniqueLabel(base: string, used: Set<string>): string {
 }
 
 type PermissionOutcome =
-  | { readonly kind: 'action'; readonly actionId: string }
-  | { readonly kind: 'deny' }
-  | { readonly kind: 'cancel' }
+  | { readonly kind: 'allowed'; readonly actionId: string }
+  | { readonly kind: 'rejected'; readonly actionId: string | null }
+  | { readonly kind: 'cancelled' }
 
 function assertNever(value: never): never {
   throw new TypeError('unexpected Codex value ' + JSON.stringify(value))
@@ -62,12 +66,12 @@ function permissionOutcome(response: HarnessInteractionResponse): PermissionOutc
   }
   switch (response.decision) {
     case 'allowed-once':
-      return { kind: 'action', actionId: response.actionId }
+      return { kind: 'allowed', actionId: response.actionId }
     case 'rejected':
-      return { kind: 'deny' }
+      return { kind: 'rejected', actionId: response.actionId }
     case 'cancelled':
     case 'unavailable':
-      return { kind: 'cancel' }
+      return { kind: 'cancelled' }
     default:
       return assertNever(response)
   }
@@ -78,11 +82,11 @@ type SimpleDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel'
 function simpleApprovalDecision(response: HarnessInteractionResponse): SimpleDecision {
   const outcome = permissionOutcome(response)
   switch (outcome.kind) {
-    case 'cancel':
+    case 'cancelled':
       return 'cancel'
-    case 'deny':
+    case 'rejected':
       return 'decline'
-    case 'action':
+    case 'allowed':
       switch (outcome.actionId) {
         case 'allow':
           return 'accept'
@@ -107,12 +111,27 @@ function simpleApprovalActions(): HarnessPermissionAction[] {
 interface CommandApprovalPlan {
   readonly actions: HarnessPermissionAction[]
   readonly choices: ReadonlyMap<string, CommandExecutionApprovalChoice>
+  /** null 表示当前可选项中没有任何拒绝或取消决策。 */
+  readonly rejectChoice: CommandExecutionApprovalChoice | null
 }
 
 type CommandExecutionApprovalChoice =
   | { readonly kind: 'base'; readonly decision: 'accept' | 'acceptForSession' | 'decline' | 'cancel' }
   | { readonly kind: 'execpolicy'; readonly amendment: readonly string[] }
   | { readonly kind: 'network'; readonly amendment: NetworkPolicyAmendment }
+
+function decisionOfChoice(choice: CommandExecutionApprovalChoice): CommandExecutionApprovalDecision {
+  switch (choice.kind) {
+    case 'base':
+      return choice.decision
+    case 'execpolicy':
+      return { acceptWithExecpolicyAmendment: { execpolicy_amendment: [...choice.amendment] } }
+    case 'network':
+      return { applyNetworkPolicyAmendment: { network_policy_amendment: choice.amendment } }
+    default:
+      return assertNever(choice)
+  }
+}
 
 function commandApprovalPlan(params: CommandExecutionApprovalParams): CommandApprovalPlan {
   const available = params.availableDecisions
@@ -159,6 +178,7 @@ function commandApprovalPlan(params: CommandExecutionApprovalParams): CommandApp
       variant: 'secondary',
     }, { kind: 'execpolicy', amendment })
   }
+  const networkDenyAmendment = networkAmendments.find(amendment => amendment.action === 'deny') ?? null
   for (const [index, amendment] of networkAmendments.entries()) {
     if (amendment.action !== 'allow') continue
     addAction({
@@ -168,8 +188,21 @@ function commandApprovalPlan(params: CommandExecutionApprovalParams): CommandApp
       variant: 'secondary',
     }, { kind: 'network', amendment })
   }
-  addAction({ id: 'deny', label: uniqueLabel('Deny', usedLabels), behavior: 'deny', variant: 'danger' }, { kind: 'base', decision: 'decline' })
-  return { actions, choices }
+  const rejectChoice: CommandExecutionApprovalChoice | null = hasBase('decline')
+    ? { kind: 'base', decision: 'decline' }
+    : hasBase('cancel')
+      ? { kind: 'base', decision: 'cancel' }
+      : networkDenyAmendment === null
+        ? null
+        : { kind: 'network', amendment: networkDenyAmendment }
+  if (rejectChoice !== null) {
+    const isCancel = rejectChoice.kind === 'base' && rejectChoice.decision === 'cancel'
+    const label = rejectChoice.kind === 'network'
+      ? 'Deny network access to ' + rejectChoice.amendment.host
+      : isCancel ? 'Cancel' : 'Deny'
+    addAction({ id: 'deny', label: uniqueLabel(label, usedLabels), behavior: 'deny', variant: 'danger' }, rejectChoice)
+  }
+  return { actions, choices, rejectChoice }
 }
 
 async function handleCommandApproval(
@@ -178,6 +211,12 @@ async function handleCommandApproval(
   signal: AbortSignal,
 ): Promise<unknown> {
   const plan = commandApprovalPlan(params)
+  if (!plan.actions.some(action => action.behavior === 'allow')) {
+    if (plan.rejectChoice === null) {
+      throw new TypeError('Codex command approval has no available decisions')
+    }
+    return { decision: decisionOfChoice(plan.rejectChoice) }
+  }
   const descriptionParts: string[] = []
   if (params.command !== null) descriptionParts.push('command: ' + params.command)
   if (params.cwd !== null) descriptionParts.push('cwd: ' + params.cwd)
@@ -208,22 +247,18 @@ async function handleCommandApproval(
   }
   const response = await launch.interactions.request(request, signal)
   const outcome = permissionOutcome(response)
-  if (outcome.kind === 'cancel') return { decision: 'cancel' }
-  if (outcome.kind === 'deny') return { decision: 'decline' }
+  if (outcome.kind === 'cancelled') return { decision: 'cancel' }
+  if (outcome.kind === 'rejected') {
+    const choice = outcome.actionId === null ? undefined : plan.choices.get(outcome.actionId)
+    if (choice !== undefined) return { decision: decisionOfChoice(choice) }
+    if (plan.rejectChoice !== null) return { decision: decisionOfChoice(plan.rejectChoice) }
+    return { decision: 'cancel' }
+  }
   const choice = plan.choices.get(outcome.actionId)
   if (choice === undefined) {
     throw new TypeError('unknown Codex command approval action ' + JSON.stringify(outcome.actionId))
   }
-  switch (choice.kind) {
-    case 'base':
-      return { decision: choice.decision }
-    case 'execpolicy':
-      return { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: choice.amendment } } }
-    case 'network':
-      return { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: choice.amendment } } }
-    default:
-      return assertNever(choice)
-  }
+  return { decision: decisionOfChoice(choice) }
 }
 
 async function handleFileChangeApproval(
@@ -266,13 +301,13 @@ async function handlePermissionsApproval(
   }
   const response = await launch.interactions.request(request, signal)
   const outcome = permissionOutcome(response)
-  if (outcome.kind !== 'action') throw new Error('Additional permissions were denied')
+  if (outcome.kind !== 'allowed') throw new Error('Additional permissions were denied')
   if (outcome.actionId !== 'allow' && outcome.actionId !== 'allow-session') {
     throw new TypeError('unknown Codex permission approval action ' + JSON.stringify(outcome.actionId))
   }
-  const granted: Record<string, JsonValue> = {}
-  if (params.permissions.network !== null) granted['network'] = params.permissions.network
-  if (params.permissions.fileSystem !== null) granted['fileSystem'] = params.permissions.fileSystem
+  const granted: { network?: AdditionalNetworkPermissions; fileSystem?: AdditionalFileSystemPermissions } = {}
+  if (params.permissions.network !== null) granted.network = params.permissions.network
+  if (params.permissions.fileSystem !== null) granted.fileSystem = params.permissions.fileSystem
   return {
     permissions: granted,
     scope: outcome.actionId === 'allow-session' ? 'session' : 'turn',
@@ -330,9 +365,25 @@ interface FormFieldBase {
 }
 
 type FormFieldSpec =
-  | (FormFieldBase & { readonly kind: 'string' | 'number' | 'integer' | 'boolean' })
+  | (FormFieldBase & {
+    readonly kind: 'string'
+    readonly minLength: number | null
+    readonly maxLength: number | null
+    readonly format: McpStringFormat | null
+  })
+  | (FormFieldBase & {
+    readonly kind: 'number' | 'integer'
+    readonly minimum: number | null
+    readonly maximum: number | null
+  })
+  | (FormFieldBase & { readonly kind: 'boolean' })
   | (FormFieldBase & { readonly kind: 'single-enum'; readonly options: readonly FormOption[] })
-  | (FormFieldBase & { readonly kind: 'multi-enum'; readonly options: readonly FormOption[] })
+  | (FormFieldBase & {
+    readonly kind: 'multi-enum'
+    readonly options: readonly FormOption[]
+    readonly minItems: number | null
+    readonly maxItems: number | null
+  })
 
 function fieldSpec(name: string, schema: McpFormFieldSchema, required: boolean): FormFieldSpec {
   const label = schema.title ?? schema.description ?? name
@@ -345,10 +396,25 @@ function fieldSpec(name: string, schema: McpFormFieldSchema, required: boolean):
   }
   switch (schema.kind) {
     case 'string':
+      return {
+        kind: 'string',
+        required,
+        field: base,
+        minLength: schema.minLength,
+        maxLength: schema.maxLength,
+        format: schema.format,
+      }
     case 'number':
     case 'integer':
+      return {
+        kind: schema.kind,
+        required,
+        field: base,
+        minimum: schema.minimum,
+        maximum: schema.maximum,
+      }
     case 'boolean':
-      return { kind: schema.kind, required, field: base }
+      return { kind: 'boolean', required, field: base }
     case 'single-enum':
       return {
         kind: 'single-enum',
@@ -362,6 +428,8 @@ function fieldSpec(name: string, schema: McpFormFieldSchema, required: boolean):
         required,
         field: { ...base, options: schema.options.map(option => ({ label: option.label })), multiple: true },
         options: schema.options,
+        minItems: schema.minItems,
+        maxItems: schema.maxItems,
       }
     default:
       return assertNever(schema)
@@ -373,10 +441,23 @@ function formFieldToJson(schema: McpFormFieldSchema): JsonValue {
   const description = schema.description === null ? {} : { description: schema.description }
   switch (schema.kind) {
     case 'string':
-      return { type: 'string', ...title, ...description }
+      return {
+        type: 'string',
+        ...title,
+        ...description,
+        ...(schema.minLength === null ? {} : { minLength: schema.minLength }),
+        ...(schema.maxLength === null ? {} : { maxLength: schema.maxLength }),
+        ...(schema.format === null ? {} : { format: schema.format }),
+      }
     case 'number':
     case 'integer':
-      return { type: schema.kind, ...title, ...description }
+      return {
+        type: schema.kind,
+        ...title,
+        ...description,
+        ...(schema.minimum === null ? {} : { minimum: schema.minimum }),
+        ...(schema.maximum === null ? {} : { maximum: schema.maximum }),
+      }
     case 'boolean':
       return { type: 'boolean', ...title, ...description }
     case 'single-enum':
@@ -391,6 +472,8 @@ function formFieldToJson(schema: McpFormFieldSchema): JsonValue {
         type: 'array',
         ...title,
         ...description,
+        ...(schema.minItems === null ? {} : { minItems: schema.minItems }),
+        ...(schema.maxItems === null ? {} : { maxItems: schema.maxItems }),
         items: { anyOf: schema.options.map(option => ({ const: option.value, title: option.label })) },
       }
     default:
@@ -416,7 +499,7 @@ function formFieldSpecs(schema: McpFormSchema): FormFieldSpec[] {
 }
 
 function mapOptionValue(spec: Extract<FormFieldSpec, { readonly kind: 'single-enum' | 'multi-enum' }>, input: string): string {
-  const option = spec.options.find(candidate => candidate.label === input || candidate.value === input)
+  const option = spec.options.find(candidate => candidate.label === input)
   if (option === undefined) {
     throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' has invalid option ' + JSON.stringify(input))
   }
@@ -425,6 +508,70 @@ function mapOptionValue(spec: Extract<FormFieldSpec, { readonly kind: 'single-en
 
 function requiredFieldError(spec: FormFieldSpec): TypeError {
   return new TypeError('Codex form is missing required field ' + JSON.stringify(spec.field.name))
+}
+
+function validateStringFormat(spec: Extract<FormFieldSpec, { readonly kind: 'string' }>, value: string): void {
+  if (spec.format === null) return
+  let valid: boolean
+  switch (spec.format) {
+    case 'email':
+      valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+      break
+    case 'uri':
+      try {
+        const url = new URL(value)
+        valid = url.href.length > 0
+      } catch {
+        valid = false
+      }
+      break
+    case 'date': {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        valid = false
+        break
+      }
+      const date = new Date(value + 'T00:00:00Z')
+      valid = !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+      break
+    }
+    case 'date-time':
+      valid = /^\d{4}-\d{2}-\d{2}T/.test(value) && !Number.isNaN(Date.parse(value))
+      break
+    default:
+      return assertNever(spec.format)
+  }
+  if (!valid) {
+    throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' must match format ' + JSON.stringify(spec.format))
+  }
+}
+
+function validateStringField(spec: Extract<FormFieldSpec, { readonly kind: 'string' }>, value: string): void {
+  const length = Array.from(value).length
+  if (spec.minLength !== null && length < spec.minLength) {
+    throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' must be at least ' + String(spec.minLength) + ' characters')
+  }
+  if (spec.maxLength !== null && length > spec.maxLength) {
+    throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' must be at most ' + String(spec.maxLength) + ' characters')
+  }
+  validateStringFormat(spec, value)
+}
+
+function parseNumericField(spec: Extract<FormFieldSpec, { readonly kind: 'number' | 'integer' }>, value: string): number {
+  const trimmed = value.trim()
+  const parsed = Number(trimmed)
+  if (trimmed.length === 0 || !Number.isFinite(parsed)) {
+    throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' must be a finite number')
+  }
+  if (spec.kind === 'integer' && !Number.isInteger(parsed)) {
+    throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' must be an integer')
+  }
+  if (spec.minimum !== null && parsed < spec.minimum) {
+    throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' must be at least ' + String(spec.minimum))
+  }
+  if (spec.maximum !== null && parsed > spec.maximum) {
+    throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' must be at most ' + String(spec.maximum))
+  }
+  return parsed
 }
 
 function formContent(specs: readonly FormFieldSpec[], values: Readonly<Record<string, string | string[]>>): Record<string, JsonValue> {
@@ -443,7 +590,16 @@ function formContent(specs: readonly FormFieldSpec[], values: Readonly<Record<st
       const mapped = valuesArray.map(value => mapOptionValue(spec, value))
       if (mapped.length === 0) {
         if (spec.required) throw requiredFieldError(spec)
+        if (spec.minItems !== null && spec.minItems > 0) {
+          throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' requires at least ' + String(spec.minItems) + ' items')
+        }
         continue
+      }
+      if (spec.minItems !== null && mapped.length < spec.minItems) {
+        throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' requires at least ' + String(spec.minItems) + ' items')
+      }
+      if (spec.maxItems !== null && mapped.length > spec.maxItems) {
+        throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' allows at most ' + String(spec.maxItems) + ' items')
       }
       content[spec.field.name] = mapped
       continue
@@ -458,6 +614,7 @@ function formContent(specs: readonly FormFieldSpec[], values: Readonly<Record<st
     }
     switch (spec.kind) {
       case 'string':
+        validateStringField(spec, value)
         content[spec.field.name] = value
         break
       case 'single-enum':
@@ -468,22 +625,10 @@ function formContent(specs: readonly FormFieldSpec[], values: Readonly<Record<st
         else if (value === 'false') content[spec.field.name] = false
         else throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' must be true or false')
         break
-      case 'number': {
-        const parsed = Number(value.trim())
-        if (value.trim().length === 0 || !Number.isFinite(parsed)) {
-          throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' must be a finite number')
-        }
-        content[spec.field.name] = parsed
+      case 'number':
+      case 'integer':
+        content[spec.field.name] = parseNumericField(spec, value)
         break
-      }
-      case 'integer': {
-        const parsed = Number(value.trim())
-        if (value.trim().length === 0 || !Number.isInteger(parsed)) {
-          throw new TypeError('Codex form field ' + JSON.stringify(spec.field.name) + ' must be an integer')
-        }
-        content[spec.field.name] = parsed
-        break
-      }
       default:
         return assertNever(spec)
     }
@@ -523,13 +668,13 @@ async function handleElicitation(
         }
         const response = await launch.interactions.request(request, signal)
         const outcome = permissionOutcome(response)
-        if (outcome.kind === 'action') {
+        if (outcome.kind === 'allowed') {
           if (outcome.actionId !== 'allow') {
             throw new TypeError('unknown Codex MCP approval action ' + JSON.stringify(outcome.actionId))
           }
           return { action: 'accept', content: {}, _meta: null }
         }
-        if (outcome.kind === 'cancel') return { action: 'cancel', content: null, _meta: null }
+        if (outcome.kind === 'cancelled') return { action: 'cancel', content: null, _meta: null }
         return { action: 'decline', content: null, _meta: null }
       }
       const specs = formFieldSpecs(params.requestedSchema)
@@ -546,13 +691,13 @@ async function handleElicitation(
         }
         const response = await launch.interactions.request(request, signal)
         const outcome = permissionOutcome(response)
-        if (outcome.kind === 'action') {
+        if (outcome.kind === 'allowed') {
           if (outcome.actionId !== 'allow') {
             throw new TypeError('unknown Codex elicitation action ' + JSON.stringify(outcome.actionId))
           }
           return { action: 'accept', content: {}, _meta: null }
         }
-        if (outcome.kind === 'cancel') return { action: 'cancel', content: null, _meta: null }
+        if (outcome.kind === 'cancelled') return { action: 'cancel', content: null, _meta: null }
         return { action: 'decline', content: null, _meta: null }
       }
       const response: HarnessInteractionResponse = await launch.interactions.request({
@@ -636,7 +781,7 @@ export async function handleCodexServerRequest(
   method: string,
   rawParams: unknown,
   signal: AbortSignal,
-  now: () => number = Date.now,
+  now: () => number,
 ): Promise<unknown> {
   const combined = AbortSignal.any([launch.signal, signal])
   try {

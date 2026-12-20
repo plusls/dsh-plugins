@@ -51,6 +51,7 @@ describe('MCP bridge protocol boundary', () => {
     expect(mcpIncomingMessageSchema.parse({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }))
       .toMatchObject({ kind: 'request', id: 1, method: 'tools/list' })
     expect(() => mcpIncomingMessageSchema.parse({ id: 1 })).toThrow()
+    expect(() => mcpIncomingMessageSchema.parse({ id: 1, method: 'tools/list' })).toThrow(/jsonrpc/)
     expect(() => mcpIncomingMessageSchema.parse({ id: {}, method: 'tools/list' })).toThrow()
     expect(mcpToolCallParamsSchema.parse({
       name: 'smoke_echo',

@@ -27,7 +27,7 @@ describe('Codex instance configuration', () => {
         },
       },
     })
-    expect(resolveInstances(config.instances.get())).toEqual([
+    expect(resolveInstances(config.instances.get(), '/home/test')).toEqual([
       {
         id: 'codex',
         displayName: 'Codex',
@@ -90,11 +90,11 @@ describe('Codex instance configuration', () => {
         executable: '  /opt/codex  ',
         configDir: '  /tmp/codex-ds  ',
         env: { HTTP_PROXY: 'http://127.0.0.1:1234' },
-        defaultModel: 'gpt-6.2-sol',
+        defaultModel: '  gpt-6.2-sol  ',
         defaultMode: 'read-only',
         defaultReasoningEfforts: { 'gpt-6.2-sol': 'low' },
       },
-    })
+    }, '/home/test')
     expect(resolved).toEqual([{
       id: 'codex-ds',
       displayName: 'Codex (DS)',
@@ -105,6 +105,27 @@ describe('Codex instance configuration', () => {
       defaultMode: 'read-only',
       defaultReasoningEfforts: { 'gpt-6.2-sol': 'low' },
     }])
+  })
+
+  it('rejects blank normalized values and trims model ids', () => {
+    expect(() => resolveInstances({
+      codex: {
+        displayName: 'Codex',
+        executable: '   ',
+        env: {},
+        defaultMode: 'default',
+        defaultReasoningEfforts: {},
+      },
+    }, '/home/test')).toThrow(/invalid Codex instance/)
+    expect(resolveInstances({
+      codex: {
+        displayName: 'Codex',
+        defaultModel: '  gpt-6.2-sol  ',
+        env: {},
+        defaultMode: 'default',
+        defaultReasoningEfforts: { 'gpt-6.2-sol': 'low' },
+      },
+    }, '/home/test')[0]?.defaultModel).toBe('gpt-6.2-sol')
   })
 
   it('builds the instance process environment', () => {

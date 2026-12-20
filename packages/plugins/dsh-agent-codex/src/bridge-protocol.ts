@@ -26,7 +26,7 @@ const mcpRequestIdSchema = z.union([z.string(), z.number()])
 export type McpRequestId = z.infer<typeof mcpRequestIdSchema>
 
 const mcpEnvelopeBase = {
-  jsonrpc: z.literal('2.0').optional(),
+  jsonrpc: z.literal('2.0'),
   params: z.unknown().optional(),
 }
 
@@ -126,6 +126,7 @@ export const bridgeParentMessageSchema = z.union([
   })),
 ])
 export type BridgeParentMessage = z.infer<typeof bridgeParentMessageSchema>
+export type BridgeParentWireMessage = z.input<typeof bridgeParentMessageSchema>
 
 export const bridgeToolsListResultSchema = z.object({
   tools: z.array(z.object({
