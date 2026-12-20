@@ -51,7 +51,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       expect(events.some(event => event.type === 'request/context' && event.data.provider === 'agent-hub:fake')).toBe(true)
       expect(adapter.launches).toHaveLength(1)
       expect(adapter.launches[0]?.origin).toEqual({ kind: 'create' })
-      expect(adapter.launches[0]?.config).toEqual({})
+      expect(adapter.launches[0]?.config).toEqual({ mode: null })
       expect(typeof adapter.launches[0]?.tools.listTools).toBe('function')
       expect(typeof adapter.launches[0]?.tools.callTool).toBe('function')
       expect(typeof adapter.launches[0]?.attachments.readFile).toBe('function')
@@ -81,7 +81,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     if (catalog) {
       adapter.capabilities = { ...adapter.capabilities, describeCatalog: true }
       adapter.describeCatalogImpl = async () => ({
-        config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: {} },
+        config: { model: 'fake-model', reasoningEffort: null, providerOptions: {} },
         catalog: { models: adapter.models, modes: [], providerOptionsSchema: adapter.providerOptionsSchema },
         commands: [],
         skills: [],
@@ -95,7 +95,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       expect(adapter.launches[0]?.systemPrompt).toContain('Running on fake-model.')
       if (catalog) {
         expect(adapter.catalogRequests).toHaveLength(1)
-        expect(adapter.catalogRequests[0]).toMatchObject({ cwd: root, config: {} })
+        expect(adapter.catalogRequests[0]).toMatchObject({ cwd: root, config: { mode: null } })
       } else {
         expect(summary.model).toBe('fake-model')
       }
@@ -1402,7 +1402,10 @@ describe('agent hub: agent hub 运行时与交互', () => {
       expect(created.checkoutId).not.toBe(one.id)
       expect(created.checkoutId).not.toBe(two.id)
       const beforeFailure = first.ctx.agentHub.listCheckouts().length
-      adapter.models = [{ id: 'same' }, { id: 'same' }]
+      adapter.models = [
+        { id: 'same', reasoningEfforts: [], defaultReasoningEffort: null },
+        { id: 'same', reasoningEfforts: [], defaultReasoningEffort: null },
+      ]
       freshCwd = await workspaceDir()
       await expect(first.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: freshCwd }, message: 'bad' }))
         .rejects.toThrow(/duplicate model id/)
@@ -1910,8 +1913,12 @@ describe('agent hub: agent hub 运行时与交互', () => {
         } else if (item.mode === 'invalid-config') {
           session.push({
             type: 'config',
-            config: { model: 'missing', reasoningEffort: null, mode: null, providerOptions: {} },
-            catalog: { models: [{ id: 'fake-model' }], modes: [], providerOptionsSchema: adapter.providerOptionsSchema },
+            config: { model: 'missing', reasoningEffort: null, providerOptions: {} },
+            catalog: {
+              models: [{ id: 'fake-model', reasoningEfforts: [], defaultReasoningEffort: null }],
+              modes: [],
+              providerOptionsSchema: adapter.providerOptionsSchema,
+            },
           })
         } else {
           turn.end('completed')

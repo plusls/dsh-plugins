@@ -5,6 +5,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import { installModelSelection, type Agent, type AgentOptions, type AgentSetup, type ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import { readHubSession } from './session-read.ts'
 
 /** DSH 权限预设服务中管理工具使用的部分。 */
 export interface PermissionPresetServiceLike {
@@ -235,10 +236,8 @@ async function readSessionForResume(
   ctx: Context,
   sessionId: SessionId,
 ): Promise<{ readonly header: SessionHeader; readonly events: readonly SessionEvent[] }> {
-  const live = ctx.sessions.get(sessionId)
-  if (live !== undefined) return { header: live.header, events: live.snapshotEvents() }
-  const data = await ctx.sessionData.open(sessionId, { mode: 'read' })
-  return { header: data.header, events: await data.readEvents() }
+  const snapshot = await readHubSession(ctx, sessionId)
+  return { header: snapshot.header, events: snapshot.events }
 }
 
 /** 恢复原生会话时优先走 DSH typert agent lookup，无 SessionController 时对齐其预设与模型选择装配。 */

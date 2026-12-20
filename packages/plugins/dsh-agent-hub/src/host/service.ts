@@ -92,7 +92,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export class AgentHubService extends Service implements AgentHubServiceContract {
-  static inject = ['agents', 'sessions', 'sessionData', 'sessionPersistence', 'workspaceRegistry', 'systemPrompt', 'tools', 'storageDomain', 'llm', 'attachments', 'commands', 'userQuestions', 'approval']
+  static inject = ['agents', 'sessions', 'sessionData', 'sessionPersistence', 'sessionQuery', 'workspaceRegistry', 'systemPrompt', 'tools', 'storageDomain', 'llm', 'attachments', 'commands', 'userQuestions', 'approval']
 
   private readonly host: { readonly ctx: Context }
   private readonly adapters: AdapterRegistry
@@ -492,7 +492,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
       }
       const entry = this.adapters.require(runtime.adapterId)
       await this.adapters.assertAvailable(entry)
-      const info = await this.describeAdapterDraftCatalog(current.target, runtime.adapterId, {})
+      const info = await this.describeAdapterDraftCatalog(current.target, runtime.adapterId, { mode: null })
       if (this.drafts.get(sessionId) !== current) throw new Error('draft session was removed or replaced: ' + sessionId)
       const next: DraftSessionRecord = { target: current.target, runtime, config: info.config }
       if (this.drafts.set(sessionId, next)) this.host.ctx.emit('agent-hub/state-changed')
@@ -523,7 +523,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
         current.target,
         current.runtime.adapterId,
         {
-          ...mode === null ? {} : { mode },
+          mode,
           ...providerOptions === undefined ? {} : { providerOptions },
         },
         model,
@@ -551,7 +551,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     return await this.describeAdapterDraftCatalog(
       current.target,
       current.runtime.adapterId,
-      { ...mode === null ? {} : { mode }, ...providerOptions === undefined ? {} : { providerOptions } },
+      { mode, ...providerOptions === undefined ? {} : { providerOptions } },
       model,
       reasoningEffort,
     )
@@ -643,7 +643,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
         const config = current.config ?? (await this.describeAdapterDraftCatalog(
           current.target,
           current.runtime.adapterId,
-          {},
+          { mode: null },
         )).config
         if (this.drafts.get(sessionId) !== current) throw new Error('draft session was removed or replaced: ' + sessionId)
         const events = agent.session.snapshotEvents()

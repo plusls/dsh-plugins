@@ -93,25 +93,75 @@ export async function validateAdapter(adapter: HarnessAdapter): Promise<Register
 
 export function selectModel(
   catalog: HarnessCatalog,
-  model: string | undefined,
+  model: string,
   reasoningEffort: string | null | undefined,
 ): { model: string; reasoningEffort?: string } {
   if (catalog.models.length === 0) {
-    if (model === undefined) throw new Error('harness session advertises no models')
-    return { model, ...reasoningEffort === undefined || reasoningEffort === null ? {} : { reasoningEffort } }
+    if (reasoningEffort !== undefined && reasoningEffort !== null) {
+      throw new Error('model ' + JSON.stringify(model) + ' does not advertise reasoning efforts')
+    }
+    return { model }
   }
-  const chosen = model === undefined ? catalog.models[0] : catalog.models.find(candidate => candidate.id === model)
+  const chosen = catalog.models.find(candidate => candidate.id === model)
   if (chosen === undefined) {
     const available = catalog.models.map(candidate => JSON.stringify(candidate.id)).join(', ')
     throw new Error('unknown harness model ' + JSON.stringify(model) + '; available: ' + (available.length === 0 ? 'none' : available))
   }
-  if (reasoningEffort !== undefined && reasoningEffort !== null
-    && !(chosen.reasoningEfforts ?? []).some(effort => effort.id === reasoningEffort)) {
-    const available = (chosen.reasoningEfforts ?? []).map(effort => JSON.stringify(effort.id)).join(', ')
-    throw new Error('model ' + JSON.stringify(chosen.id) + ' does not advertise reasoning effort ' + JSON.stringify(reasoningEffort)
-      + '; available: ' + (available.length === 0 ? 'none' : available))
+  const efforts = chosen.reasoningEfforts
+  if (efforts.length === 0) {
+    if (reasoningEffort !== undefined && reasoningEffort !== null) {
+      throw new Error('model ' + JSON.stringify(chosen.id) + ' does not advertise reasoning efforts')
+    }
+    return { model: chosen.id }
   }
-  return { model: chosen.id, ...reasoningEffort === undefined || reasoningEffort === null ? {} : { reasoningEffort } }
+  if (reasoningEffort === undefined || reasoningEffort === null) {
+    const available = efforts.map(effort => JSON.stringify(effort.id)).join(', ')
+    throw new Error('model ' + JSON.stringify(chosen.id) + ' requires a reasoning effort; available: ' + available)
+  }
+  if (!efforts.some(effort => effort.id === reasoningEffort)) {
+    const available = efforts.map(effort => JSON.stringify(effort.id)).join(', ')
+    throw new Error('model ' + JSON.stringify(chosen.id) + ' does not advertise reasoning effort ' + JSON.stringify(reasoningEffort)
+      + '; available: ' + available)
+  }
+  return { model: chosen.id, reasoningEffort }
+}
+
+/** 把只指定模型或完全未指定的调用方选择解析成完整选择；模型有档位时使用该模型声明的默认档位。 */
+export function resolveModelSelection(
+  catalog: HarnessCatalog,
+  model: string,
+  reasoningEffort: string | undefined,
+): { model: string; reasoningEffort?: string } {
+  if (catalog.models.length === 0) {
+    if (reasoningEffort !== undefined) {
+      throw new Error('model ' + JSON.stringify(model) + ' does not advertise reasoning efforts')
+    }
+    return { model }
+  }
+  const chosen = catalog.models.find(candidate => candidate.id === model)
+  if (chosen === undefined) {
+    const available = catalog.models.map(candidate => JSON.stringify(candidate.id)).join(', ')
+    throw new Error('unknown harness model ' + JSON.stringify(model) + '; available: ' + (available.length === 0 ? 'none' : available))
+  }
+  const efforts = chosen.reasoningEfforts
+  if (efforts.length === 0) {
+    if (reasoningEffort !== undefined) {
+      throw new Error('model ' + JSON.stringify(chosen.id) + ' does not advertise reasoning efforts')
+    }
+    return { model: chosen.id }
+  }
+  if (reasoningEffort === undefined) {
+    if (chosen.defaultReasoningEffort === null) {
+      throw new Error('model ' + JSON.stringify(chosen.id) + ' has no default reasoning effort')
+    }
+    return { model: chosen.id, reasoningEffort: chosen.defaultReasoningEffort }
+  }
+  if (!efforts.some(effort => effort.id === reasoningEffort)) {
+    const available = efforts.map(effort => JSON.stringify(effort.id)).join(', ')
+    throw new Error('model ' + JSON.stringify(chosen.id) + ' does not advertise reasoning effort ' + JSON.stringify(reasoningEffort)
+      + '; available: ' + available)
+  }
+  return { model: chosen.id, reasoningEffort }
 }
 
 function errorMessage(error: unknown): string {
@@ -145,18 +195,28 @@ export function validateConfigAgainstCatalog(
   state: HarnessConfigState,
   catalog: HarnessCatalog,
   subject = 'session config',
+  capabilities: HarnessCapabilities,
 ): void {
   validateProviderOptionsSchema(catalog.providerOptionsSchema, subject + '.providerOptionsSchema')
-  if (catalog.models.length > 0) {
-    try {
-      selectModel(catalog, state.model, state.reasoningEffort)
-    } catch (error: unknown) {
-      const message = errorMessage(error)
-      throw new TypeError(subject + ': ' + message, { cause: error })
-    }
+  try {
+    selectModel(catalog, state.model, state.reasoningEffort)
+  } catch (error: unknown) {
+    const message = errorMessage(error)
+    throw new TypeError(subject + ': ' + message, { cause: error })
   }
-  if (state.mode !== null && !catalog.modes.some(mode => mode.id === state.mode)) {
-    throw new TypeError(subject + ': unknown harness mode ' + JSON.stringify(state.mode))
+  if (capabilities.modes) {
+    if (catalog.modes.length === 0) {
+      throw new TypeError(subject + ': adapter advertises modes but catalog has no modes')
+    }
+    if (state.mode === undefined) throw new TypeError(subject + ': missing harness mode')
+    if (!catalog.modes.some(mode => mode.id === state.mode)) {
+      throw new TypeError(subject + ': unknown harness mode ' + JSON.stringify(state.mode))
+    }
+  } else {
+    if (catalog.modes.length > 0) {
+      throw new TypeError(subject + ': catalog advertises modes without modes capability')
+    }
+    if (state.mode !== undefined) throw new TypeError(subject + ': harness mode requires modes capability')
   }
   validateProviderOptions(state.providerOptions, catalog.providerOptionsSchema, subject + '.providerOptions')
 }
@@ -168,7 +228,7 @@ export function validateLaunchConfigAgainstCatalog(
 ): void {
   validateProviderOptionsSchema(catalog.providerOptionsSchema, subject + '.providerOptionsSchema')
   if (config === undefined) return
-  if (config.mode !== undefined && !catalog.modes.some(mode => mode.id === config.mode)) {
+  if (config.mode !== null && !catalog.modes.some(mode => mode.id === config.mode)) {
     const available = catalog.modes.map(mode => JSON.stringify(mode.id)).join(', ')
     throw new Error('unknown harness mode ' + JSON.stringify(config.mode) + '; available: ' + (available.length === 0 ? 'none' : available))
   }
@@ -205,11 +265,18 @@ export async function validateAdapterLaunchConfigBeforeOpen(
   return info
 }
 
-export function validateConfigChanges(catalog: HarnessCatalog, changes: HarnessConfigChanges): HarnessConfigChanges {
+export function validateConfigChanges(
+  catalog: HarnessCatalog,
+  changes: HarnessConfigChanges,
+  capabilities: HarnessCapabilities,
+): HarnessConfigChanges {
   validateProviderOptionsSchema(catalog.providerOptionsSchema, 'providerOptionsSchema')
-  if (typeof changes.mode === 'string' && !catalog.modes.some(mode => mode.id === changes.mode)) {
-    const available = catalog.modes.map(mode => JSON.stringify(mode.id)).join(', ')
-    throw new Error('unknown harness mode ' + JSON.stringify(changes.mode) + '; available: ' + (available.length === 0 ? 'none' : available))
+  if (changes.mode !== undefined) {
+    if (!capabilities.modes) throw new Error('harness adapter does not support modes')
+    if (changes.mode !== null && !catalog.modes.some(mode => mode.id === changes.mode)) {
+      const available = catalog.modes.map(mode => JSON.stringify(mode.id)).join(', ')
+      throw new Error('unknown harness mode ' + JSON.stringify(changes.mode) + '; available: ' + (available.length === 0 ? 'none' : available))
+    }
   }
   if (changes.providerOptions !== undefined) {
     validateProviderOptions(changes.providerOptions, catalog.providerOptionsSchema, 'providerOptions')
@@ -278,9 +345,9 @@ export function validateSession(session: unknown, capabilities: HarnessCapabilit
   requireMethod('listSkills', capabilities.skills)
 }
 
-export function validateSessionInfo(value: unknown): HarnessSessionInfo {
+export function validateSessionInfo(value: unknown, capabilities: HarnessCapabilities): HarnessSessionInfo {
   const parsed = parseSchema(sessionInfoSchema, value, 'harness session info')
-  validateConfigAgainstCatalog(parsed.config, parsed.catalog, 'session config')
+  validateConfigAgainstCatalog(parsed.config, parsed.catalog, 'session config', capabilities)
   return parsed
 }
 
@@ -294,7 +361,7 @@ export function validateCatalogSnapshot(value: unknown): CatalogSnapshot {
 
 export function validateCatalogInfo(value: unknown, capabilities: HarnessCapabilities): HarnessCatalogInfo {
   const parsed = parseSchema(catalogInfoSchema, value, 'harness catalog info')
-  validateConfigAgainstCatalog(parsed.config, parsed.catalog, 'harness catalog info config')
+  validateConfigAgainstCatalog(parsed.config, parsed.catalog, 'harness catalog info config', capabilities)
   validateCatalogSnapshot({ commands: parsed.commands, skills: parsed.skills })
   if (!capabilities.commands && parsed.commands.length > 0) {
     throw new TypeError('harness catalog info returned commands without command capability')

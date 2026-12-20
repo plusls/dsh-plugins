@@ -30,10 +30,11 @@ function sessionState(sessionId: string, status: HubSessionState['status']): Hub
     sessionId,
     adapterId: 'fake',
     selection: { model: 'fake-model', reasoningEffort: null },
-    config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: {} },
+    config: { model: 'fake-model', reasoningEffort: null, providerOptions: {} },
     capabilities: {
       steer: true,
       modelSwitch: true,
+      modes: false,
       resume: true,
       fork: true,
       revertConversation: true,
@@ -152,9 +153,13 @@ describe('hub session shared store', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1)
       listenerA.mockClear()
       listenerB.mockClear()
+      const updated = sessionState(sessionId, 'idle')
+      if (updated.catalog === null) throw new Error('missing catalog')
       current = {
-        ...sessionState(sessionId, 'idle'),
-        config: { model: 'fake-model', reasoningEffort: null, mode: 'plan', providerOptions: {} },
+        ...updated,
+        capabilities: { ...updated.capabilities, modes: true },
+        catalog: { ...updated.catalog, modes: [{ id: 'plan', name: 'Plan' }] },
+        config: { ...updated.config, mode: 'plan' },
       }
       await configureHubSession(sessionId, { mode: 'plan' })
       expect(fetchMock).toHaveBeenCalledTimes(2)

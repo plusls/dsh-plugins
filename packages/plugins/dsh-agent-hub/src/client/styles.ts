@@ -205,6 +205,11 @@ export const COMPOSER_STYLES = `
 @media (prefers-reduced-motion: reduce) { .ahb-composerChevron { transition: none; } }
 .ahb-composerMuted { max-width: 140px; overflow: hidden; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .ahb-composerError { max-width: 220px; overflow: hidden; color: var(--dsw-alias-state-error-primary); font-size: 12px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.ahb-menuRow { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
+.ahb-menuRowValue { margin-left: auto; min-width: 0; overflow: hidden; color: var(--dsw-alias-label-caption); text-overflow: ellipsis; white-space: nowrap; }
+.ahb-menuOption { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.ahb-menuOptionLabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ahb-menuOptionCheck { flex: none; }
 .ahb-permissionControl { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 @container (max-width: 560px) {
  .ahb-composerSelectTrigger { max-width: 112px; }

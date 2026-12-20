@@ -29,23 +29,16 @@ export function HubPermissionSelect(props: HubPermissionSelectProps): ReactNode 
   const modes = catalog.modes
   if (modes.length === 0) return null
 
-  const hasDefaultMode = modes.some(mode => mode.id === 'default')
-  /** null 表示使用 adapter 默认模式。 */
-  const currentMode: string | null = draftAdapter !== undefined
-    ? draftAdapter.config?.mode ?? null
-    : session?.config.mode ?? (hasDefaultMode ? 'default' : null)
-  const options: readonly ComposerSelectOption<string | null>[] = [
-    // value 为 null 表示使用 adapter 默认模式。
-    ...hasDefaultMode ? [] : [{ value: null, label: t('modeDefault') }],
-    ...modes.map(mode => ({
-      value: mode.id,
-      label: mode.name,
-      ...mode.description === undefined ? {} : { title: mode.description },
-    })),
-  ]
+  const currentMode = draftAdapter !== undefined ? draftAdapter.config?.mode : session?.config.mode
+  if (currentMode === undefined) return null
+  const options: readonly ComposerSelectOption[] = modes.map(mode => ({
+    value: mode.id,
+    label: mode.name,
+    ...mode.description === undefined ? {} : { title: mode.description },
+  }))
   const current = options.find(option => option.value === currentMode)
   const disabled = locked || busy || (draftAdapter === undefined && session?.capabilities.configure !== true)
-  const choose = async (next: string | null): Promise<void> => {
+  const choose = async (next: string): Promise<void> => {
     if (next === currentMode) return
     setBusy(true)
     if (draftAdapter !== undefined) setDraftErrorState(undefined)
@@ -62,13 +55,13 @@ export function HubPermissionSelect(props: HubPermissionSelectProps): ReactNode 
   }
   return (
     <span className='ahb-permissionControl'>
-      <ComposerSelect<string | null>
+      <ComposerSelect
         ariaLabel={t('mode')}
         title={draftAdapter !== undefined ? draftErrorState ?? current?.title : error === undefined ? current?.title : error}
         value={currentMode}
         disabled={disabled}
         leading={<IconShieldOutlineRegular size={16} />}
-        fallbackLabel={currentMode ?? t('modeDefault')}
+        fallbackLabel={currentMode}
         options={options}
         onChange={(next) => { void choose(next) }}
       />

@@ -116,8 +116,8 @@ export interface InspectAdapterResult {
   readonly models: readonly {
     readonly id: string
     readonly name?: string
-    readonly reasoningEfforts?: readonly string[]
-    readonly defaultReasoningEffort?: string
+    readonly reasoningEfforts: readonly string[]
+    readonly defaultReasoningEffort: string | null
   }[]
   readonly modes: readonly {
     readonly id: string
@@ -134,9 +134,8 @@ export function projectAdapterCatalog(info: HarnessCatalogInfo): InspectAdapterR
     models: info.catalog.models.map(model => ({
       id: model.id,
       ...model.name === undefined ? {} : { name: model.name },
-      ...model.reasoningEfforts === undefined
-        ? {} : { reasoningEfforts: model.reasoningEfforts.map(effort => effort.id) },
-      ...model.defaultReasoningEffort === undefined ? {} : { defaultReasoningEffort: model.defaultReasoningEffort },
+      reasoningEfforts: model.reasoningEfforts.map(effort => effort.id),
+      defaultReasoningEffort: model.defaultReasoningEffort,
     })),
     modes: info.catalog.modes.map(mode => ({
       id: mode.id,

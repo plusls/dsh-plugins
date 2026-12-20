@@ -31,6 +31,7 @@ import {
   validateCatalogInfo,
   validateConfigChanges,
   validateConfigAgainstCatalog,
+  resolveModelSelection,
   selectModel,
   type RegisteredAdapterInfo,
 } from './models.ts'
@@ -199,7 +200,7 @@ export class HubAgent implements Agent {
     this.ctx = this.scope.ctx
     this.toolClaims = new HubToolClaims(this.lifetime.signal, init.initialEvents)
     this.model = new HubModel(init.session, init.initialEvents, init.options,
-      selection => { this.validateModelSelection(selection) })
+      selection => this.normalizeModelSelection(selection))
     this.inbox = new HubInbox(init.session, init.initialEvents, this.dispatch)
     this.records = new HubRecords(init.session, init.initialEvents)
     this.lastRestoreToken = this.latestStoredRestoreToken(init.initialEvents)
@@ -255,7 +256,7 @@ export class HubAgent implements Agent {
       applySessionSelection: async (selection, operation) => {
         await this.applySessionSelection(selection, operation)
       },
-      acceptSessionInfo: async info => { await this.acceptSessionInfo(info) },
+      acceptSessionInfo: async info => { await this.acceptSessionInfo(info, true) },
       emitAgentsChanged: () => { this.ctx.emit('agent-hub/agents-changed', String(this.id)) },
       recordAssistantRevertPoint: (messageId, restoreToken) => { this.recordAssistantRevertPoint(messageId, restoreToken) },
       recordUserRevertPoint: messageId => { this.recordUserRevertPoint(messageId) },
@@ -332,7 +333,7 @@ export class HubAgent implements Agent {
     if (this.initialLaunchConfig !== undefined) return this.initialLaunchConfig
     const record = this.adapterConfig()
     return {
-      ...record.mode === null ? {} : { mode: record.mode },
+      mode: record.mode,
       providerOptions: record.providerOptions,
     }
   }
@@ -497,7 +498,9 @@ export class HubAgent implements Agent {
     const selection = await this.resolveLaunchSelection(signal)
     const prepared = await this.assembleLaunchPrompt(selection, signal)
     this.toolHost.setFallbackStep(prepared.toolStep)
-    await this.connection.ensure(prepared.prompt, this.requestedSelection)
+    const launchSelection = this.requestedSelection
+      ?? (this.adapterInfo.capabilities.modelSwitch ? undefined : this.model.current())
+    await this.connection.ensure(prepared.prompt, launchSelection)
     await this.reconcileModelSelection(true)
     const capabilities = this.connection.capabilities
     if (capabilities.commands || capabilities.skills) await this.commands.refresh()
@@ -571,9 +574,15 @@ export class HubAgent implements Agent {
       if (requested?.model !== undefined && config.model !== requested.model) {
         throw new Error('session config model does not match the requested model')
       }
-      if (requested?.reasoningEffort !== undefined && config.reasoningEffort !== null
-        && config.reasoningEffort !== requested.reasoningEffort) {
-        throw new Error('session config reasoning effort does not match the requested effort')
+      if (requested?.reasoningEffort !== undefined) {
+        if ((config.reasoningEffort ?? null) !== requested.reasoningEffort) {
+          throw new Error('session config reasoning effort does not match the requested effort')
+        }
+      } else if (requested?.model !== undefined || this.origin.kind === 'create') {
+        const expected = resolveModelSelection(catalog, config.model, undefined)
+        if ((config.reasoningEffort ?? null) !== (expected.reasoningEffort ?? null)) {
+          throw new Error('session config reasoning effort does not match the model default')
+        }
       }
       const model = config.model
       const reasoningEffort = config.reasoningEffort ?? requested?.reasoningEffort
@@ -591,29 +600,48 @@ export class HubAgent implements Agent {
       throw new Error('session model provider does not match the harness adapter')
     }
     if (requestedSelection !== undefined) {
+      const resolved = resolveModelSelection(
+        catalog,
+        requestedSelection.model ?? recorded.model,
+        requestedSelection.reasoningEffort
+          ?? (requestedSelection.model === undefined ? recorded.reasoningEffort : undefined),
+      )
       const desired: ModelSelection = {
         provider: this.providerId,
-        model: requestedSelection.model ?? recorded.model,
-        ...requestedSelection.reasoningEffort !== undefined
-          ? { reasoningEffort: brandString<ReasoningEffortId>(requestedSelection.reasoningEffort) }
-          : requestedSelection.model === undefined && recorded.reasoningEffort !== undefined
-            ? { reasoningEffort: recorded.reasoningEffort }
-            : {},
+        model: resolved.model,
+        ...resolved.reasoningEffort === undefined
+          ? {} : { reasoningEffort: brandString<ReasoningEffortId>(resolved.reasoningEffort) },
       }
-      selectModel(catalog, desired.model, desired.reasoningEffort)
       await this.applySessionSelection(desired, 'applying the requested startup model')
-      this.model.select(desired)
+      this.model.recordReported(desired)
       return
     }
+    if (recorded.reasoningEffort === undefined && recorded.model === config.model) {
+      const restoring: ModelSelection = {
+        provider: this.providerId,
+        model: config.model,
+        ...config.reasoningEffort === null ? {} : { reasoningEffort: brandString<ReasoningEffortId>(config.reasoningEffort) },
+      }
+      this.validateSelectedRoute(restoring, catalog)
+      this.model.recordReported(restoring)
+      return
+    }
+    let restoring: ModelSelection
     try {
-      selectModel(catalog, recorded.model, recorded.reasoningEffort)
+      const resolved = resolveModelSelection(catalog, recorded.model, recorded.reasoningEffort)
+      restoring = {
+        provider: this.providerId,
+        model: resolved.model,
+        ...resolved.reasoningEffort === undefined
+          ? {} : { reasoningEffort: brandString<ReasoningEffortId>(resolved.reasoningEffort) },
+      }
     } catch (error: unknown) {
       // 保存的选择可能已从目录消失；保留历史选择，下一次选择或 turn 时会明确失败。
       this.ctx.logger.warn('agent ' + String(this.id) + ': saved model selection is unavailable: ' + errorText(error))
       return
     }
-    await this.applySessionSelection(recorded, 'restoring the model selection')
-    if (this.isSelectionApplied(recorded)) this.appliedSelection = recorded
+    await this.applySessionSelection(restoring, 'restoring the model selection')
+    this.model.recordReported(restoring)
   }
 
   /** 将目录中仍有效的选择应用到刚打开的原生会话。 */
@@ -624,14 +652,14 @@ export class HubAgent implements Agent {
     this.assertSelectionMatchesConfig(selection, info.config)
     await this.acceptSessionInfo(info)
     this.appliedSelection = { ...selection }
+    this.model.recordReported(selection)
   }
 
   private assertSelectionMatchesConfig(selection: { model: string; reasoningEffort?: string | undefined }, config: HarnessConfigState): void {
     if (config.model !== selection.model) {
       throw new Error('session config model does not match the active model selection')
     }
-    if (selection.reasoningEffort !== undefined && config.reasoningEffort !== null
-      && config.reasoningEffort !== selection.reasoningEffort) {
+    if ((selection.reasoningEffort ?? null) !== config.reasoningEffort) {
       throw new Error('session config reasoning effort does not match the active selection')
     }
   }
@@ -705,42 +733,58 @@ export class HubAgent implements Agent {
     const before = await this.refreshSessionInfo()
     let nextSelection: ModelSelection | undefined
     if (request.modelChange !== undefined) {
-      const targetModel = request.modelChange.model ?? before.config.model
-      const targetEffort = request.modelChange.reasoningEffort !== undefined
-        ? request.modelChange.reasoningEffort
-        : request.modelChange.model === undefined ? before.config.reasoningEffort ?? undefined : undefined
+      const resolved = resolveModelSelection(
+        before.catalog,
+        request.modelChange.model ?? before.config.model,
+        request.modelChange.reasoningEffort
+          ?? (request.modelChange.model === undefined ? before.config.reasoningEffort ?? undefined : undefined),
+      )
       nextSelection = {
         provider: this.providerId,
-        model: targetModel,
-        ...targetEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(targetEffort) },
+        model: resolved.model,
+        ...resolved.reasoningEffort === undefined
+          ? {} : { reasoningEffort: brandString<ReasoningEffortId>(resolved.reasoningEffort) },
       }
-      this.validateSelectedRoute(nextSelection, before.catalog)
     }
     const normalized = request.configChanges === undefined
       ? undefined
-      : validateConfigChanges(before.catalog, request.configChanges)
+      : validateConfigChanges(before.catalog, request.configChanges, this.adapterInfo.capabilities)
     let info = before
     if (nextSelection !== undefined) {
       info = await this.connection.setModel(nextSelection.model, nextSelection.reasoningEffort)
       this.assertSelectionMatchesConfig(nextSelection, info.config)
       await this.acceptSessionInfo(info)
       this.appliedSelection = { ...nextSelection }
-      this.model.select(nextSelection)
+      this.model.recordReported(nextSelection)
     }
     if (normalized !== undefined) {
       info = await this.connection.configure(normalized)
-      await this.acceptSessionInfo(info)
+      await this.acceptSessionInfo(info, true)
     }
     return info
   }
 
-  private async acceptSessionInfo(info: HarnessSessionInfo): Promise<void> {
-    validateConfigAgainstCatalog(info.config, info.catalog)
+  private async acceptSessionInfo(info: HarnessSessionInfo, syncModelSelection = false): Promise<void> {
+    const previous = this.sessionConfig
+    validateConfigAgainstCatalog(info.config, info.catalog, 'session config', this.adapterInfo.capabilities)
+    if (syncModelSelection) {
+      const reported = this.selectionFromConfig(info.config)
+      const recorded = this.model.current()
+      const configChanged = previous === undefined
+        || previous.model !== info.config.model
+        || previous.reasoningEffort !== info.config.reasoningEffort
+      const recordedDiffers = recorded === undefined
+        || recorded.model !== reported.model
+        || recorded.reasoningEffort !== reported.reasoningEffort
+      if (configChanged || (recordedDiffers && !this.model.hasPendingSelection)) {
+        this.model.recordReported(reported)
+      }
+    }
     this.sessionConfig = info.config
     this.sessionCatalog = info.catalog
     this.appliedSelection = this.selectionFromConfig(info.config)
     const next: SessionAdapterConfig = {
-      mode: info.config.mode,
+      mode: info.config.mode ?? null,
       providerOptions: info.config.providerOptions,
     }
     const current = this.adapterConfig()
@@ -869,15 +913,21 @@ export class HubAgent implements Agent {
     return await this.toolHost.executeTool(request)
   }
 
-  private validateModelSelection(selection: ModelSelection): void {
+  private normalizeModelSelection(selection: ModelSelection): ModelSelection {
     this.connection.requireCapability('modelSwitch', 'model switching')
-    if (this.sessionCatalog === undefined) {
-      if (selection.provider !== this.providerId) {
-        throw new TypeError('session model provider does not match the harness adapter')
-      }
-      return
+    if (selection.provider !== this.providerId) {
+      throw new TypeError('session model provider does not match the harness adapter')
     }
-    this.validateSelectedRoute(selection)
+    if (this.sessionCatalog === undefined) {
+      return selection
+    }
+    const resolved = resolveModelSelection(this.sessionCatalog, selection.model, selection.reasoningEffort)
+    return {
+      provider: this.providerId,
+      model: resolved.model,
+      ...resolved.reasoningEffort === undefined
+        ? {} : { reasoningEffort: brandString<ReasoningEffortId>(resolved.reasoningEffort) },
+    }
   }
 
   private validateSelectedRoute(

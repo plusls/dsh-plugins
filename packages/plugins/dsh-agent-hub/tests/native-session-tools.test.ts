@@ -212,6 +212,8 @@ async function mountNativeFixture(options: FixtureOptions = {}): Promise<NativeF
             return {
               header,
               events,
+              cursor: events.at(-1)?.seq ?? -1,
+              data: { readEvents: async () => events },
               projections: { values: { agentPreset: agentPresetOf(header, events) } },
               [Symbol.dispose]() {},
             }

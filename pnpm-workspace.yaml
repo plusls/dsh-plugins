@@ -21,6 +21,7 @@ catalog:
   '@deepseek-ai/dsh-session-persistence': 0.3.0-rc.1
   '@deepseek-ai/dsh-session-persistence-jsonl': 0.3.0-rc.1
   '@deepseek-ai/dsh-session-projection': 0.3.0-rc.1
+  '@deepseek-ai/dsh-session-query': 0.3.0-rc.1
   '@deepseek-ai/dsh-session-store': 0.3.0-rc.1
   '@deepseek-ai/dsh-scope': 0.3.0-rc.1
   '@deepseek-ai/dsh-storage': 0.3.0-rc.1

@@ -119,7 +119,7 @@ export const storedSessionRecordSchema = z.union([
 ])
 export type StoredSessionRecord = z.infer<typeof storedSessionRecordSchema>
 
-/** adapter Session 的配置：permission_mode 为 null 表示使用 adapter 默认值。 */
+/** adapter Session 的配置：permission_mode 为 null 表示没有模式概念，或尚未由 adapter 解析出具体模式（新建后未打开、旧记录）。 */
 export const storedSessionAdapterConfigSchema = z.strictObject({
   permission_mode: nonEmptyStringSchema.nullable(),
   options_json: providerOptionsValueSchema,
@@ -127,7 +127,7 @@ export const storedSessionAdapterConfigSchema = z.strictObject({
 export type StoredSessionAdapterConfig = z.infer<typeof storedSessionAdapterConfigSchema>
 
 export interface SessionAdapterConfig {
-  /** mode 为 null 表示使用 adapter 默认模式。 */
+  /** 有模式概念时保存具体模式 id；null 表示没有模式概念，或尚未由 adapter 解析出具体模式（新建后未打开、旧记录）。 */
   readonly mode: string | null
   readonly providerOptions: z.infer<typeof providerOptionsValueSchema>
 }

@@ -98,7 +98,7 @@ function launchConfig(
 ): HarnessLaunchConfig | undefined {
   if (mode === undefined && providerOptions === undefined) return undefined
   return parseSchema(launchConfigSchema, {
-    ...mode === undefined ? {} : { mode },
+    mode: mode ?? null,
     ...providerOptions === undefined ? {} : { providerOptions },
   }, 'launch config')
 }
@@ -149,7 +149,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
       const info = await hub.describeCatalog({
         adapterId: args.adapterId,
         ...target === undefined ? {} : { target },
-        config: {},
+        config: { mode: null },
         ...exec.agent === undefined ? {} : { callerSessionId: String(exec.agent.id) },
         signal: exec.signal,
       })
@@ -167,7 +167,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
       model: { type: 'string', description: 'Adapter model id, or for dsh runtime a <provider>/<model> route or model id within the default provider.' },
       reasoningEffort: { type: 'string', description: 'Model reasoning effort id.' },
       agentPreset: { type: 'string', description: 'DSH agent preset id; defaults to the configured default.' },
-      mode: { type: 'string', description: 'Initial adapter mode id, or DSH permission preset name for dsh runtime.' },
+      mode: { type: 'string', description: 'Initial adapter mode id; omit to let the adapter resolve its default mode. For dsh runtime, a DSH permission preset name.' },
     },
     output: stringOutput(),
     async execute(args, exec) {

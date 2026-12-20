@@ -40,7 +40,7 @@ import { appendForgeWorktreeRequest, type PendingForgeWorktreeRequest } from './
 import type { CheckoutDraft } from './checkout-manager.ts'
 import type { CheckoutRecord } from '../shared/schema/storage.ts'
 import type { HubAgentSummary, HubDraftSessionTarget } from '../shared/schema/hub.ts'
-import { readStoredSession } from './session-snapshot.ts'
+import { readHubSession, readPersistedHubSession } from './session-read.ts'
 import { sessionDirectoryFrom } from './session-directory.ts'
 import { sessionRuntimeOfRecord } from './session-runtime.ts'
 import {
@@ -128,9 +128,10 @@ export class SessionLifecycle {
     const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout.record)
     const binding = this.deps.checkouts.checkoutBinding(checkout)
     const sessionId = newSessionId(entry.adapter.id)
+    const config = options.config ?? { mode: null }
     let handle: HubHandle | undefined
     try {
-      const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(entry, checkout.record.path, options.config, options.model, options.reasoningEffort, options.signal)
+      const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(entry, checkout.record.path, config, options.model, options.reasoningEffort, options.signal)
       const presetId = await resolvePresetId(this.ctx, options.agentPreset)
       handle = await this.deps.publisher.publishCreated({
         entry,
@@ -140,7 +141,7 @@ export class SessionLifecycle {
         workingDirectory: checkout.record.path,
         origin: { kind: 'create' },
         presetId,
-        config: options.config,
+        config,
         ...initialCatalog === undefined ? {} : { initialCatalog },
         requestedSelection: requestedSelectionOf(options),
         ...title === undefined ? {} : { title },
@@ -171,7 +172,7 @@ export class SessionLifecycle {
     const binding = this.deps.checkouts.checkoutBinding(checkout)
     const sessionId = newSessionId(entry.adapter.id)
     const launchConfig = {
-      ...input.config.mode === null ? {} : { mode: input.config.mode },
+      mode: input.config.mode ?? null,
       ...input.config.providerOptions === undefined ? {} : { providerOptions: input.config.providerOptions },
     }
     let handle: HubHandle | undefined
@@ -293,7 +294,7 @@ export class SessionLifecycle {
   async startBlankAgent(options: StartBlankHubAgentOptions): Promise<HubAgentSummary> {
     const entry = this.deps.adapters.require(options.adapterId)
     await this.deps.adapters.assertAvailable(entry)
-    const config = options.config
+    const config = options.config ?? { mode: null }
     const checkout = await this.deps.checkouts.requireUsableCheckout(options.checkoutId)
     if (options.reuseBlank === true) {
       const reusable = await this.reusableBlankHubSession(checkout, entry.adapter.id, options.signal)
@@ -352,11 +353,11 @@ export class SessionLifecycle {
       const record = this.deps.relations.sessionRecord(sessionId)
       const runtime = record === undefined ? undefined : sessionRuntimeOfRecord(record)
       if (runtime?.kind !== 'adapter' || runtime.adapterId !== adapterId) continue
-      const { data, events } = await readStoredSession(this.ctx, id, signal)
+      const { header, events } = await readHubSession(this.ctx, id, signal)
       if (events.some(event => event.type === 'turn/start')) continue
       if (inboxHasPendingInput(events)) continue
       const selection = recordedSelection(events)
-      const cwd = sessionDirectoryFrom(this.ctx.get('workingDirectory'), data.header, events) ?? checkout.path
+      const cwd = sessionDirectoryFrom(this.ctx.get('workingDirectory'), header, events) ?? checkout.path
       return {
         runtime: 'adapter',
         sessionId,
@@ -382,7 +383,7 @@ export class SessionLifecycle {
     }
     requireCapability(entry.info, 'fork', 'forking from a native session')
     const sourceId = brandString<SessionId>(options.callerSessionId)
-    const { data: source, events } = await readStoredSession(this.ctx, sourceId, options.signal)
+    const { data: source, header: sourceHeader, events } = await readPersistedHubSession(this.ctx, sourceId, options.signal)
     const record = this.deps.relations.sessionRecord(String(sourceId))
     const sourceRuntime = record === undefined ? undefined : sessionRuntimeOfRecord(record)
     if (sourceRuntime?.kind !== 'adapter') {
@@ -399,12 +400,12 @@ export class SessionLifecycle {
     const title = normalizeTitleOption(options.title)
     let handle: HubHandle | undefined
     try {
-      const config = options.config
+      const config = options.config ?? { mode: null }
       const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(
         entry, checkout.record.path, config, options.model, options.reasoningEffort, options.signal,
       )
       const presetId = options.agentPreset === undefined
-        ? source.header.agentPreset
+        ? sourceHeader.agentPreset
         : await resolvePresetId(this.ctx, options.agentPreset)
       const data = await source.fork(childId, {
         at: SessionSeq(boundary),
@@ -450,7 +451,7 @@ export class SessionLifecycle {
     if (request.atSeq !== undefined && (!Number.isSafeInteger(request.atSeq) || request.atSeq < 0)) {
       throw new TypeError('atSeq must be a non-negative safe integer')
     }
-    const { data: source, events } = await readStoredSession(this.ctx, sourceId)
+    const { data: source, header: sourceHeader, events } = await readPersistedHubSession(this.ctx, sourceId)
     const record = this.deps.relations.sessionRecord(String(sourceId))
     const sourceRuntime = record === undefined ? undefined : sessionRuntimeOfRecord(record)
     if (sourceRuntime?.kind !== 'adapter') {
@@ -472,7 +473,7 @@ export class SessionLifecycle {
     const childId = newSessionId(entry.adapter.id)
     let handle: HubHandle | undefined
     try {
-      const presetId = source.header.agentPreset
+      const presetId = sourceHeader.agentPreset
       const data = await source.fork(childId, {
         at: SessionSeq(boundary),
         meta: {
@@ -493,7 +494,7 @@ export class SessionLifecycle {
         origin: { kind: 'fork', parentSessionId: String(sourceId) },
         presetId,
         data,
-        config: undefined,
+        config: { mode: null },
         ...parentHandle === undefined ? {} : { handshakePersistence: parentHandle },
         beforeCommit: async () => {
           await this.deps.relations.copyRevertPoints(String(sourceId), String(childId), revertMessageIds)
@@ -515,7 +516,7 @@ export class SessionLifecycle {
     const adapterId = runtime.adapterId
     const live = this.deps.publisher.hubAgent(id)
     if (live !== undefined) await live.flushRevertPoints()
-    const { data: source, events } = await readStoredSession(this.ctx, id, options.signal)
+    const { data: source, header: sourceHeader, events } = await readPersistedHubSession(this.ctx, id, options.signal)
     const entry = this.deps.adapters.require(adapterId)
     requireCapability(entry.info, 'revertConversation', 'conversation revert')
     await this.deps.adapters.assertAvailable(entry)
@@ -529,7 +530,7 @@ export class SessionLifecycle {
     const parentHandle = this.deps.relations.resumeHandleOf(sessionId)
     const adapterConfig = this.deps.relations.adapterConfigOf(sessionId)
     const title = titleOfEvents(events)
-    const header = source.header
+    const header = sourceHeader
     const data = await source.fork(childId, {
       at: SessionSeq(boundary),
       meta: { cwd: headerCwd, ...header.agentPreset === undefined ? {} : { agentPreset: header.agentPreset } },
@@ -546,7 +547,7 @@ export class SessionLifecycle {
         origin: { kind: 'revert', parentSessionId: sessionId, token: point.restoreToken },
         presetId: header.agentPreset,
         config: {
-          ...adapterConfig.mode === null ? {} : { mode: adapterConfig.mode },
+          mode: adapterConfig.mode,
           providerOptions: adapterConfig.providerOptions,
         },
         data,
@@ -582,7 +583,7 @@ export class SessionLifecycle {
     requireCapability(entry.info, 'resume', 'opening an imported native session')
     await this.deps.adapters.assertAvailable(entry)
     const persistence = options.persistence
-    const config = options.config
+    const config = options.config ?? { mode: null }
     if (entry.adapter.readHistory === undefined) throw new Error('adapter has no readHistory()')
     const normalizedTitle = normalizeTitleOption(options.title)
     const checkout = await this.deps.checkouts.resolveCheckout(options.target, options.callerSessionId)
@@ -639,7 +640,7 @@ export class SessionLifecycle {
       throw new Error('Agent Hub Session ' + String(sessionId) + ' is already running')
     }
     const task = (async (): Promise<AgentHandle> => {
-      const stored = await readStoredSession(this.ctx, sessionId, options.signal)
+      const stored = await readHubSession(this.ctx, sessionId, options.signal)
       return await this.restoreSession({
         sessionId,
         events: stored.events,

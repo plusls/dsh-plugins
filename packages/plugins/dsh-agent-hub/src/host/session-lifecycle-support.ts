@@ -38,6 +38,7 @@ import type { HubAgentSummary, HubLiveAgentSummary } from '../shared/schema/hub.
 import type { SessionRuntime } from '../shared/schema/session-runtime.ts'
 import { titleOfEvents, type HubActiveTurnBehavior } from './tool-views.ts'
 import { sessionRuntimeOfRecord } from './session-runtime.ts'
+import { readHubSessionHeader } from './session-read.ts'
 import type { ServiceCallOptions } from './public-service.ts'
 
 type StartHubAgentPayload = import('../shared/schema/hub.ts').HubStartAgentPayload
@@ -185,10 +186,8 @@ export function normalizeTitleOption(title: string | undefined): string | undefi
 }
 
 export async function sessionCreatedAt(ctx: Context, sessionId: SessionId): Promise<number> {
-  const live = ctx.sessions.get(sessionId)
-  if (live !== undefined) return live.header.createdAt
-  const data = await ctx.sessionData.open(sessionId, { mode: 'read' })
-  return data.header.createdAt
+  const header = await readHubSessionHeader(ctx, sessionId)
+  return header.createdAt
 }
 
 export function requireSessionCheckout(relations: HubRelations, sessionId: string): CheckoutRecord {
@@ -342,7 +341,7 @@ export function pathWithinWorkspace(workspacePath: string, path: string): boolea
 export function configRecord(config: HarnessLaunchConfig | undefined): SessionAdapterConfig | undefined {
   if (config === undefined) return undefined
   return {
-    mode: config.mode ?? null,
+    mode: config.mode,
     providerOptions: config.providerOptions ?? {},
   }
 }
@@ -351,7 +350,7 @@ export function configView(record: SessionAdapterConfig, selection: ModelSelecti
   return {
     model: selection.model,
     reasoningEffort: selection.reasoningEffort ?? null,
-    mode: record.mode,
+    ...record.mode === null ? {} : { mode: record.mode },
     providerOptions: record.providerOptions,
   }
 }

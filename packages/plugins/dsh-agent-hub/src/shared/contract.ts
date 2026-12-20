@@ -61,7 +61,7 @@ import type {
   HarnessQuestionOption,
 } from './schema/interactions.ts'
 
-export const HARNESS_PROTOCOL_VERSION = 2
+export const HARNESS_PROTOCOL_VERSION = 4
 export const HARNESS_PROVIDER_PREFIX = 'agent-hub:'
 export const HUB_SESSION_PREFIX = 'hub-'
 export const ADAPTER_ID_PATTERN = /^[a-z][a-z0-9-]*$/
@@ -85,6 +85,7 @@ export function harnessProviderId(adapterId: string): string {
 export const HARNESS_CAPABILITY_KEYS = [
   'steer',
   'modelSwitch',
+  'modes',
   'resume',
   'fork',
   'revertConversation',
@@ -105,6 +106,7 @@ export type HarnessCapabilityKey = (typeof HARNESS_CAPABILITY_KEYS)[number]
 export const HOST_CAPABILITIES: HarnessCapabilityRequest = {
   steer: true,
   modelSwitch: true,
+  modes: true,
   resume: true,
   fork: true,
   revertConversation: true,
@@ -128,6 +130,7 @@ export function negotiateCapabilities(
   const flags: Record<HarnessCapabilityKey, boolean> = {
     steer: requested.steer === true && host.steer === true,
     modelSwitch: requested.modelSwitch === true && host.modelSwitch === true,
+    modes: requested.modes === true && host.modes === true,
     resume: requested.resume === true && host.resume === true,
     fork: requested.fork === true && host.fork === true,
     revertConversation: requested.revertConversation === true && host.revertConversation === true,

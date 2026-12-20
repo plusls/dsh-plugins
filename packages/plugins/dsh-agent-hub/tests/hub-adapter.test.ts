@@ -1,7 +1,7 @@
 /** Hub 测试：agent hub 适配器与模型。 */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { withCtx, FakeAdapter, FakeConnection, FakeSession, HUB_ACTION_PATH, brandString, cleanupRoots, completeTurn, eventText, hubActionSchema, hubAdapterViewSchema, hubStateSchema, hubTableRecords, imageMessage, inputText, join, lastTurnEnd, liveAgent, mount, recordEvents, storedEvents, userMessage, waitFor, workspaceDir, type HarnessCatalogInfo, type HarnessEvent, type HarnessPersistence, type ReasoningEffortId, type SessionId } from './support/hub-harness.ts'
+import { withCtx, FakeAdapter, FakeConnection, FakeSession, HUB_ACTION_PATH, brandString, cleanupRoots, completeTurn, eventText, hubActionSchema, hubAdapterViewSchema, hubStateSchema, hubTableRecords, imageMessage, inputText, join, lastTurnEnd, liveAgent, mount, recordEvents, storedEvents, userMessage, waitFor, workspaceDir, type HarnessCatalogInfo, type HarnessEvent, type HarnessPersistence, type SessionId } from './support/hub-harness.ts'
 import { createCheckoutFixture } from './support/hub-harness.ts'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 
@@ -157,14 +157,88 @@ describe('agent hub: agent hub 适配器与模型', () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
     await withCtx(await mount(root, adapter), async (ctx) => {
-      adapter.models = [{ id: 'same' }, { id: 'same' }]
+      adapter.models = [
+        { id: 'same', reasoningEfforts: [], defaultReasoningEffort: null },
+        { id: 'same', reasoningEfforts: [], defaultReasoningEffort: null },
+      ]
       await expect(ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })).rejects.toThrow(/duplicate model id/)
-      adapter.models = [{ id: 'm', reasoningEfforts: [{ id: 'high' }, { id: 'high' }] }]
+      adapter.models = [{ id: 'm', reasoningEfforts: [{ id: 'high' }, { id: 'high' }], defaultReasoningEffort: 'high' }]
       await expect(ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })).rejects.toThrow(/duplicate reasoning effort/)
       adapter.models = [{ id: 'm', reasoningEfforts: [{ id: 'low' }], defaultReasoningEffort: 'max' }]
       await expect(ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } }))
         .rejects.toThrow(/default reasoning effort is not advertised/)
       expect(ctx.agentHub.listAgents()).toEqual([])
+    })
+  })
+
+  it('requires a concrete default reasoning effort for models with reasoning efforts', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const start = () => ctx.agentHub.startAgent({
+        message: 'start',
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'new-checkout', cwd: root },
+      })
+      adapter.models = [{ id: 'm', reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: null }]
+      await expect(start()).rejects.toThrow(/model with reasoning efforts requires a default reasoning effort/)
+      adapter.models = [{ id: 'm', reasoningEfforts: [], defaultReasoningEffort: 'high' }]
+      await expect(start()).rejects.toThrow(/model without reasoning efforts requires a null default reasoning effort/)
+      adapter.models = [{ id: 'm', reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high' }]
+      adapter.describeConfigHook = session => ({ ...session.config, reasoningEffort: null })
+      await expect(start()).rejects.toThrow(/requires a reasoning effort/)
+      adapter.models = [{ id: 'm', reasoningEfforts: [], defaultReasoningEffort: null }]
+      adapter.describeConfigHook = session => ({ ...session.config, reasoningEffort: 'high' })
+      await expect(start()).rejects.toThrow(/does not advertise reasoning efforts/)
+      adapter.models = [{ id: 'm', reasoningEfforts: [{ id: 'low' }, { id: 'high' }], defaultReasoningEffort: 'high' }]
+      adapter.describeConfigHook = undefined
+      adapter.defaultEffortFor = () => 'low'
+      await expect(ctx.agentHub.startAgent({
+        message: 'start',
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'new-checkout', cwd: root },
+        model: 'm',
+      })).rejects.toThrow(/does not match the model default/)
+      adapter.models = []
+      adapter.defaultModel = 'native-default'
+      adapter.describeConfigHook = session => ({ ...session.config, reasoningEffort: 'high' })
+      await expect(start()).rejects.toThrow(/does not advertise reasoning efforts/)
+      expect(ctx.agentHub.listAgents()).toEqual([])
+    })
+  })
+
+  it('uses the target model default effort when switching models without an explicit effort', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.models = [
+      { id: 'one', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'two', reasoningEfforts: [{ id: 'low' }, { id: 'high' }], defaultReasoningEffort: 'high' },
+    ]
+    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const summary = await ctx.agentHub.startAgent({
+        message: 'start',
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'new-checkout', cwd: root },
+      })
+      await liveAgent(ctx, summary.sessionId).whenIdle()
+      const switched = await ctx.agentHub.selectModel(summary.sessionId, { model: 'two' })
+      expect(switched.selection).toEqual({ model: 'two', reasoningEffort: 'high' })
+      expect(adapter.sessions.at(-1)?.modelChanges).toEqual([{ model: 'two', reasoningEffort: 'high' }])
+      const configured = await ctx.agentHub.configureSession({ sessionId: summary.sessionId, model: 'one' })
+      expect(configured.config).toMatchObject({ model: 'one', reasoningEffort: null })
+      expect(adapter.sessions.at(-1)?.modelChanges.at(-1)).toEqual({ model: 'one', reasoningEffort: undefined })
+      const viaTool = await ctx.agentHub.configureSession({ sessionId: summary.sessionId, model: 'two' })
+      expect(viaTool.config).toMatchObject({ model: 'two', reasoningEffort: 'high' })
+      expect(adapter.sessions.at(-1)?.modelChanges.at(-1)).toEqual({ model: 'two', reasoningEffort: 'high' })
+      const created = await ctx.agentHub.startAgent({
+        message: 'new two',
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'new-checkout', cwd: root },
+        model: 'two',
+      })
+      expect((await ctx.agentHub.getSessionState(created.sessionId)).selection)
+        .toEqual({ model: 'two', reasoningEffort: 'high' })
     })
   })
 
@@ -179,7 +253,10 @@ describe('agent hub: agent hub 适配器与模型', () => {
     const direct = await workspaceDir()
     const adapter = new FakeAdapter()
     adapter.capabilities = { ...adapter.capabilities, describeCatalog: true, commands: true, skills: true }
-    adapter.models = [{ id: 'one' }, { id: 'two', reasoningEfforts: [{ id: 'high' }] }]
+    adapter.models = [
+      { id: 'one', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'two', reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high' },
+    ]
     adapter.modes = [{ id: 'plan', name: 'Plan' }]
     adapter.providerOptionsSchema = { type: 'object', additionalProperties: false, properties: { thinking: { type: 'boolean' } } }
     adapter.commandList = [{ name: 'review', description: 'Review target' }]
@@ -195,7 +272,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
       config: {
         model: request.model ?? 'one',
         reasoningEffort: request.reasoningEffort ?? null,
-        mode: request.config.mode ?? null,
+        mode: request.config.mode ?? 'plan',
         providerOptions: request.config.providerOptions ?? {},
       },
     })
@@ -232,15 +309,15 @@ describe('agent hub: agent hub 适配器与模型', () => {
         adapterId: 'fake', target: { kind: 'checkout', checkoutId: checkout.id }, model: 'two', reasoningEffort: 'high',
       })
 
-      await ctx.agentHub.describeCatalog({ adapterId: 'fake', target: { kind: 'checkout', checkoutId: checkout.id }, config: {} })
+      await ctx.agentHub.describeCatalog({ adapterId: 'fake', target: { kind: 'checkout', checkoutId: checkout.id }, config: { mode: null } })
       expect(adapter.catalogRequests.at(-1)?.cwd).toBe(checkout.path)
       expect(ctx.agentHub.listCheckouts()).toHaveLength(checkouts)
-      await ctx.agentHub.describeCatalog({ adapterId: 'fake', target: { kind: 'new-checkout', cwd: direct }, config: {} })
+      await ctx.agentHub.describeCatalog({ adapterId: 'fake', target: { kind: 'new-checkout', cwd: direct }, config: { mode: null } })
       expect(adapter.catalogRequests.at(-1)?.cwd).toBe(direct)
       expect(ctx.agentHub.listCheckouts()).toHaveLength(checkouts)
       const requests = adapter.catalogRequests.length
       await expect(ctx.agentHub.describeCatalog({
-        adapterId: 'fake', target: { kind: 'new-checkout', cwd: join(root, 'missing-catalog-dir') }, config: {},
+        adapterId: 'fake', target: { kind: 'new-checkout', cwd: join(root, 'missing-catalog-dir') }, config: { mode: null },
       })).rejects.toThrow()
       expect(adapter.catalogRequests).toHaveLength(requests)
       expect(ctx.agentHub.listCheckouts()).toHaveLength(checkouts)
@@ -251,14 +328,14 @@ describe('agent hub: agent hub 适配器与模型', () => {
       if (callerCheckout === undefined) throw new Error('missing caller checkout')
       const launches = adapter.launches.length
       const before = await storedEvents(ctx, summary.sessionId)
-      await ctx.agentHub.describeCatalog({ adapterId: 'fake', config: {}, callerSessionId: summary.sessionId })
+      await ctx.agentHub.describeCatalog({ adapterId: 'fake', config: { mode: null }, callerSessionId: summary.sessionId })
       expect(adapter.catalogRequests.at(-1)?.cwd).toBe(callerCheckout.path)
       expect((await ctx.agentHub.getSessionState(summary.sessionId)).checkoutId).toBe(summary.checkoutId)
       expect(adapter.launches).toHaveLength(launches)
       expect((await storedEvents(ctx, summary.sessionId)).map(event => event.seq)).toEqual(before.map(event => event.seq))
 
       await ctx.agentHub.setCheckoutArchived(checkout.id, true)
-      await expect(ctx.agentHub.describeCatalog({ adapterId: 'fake', target: { kind: 'checkout', checkoutId: checkout.id }, config: {} }))
+      await expect(ctx.agentHub.describeCatalog({ adapterId: 'fake', target: { kind: 'checkout', checkoutId: checkout.id }, config: { mode: null } }))
         .rejects.toThrow(/archived/)
     })
   })
@@ -268,7 +345,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
     const adapter = new FakeAdapter()
     adapter.capabilities = { ...adapter.capabilities, describeCatalog: true }
     const valid: HarnessCatalogInfo = {
-      config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: {} },
+      config: { model: 'fake-model', reasoningEffort: null, providerOptions: {} },
       catalog: { models: adapter.models, modes: [], providerOptionsSchema: { type: 'object', additionalProperties: true } },
       commands: [],
       skills: [],
@@ -286,13 +363,13 @@ describe('agent hub: agent hub 适配器与模型', () => {
       return catalogResponse
     }
     const { ctx } = await mount(root, adapter)
-    const call = () => ctx.agentHub.describeCatalog({ adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: {} })
+    const call = () => ctx.agentHub.describeCatalog({ adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: { mode: null } })
     try {
       expect(await call()).toEqual(valid)
       Reflect.set(catalogResponse.catalog, 'providerOptionsSchema', { type: 'string' })
       await expect(call()).rejects.toThrow(/providerOptionsSchema/)
       Reflect.set(catalogResponse.catalog, 'providerOptionsSchema', providerOptionsSchema)
-      catalogResponse.config = { model: 'unknown-model', reasoningEffort: null, mode: null, providerOptions: {} }
+      catalogResponse.config = { model: 'unknown-model', reasoningEffort: null, providerOptions: {} }
       await expect(call()).rejects.toThrow(/harness catalog info config/)
       catalogResponse.config = { ...valid.config }
       catalogResponse.commands = [{ name: 'review', description: 'one' }, { name: 'review', description: 'two' }]
@@ -315,12 +392,12 @@ describe('agent hub: agent hub 适配器与模型', () => {
       preAborted.abort(new Error('cancelled before call'))
       const requestsBefore = adapter.catalogRequests.length
       await expect(ctx.agentHub.describeCatalog({
-        adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: {}, signal: preAborted.signal,
+        adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: { mode: null }, signal: preAborted.signal,
       })).rejects.toThrow(/cancelled before call/)
       expect(adapter.catalogRequests).toHaveLength(requestsBefore)
       const controller = new AbortController()
       const pending = ctx.agentHub.describeCatalog({
-        adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: {}, signal: controller.signal,
+        adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: { mode: null }, signal: controller.signal,
       })
       await entered.promise
       expect(adapter.catalogSignals.at(-1)).toBe(controller.signal)
@@ -339,13 +416,13 @@ describe('agent hub: agent hub 适配器与模型', () => {
         type: 'describeCatalog', adapterId: 'fake', target: { kind: 'new-checkout', cwd: root },
       })).toThrow()
       const action = hubActionSchema.parse({
-        type: 'describeCatalog', adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: {},
+        type: 'describeCatalog', adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: { mode: null },
       })
       expect(action).toMatchObject({
-        type: 'describeCatalog', adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: {},
+        type: 'describeCatalog', adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: { mode: null },
       })
       expect((await noCapabilityCtx.agentHub.describeCatalog({
-        adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: {},
+        adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: { mode: null },
       })).catalog.models).toHaveLength(1)
       const route = connection.routes.get(HUB_ACTION_PATH)
       if (route === undefined) throw new Error('missing Agent Hub action route')
@@ -353,7 +430,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          type: 'describeCatalog', adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: {},
+          type: 'describeCatalog', adapterId: 'fake', target: { kind: 'new-checkout', cwd: root }, config: { mode: null },
         }),
       }))
       expect(httpResponse.ok).toBe(true)
@@ -406,8 +483,8 @@ describe('agent hub: agent hub 适配器与模型', () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
     adapter.models = [
-      { id: 'fake-model', reasoningEfforts: [{ id: 'low' }, { id: 'high' }] },
-      { id: 'other-model', reasoningEfforts: [{ id: 'high' }] },
+      { id: 'fake-model', reasoningEfforts: [{ id: 'low' }, { id: 'high' }], defaultReasoningEffort: 'high' },
+      { id: 'other-model', reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high' },
     ]
     let sessionId = ''
     const first = await mount(root, adapter)
@@ -437,6 +514,40 @@ describe('agent hub: agent hub 适配器与模型', () => {
     }
   })
 
+  it('adopts the adapter reported effort when restoring a legacy selection without effort', async () => {
+    const root = await workspaceDir()
+    const initial = new FakeAdapter()
+    initial.models = [{ id: 'one', reasoningEfforts: [], defaultReasoningEffort: null }]
+    initial.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    let sessionId = ''
+    const first = await mount(root, initial)
+    try {
+      const summary = await first.ctx.agentHub.startAgent({
+        message: 'start',
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'new-checkout', cwd: root },
+        model: 'one',
+      })
+      sessionId = summary.sessionId
+      await liveAgent(first.ctx, sessionId).whenIdle()
+    } finally {
+      await first.ctx.fiber.dispose()
+    }
+    const adapter = new FakeAdapter()
+    adapter.capabilities = { ...adapter.capabilities, modelSwitch: false }
+    adapter.models = [{ id: 'one', reasoningEfforts: [{ id: 'low' }, { id: 'high' }], defaultReasoningEffort: 'high' }]
+    adapter.defaultEffortFor = () => 'low'
+    const second = await mount(root, adapter)
+    try {
+      await second.ctx.agents.resume({ resumeSessionId: brandString<SessionId>(sessionId) })
+      const state = await second.ctx.agentHub.getSessionState(sessionId)
+      expect(state.selection).toEqual({ model: 'one', reasoningEffort: 'low' })
+      expect(adapter.sessions.at(-1)?.modelChanges).toEqual([])
+    } finally {
+      await second.ctx.fiber.dispose()
+    }
+  })
+
   it('stores adapter type separately from the adapter instance id', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter('fake-b', 'fake')
@@ -458,6 +569,11 @@ describe('agent hub: agent hub 适配器与模型', () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
     adapter.capabilities = { ...adapter.capabilities, configure: true }
+    adapter.models = [{
+      id: 'fake-model',
+      reasoningEfforts: [{ id: 'low' }, { id: 'high' }],
+      defaultReasoningEffort: 'low',
+    }]
     adapter.modes = [{ id: 'plan', name: 'Plan' }, { id: 'build', name: 'Build' }]
     adapter.providerOptionsSchema = {
       type: 'object',
@@ -474,11 +590,11 @@ describe('agent hub: agent hub 适配器与模型', () => {
     await withCtx(await mount(root, adapter, { connection }), async (ctx) => {
       await expect(ctx.agentHub.startAgent({ message: 'bad', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root }, config: { mode: 'missing' } }))
         .rejects.toThrow(/unknown harness mode/)
-      await expect(ctx.agentHub.startAgent({ message: 'bad', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root }, config: { providerOptions: { missing: true } } }))
+      await expect(ctx.agentHub.startAgent({ message: 'bad', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root }, config: { mode: null, providerOptions: { missing: true } } }))
         .rejects.toThrow(/providerOptions\.missing/)
-      await expect(ctx.agentHub.startAgent({ message: 'bad', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root }, config: { providerOptions: { thinking: 'yes' } } }))
+      await expect(ctx.agentHub.startAgent({ message: 'bad', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root }, config: { mode: null, providerOptions: { thinking: 'yes' } } }))
         .rejects.toThrow(/providerOptions\.thinking/)
-      await expect(ctx.agentHub.startAgent({ message: 'bad', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root }, config: { providerOptions: { style: 'medium' } } }))
+      await expect(ctx.agentHub.startAgent({ message: 'bad', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root }, config: { mode: null, providerOptions: { style: 'medium' } } }))
         .rejects.toThrow(/providerOptions\.style/)
       const summary = await ctx.agentHub.startAgent({ message: 'first', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       const before = await ctx.agentHub.configureAgent(summary.sessionId, {
@@ -501,7 +617,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
       const agent = liveAgent(ctx, summary.sessionId)
       await agent.whenIdle()
       expect(adapter.launches).toHaveLength(launchCount)
-      expect(adapter.launches.at(-1)?.config).toEqual({})
+      expect(adapter.launches.at(-1)?.config).toEqual({ mode: null })
       const after = await ctx.agentHub.configureAgent(summary.sessionId, {
         mode: 'build',
         providerOptions: { thinking: false, style: 'long' },
@@ -591,7 +707,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
         message: 'json options',
         runtime: { kind: 'adapter', adapterId: 'fake' },
         target: { kind: 'new-checkout', cwd: root },
-        config: { providerOptions },
+        config: { mode: null, providerOptions },
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const state = await ctx.agentHub.getSessionState(summary.sessionId)
@@ -633,6 +749,228 @@ describe('agent hub: agent hub 适配器与模型', () => {
         permission_mode: 'plan',
         options_json: { thinking: true },
       })
+    })
+  })
+
+  it('updates the recorded model selection when an adapter config event changes the model', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.models = [
+      { id: 'fake-model', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'other-model', reasoningEfforts: [], defaultReasoningEffort: null },
+    ]
+    adapter.capabilities = { ...adapter.capabilities, modelSwitch: false }
+    adapter.behavior = (session, _input, _mode, context) => {
+      session.config = { ...session.config, model: 'other-model' }
+      session.push({
+        type: 'config',
+        config: session.config,
+        catalog: { models: adapter.models, modes: [], providerOptionsSchema: adapter.providerOptionsSchema },
+      })
+      completeTurn(session, context, 'configured')
+    }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const summary = await ctx.agentHub.startAgent({ message: 'configure', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
+      await liveAgent(ctx, summary.sessionId).whenIdle()
+      const state = await ctx.agentHub.getSessionState(summary.sessionId)
+      expect(state.config.model).toBe('other-model')
+      expect(state.selection.model).toBe('other-model')
+      const events = await storedEvents(ctx, summary.sessionId)
+      expect(events.filter(event => event.type === 'model/selection').at(-1)?.data).toMatchObject({
+        provider: 'agent-hub:fake',
+        model: 'other-model',
+      })
+      expect(events.filter(event => event.type === 'model/selection')).toHaveLength(2)
+    })
+  })
+
+  it('passes the recorded model selection when resuming an adapter without modelSwitch', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.models = [
+      { id: 'fake-model', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'other-model', reasoningEfforts: [], defaultReasoningEffort: null },
+    ]
+    adapter.capabilities = { ...adapter.capabilities, modelSwitch: false }
+    adapter.behavior = (session, _input, _mode, context) => {
+      session.config = { ...session.config, model: 'other-model' }
+      session.push({
+        type: 'config',
+        config: session.config,
+        catalog: { models: adapter.models, modes: [], providerOptionsSchema: adapter.providerOptionsSchema },
+      })
+      completeTurn(session, context, 'configured')
+    }
+    const first = await mount(root, adapter)
+    let sessionId = ''
+    try {
+      const started = await first.ctx.agentHub.startAgent({ message: 'configure', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
+      sessionId = started.sessionId
+      await liveAgent(first.ctx, sessionId).whenIdle()
+      expect((await first.ctx.agentHub.getSessionState(sessionId)).selection.model).toBe('other-model')
+    } finally {
+      await first.ctx.fiber.dispose()
+    }
+
+    const secondAdapter = new FakeAdapter()
+    secondAdapter.models = [
+      { id: 'fake-model', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'other-model', reasoningEfforts: [], defaultReasoningEffort: null },
+    ]
+    secondAdapter.capabilities = { ...secondAdapter.capabilities, modelSwitch: false }
+    secondAdapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    const second = await mount(root, secondAdapter)
+    try {
+      const handle = await second.ctx.agents.resume({ resumeSessionId: brandString<SessionId>(sessionId) })
+      expect(secondAdapter.launches[0]?.model).toBe('other-model')
+      handle.agent.followup(userMessage('continue'))
+      await handle.agent.whenIdle()
+      const state = await second.ctx.agentHub.getSessionState(sessionId)
+      expect(state.selection.model).toBe('other-model')
+      expect(state.config.model).toBe('other-model')
+    } finally {
+      await second.ctx.fiber.dispose()
+    }
+  })
+
+  it('keeps a pending next-step model selection when only mode changes', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.models = [
+      { id: 'fake-model', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'other-model', reasoningEfforts: [], defaultReasoningEffort: null },
+    ]
+    adapter.modes = [{ id: 'plan', name: 'Plan' }, { id: 'build', name: 'Build' }]
+    adapter.capabilities = { ...adapter.capabilities, configure: true }
+    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const summary = await ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
+      const agent = liveAgent(ctx, summary.sessionId)
+      await agent.whenIdle()
+      agent.model.select({ provider: 'agent-hub:fake', model: 'other-model' })
+      await ctx.agentHub.configureAgent(summary.sessionId, { mode: 'build' })
+      const events = await storedEvents(ctx, summary.sessionId)
+      expect(events
+        .filter(event => event.type === 'model/selection')
+        .map(event => event.data.model)).toEqual(['fake-model', 'other-model'])
+      const state = await ctx.agentHub.getSessionState(summary.sessionId)
+      expect(state.selection.model).toBe('other-model')
+      expect(state.config.model).toBe('fake-model')
+      expect(state.config.mode).toBe('build')
+    })
+  })
+
+  it('records a config event model change even after refresh already read the new config', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.models = [
+      { id: 'fake-model', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'other-model', reasoningEfforts: [], defaultReasoningEffort: null },
+    ]
+    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const summary = await ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
+      const agent = liveAgent(ctx, summary.sessionId)
+      await agent.whenIdle()
+      const session = adapter.sessions[0]
+      if (session === undefined) throw new Error('missing fake session')
+      session.config = { ...session.config, model: 'other-model' }
+      await ctx.agentHub.getSessionState(summary.sessionId)
+      session.push({
+        type: 'config',
+        config: session.config,
+        catalog: { models: adapter.models, modes: [], providerOptionsSchema: adapter.providerOptionsSchema },
+      })
+      await waitFor(() => liveAgent(ctx, summary.sessionId).model.current()?.model === 'other-model', 'config event sync')
+      const events = await storedEvents(ctx, summary.sessionId)
+      expect(events.filter(event => event.type === 'model/selection').at(-1)?.data).toMatchObject({ model: 'other-model' })
+    })
+  })
+
+  it('does not let an accepted config snapshot overwrite a later model selection', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.models = [
+      { id: 'fake-model', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'other-model', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'third-model', reasoningEfforts: [], defaultReasoningEffort: null },
+    ]
+    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const summary = await ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
+      const agent = liveAgent(ctx, summary.sessionId)
+      await agent.whenIdle()
+      const session = adapter.sessions[0]
+      if (session === undefined) throw new Error('missing fake session')
+      let applied = false
+      ctx.on('agent-hub/agents-changed', id => { if (id === summary.sessionId) applied = true })
+      session.push({
+        type: 'config',
+        config: { ...session.config, model: 'other-model' },
+        catalog: { models: adapter.models, modes: [], providerOptionsSchema: adapter.providerOptionsSchema },
+      })
+      await Promise.resolve()
+      agent.model.select({ provider: 'agent-hub:fake', model: 'third-model' })
+      await waitFor(() => applied, 'config event applied')
+      const events = await storedEvents(ctx, summary.sessionId)
+      expect(events.filter(event => event.type === 'model/selection').at(-1)?.data).toMatchObject({ model: 'third-model' })
+    })
+  })
+
+  it('resolves default modes, resets to the adapter default, and rejects modes without capability', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.modes = [{ id: 'plan', name: 'Plan' }, { id: 'build', name: 'Build' }]
+    adapter.defaultMode = 'build'
+    adapter.capabilities = { ...adapter.capabilities, configure: true }
+    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const summary = await ctx.agentHub.startAgent({ message: 'default mode', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
+      expect(adapter.launches[0]?.config).toEqual({ mode: null })
+      const initial = await ctx.agentHub.getSessionState(summary.sessionId)
+      expect(initial.capabilities.modes).toBe(true)
+      expect(initial.config.mode).toBe('build')
+      const configured = await ctx.agentHub.configureAgent(summary.sessionId, { mode: 'plan' })
+      expect(configured.mode).toBe('plan')
+      const reset = await ctx.agentHub.configureAgent(summary.sessionId, { mode: null })
+      expect(reset.mode).toBe('build')
+    })
+
+    const noCapacity = new FakeAdapter()
+    noCapacity.modes = [{ id: 'plan', name: 'Plan' }]
+    noCapacity.capabilities = { ...noCapacity.capabilities, modes: false }
+    noCapacity.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    await withCtx(await mount(root, noCapacity), async (ctx) => {
+      await expect(ctx.agentHub.startAgent({ message: 'bad modes', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } }))
+        .rejects.toThrow(/modes capability/)
+    })
+
+    const noModes = new FakeAdapter()
+    noModes.capabilities = { ...noModes.capabilities, modelSwitch: false, configure: true }
+    noModes.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    await withCtx(await mount(root, noModes), async (ctx) => {
+      const summary = await ctx.agentHub.startAgent({ message: 'no modes', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
+      expect(noModes.launches[0]?.config).toEqual({ mode: null })
+      const state = await ctx.agentHub.getSessionState(summary.sessionId)
+      expect(state.capabilities.modes).toBe(false)
+      expect(state.config.mode).toBeUndefined()
+      await expect(ctx.agentHub.configureAgent(summary.sessionId, { mode: 'plan' })).rejects.toThrow(/does not support modes/)
+    })
+  })
+
+  it('rejects an explicit undefined mode in adapter session config', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    adapter.describeConfigHook = (session) => {
+      const config = { ...session.config }
+      Reflect.set(config, 'mode', undefined)
+      return config
+    }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      await expect(ctx.agentHub.startAgent({ message: 'bad mode field', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } }))
+        .rejects.toThrow(/config\.mode/)
+      expect(adapter.sessions[0]?.disposed).toBe(true)
     })
   })
 
@@ -792,8 +1130,8 @@ describe('agent hub: agent hub 适配器与模型', () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
     adapter.models = [
-      { id: 'one' },
-      { id: 'two', reasoningEfforts: [{ id: 'high' }] },
+      { id: 'one', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'two', reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high' },
     ]
     adapter.behavior = (session, _input, _mode, context) => {
       completeTurn(session, context, 'ok')
@@ -869,7 +1207,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
   it('returns only durable cold state and recovers an unavailable saved selection with a fresh selection', async () => {
     const root = await workspaceDir()
     const initialAdapter = new FakeAdapter()
-    initialAdapter.models = [{ id: 'old-model' }]
+    initialAdapter.models = [{ id: 'old-model', reasoningEfforts: [], defaultReasoningEffort: null }]
     initialAdapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
     const first = await mount(root, initialAdapter)
     let sessionId = ''
@@ -883,7 +1221,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
       await first.ctx.fiber.dispose()
     }
     const adapter = new FakeAdapter()
-    adapter.models = [{ id: 'new-model' }]
+    adapter.models = [{ id: 'new-model', reasoningEfforts: [], defaultReasoningEffort: null }]
     adapter.describeCatalogHook = () => {
       throw new Error('cold state must not ask the harness for its catalog')
     }
@@ -929,8 +1267,8 @@ describe('agent hub: agent hub 适配器与模型', () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
     adapter.models = [
-      { id: 'one' },
-      { id: 'two', reasoningEfforts: [{ id: 'high' }] },
+      { id: 'one', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'two', reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high' },
     ]
     adapter.behavior = (session, _input, _mode, context) => {
       completeTurn(session, context, 'ok')
@@ -947,8 +1285,15 @@ describe('agent hub: agent hub 适配器与模型', () => {
         .filter(event => event.type === 'model/selection').length
       const before = await selectionEvents()
       expect(before).toBe(1)
-      agent.model.select({ provider: 'agent-hub:fake', model: 'two', reasoningEffort: brandString<ReasoningEffortId>('high') })
+      agent.model.select({ provider: 'agent-hub:fake', model: 'two' })
       expect(await selectionEvents()).toBe(2)
+      const recorded = (await storedEvents(ctx, summary.sessionId))
+        .filter(event => event.type === 'model/selection').at(-1)?.data
+      expect(recorded).toEqual({
+        provider: 'agent-hub:fake',
+        model: 'two',
+        reasoningEffort: 'high',
+      })
       expect(adapter.sessions.at(-1)?.modelChanges).toEqual([])
       agent.followup(userMessage('switch'))
       await agent.whenIdle()
@@ -1046,7 +1391,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
       type: 'describeCatalog',
       adapterId: 'fake',
       target: { kind: 'caller' },
-      config: {},
+      config: { mode: null },
     }).success).toBe(false)
   })
 
@@ -1065,7 +1410,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
         message: 'bad options',
         runtime: { kind: 'adapter', adapterId: 'fake' },
         target: { kind: 'new-checkout', cwd: root },
-        config: { providerOptions: { missing: true } },
+        config: { mode: null, providerOptions: { missing: true } },
       })).rejects.toThrow(/providerOptions\.missing/)
       expect(ctx.agentHub.listAgents()).toEqual([])
       expect(ctx.agentHub.listCheckouts()).toEqual([])
@@ -1076,7 +1421,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
         message: 'good options',
         runtime: { kind: 'adapter', adapterId: 'fake' },
         target: { kind: 'new-checkout', cwd: root },
-        config: { providerOptions: { fast: false } },
+        config: { mode: null, providerOptions: { fast: false } },
       })
       await liveAgent(ctx, started.sessionId).whenIdle()
     })
@@ -1094,7 +1439,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
         message: 'with empty options',
         runtime: { kind: 'adapter', adapterId: 'fake' },
         target: { kind: 'new-checkout', cwd: root },
-        config: { providerOptions: {} },
+        config: { mode: null, providerOptions: {} },
       })
       withEmptyId = withEmpty.sessionId
       await liveAgent(first.ctx, withEmptyId).whenIdle()
@@ -1105,9 +1450,9 @@ describe('agent hub: agent hub 适配器与模型', () => {
       })
       omittedId = omitted.sessionId
       await liveAgent(first.ctx, omittedId).whenIdle()
-      expect(adapter.launches[0]?.config).toEqual({ providerOptions: {} })
+      expect(adapter.launches[0]?.config).toEqual({ mode: null, providerOptions: {} })
       expect(Object.hasOwn(adapter.launches[0]?.config ?? {}, 'providerOptions')).toBe(true)
-      expect(adapter.launches[1]?.config).toEqual({})
+      expect(adapter.launches[1]?.config).toEqual({ mode: null })
       expect(Object.hasOwn(adapter.launches[1]?.config ?? {}, 'providerOptions')).toBe(false)
     } finally {
       await first.ctx.fiber.dispose()
@@ -1117,11 +1462,11 @@ describe('agent hub: agent hub 适配器与模型', () => {
     const second = await mount(root, secondAdapter)
     try {
       const resumedEmpty = await second.ctx.agents.resume({ resumeSessionId: brandString<SessionId>(withEmptyId) })
-      expect(secondAdapter.launches[0]?.config).toEqual({ providerOptions: {} })
+      expect(secondAdapter.launches[0]?.config).toEqual({ mode: null, providerOptions: {} })
       resumedEmpty.agent.followup(userMessage('resume'))
       await resumedEmpty.agent.whenIdle()
       const resumedOmitted = await second.ctx.agents.resume({ resumeSessionId: brandString<SessionId>(omittedId) })
-      expect(secondAdapter.launches[1]?.config).toEqual({ providerOptions: {} })
+      expect(secondAdapter.launches[1]?.config).toEqual({ mode: null, providerOptions: {} })
       resumedOmitted.agent.followup(userMessage('resume'))
       await resumedOmitted.agent.whenIdle()
     } finally {
@@ -1146,7 +1491,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
         message: 'proto options',
         runtime: { kind: 'adapter', adapterId: 'fake' },
         target: { kind: 'new-checkout', cwd: root },
-        config: { providerOptions },
+        config: { mode: null, providerOptions },
       })
       await liveAgent(ctx, started.sessionId).whenIdle()
       const launched = adapter.launches[0]?.config.providerOptions
@@ -1167,7 +1512,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
       properties: { fast: { type: 'boolean' } },
     }
     adapter.describeCatalogImpl = async request => ({
-      config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: request.config.providerOptions ?? {} },
+      config: { model: 'fake-model', reasoningEffort: null, providerOptions: request.config.providerOptions ?? {} },
       catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
       commands: [],
       skills: [],
@@ -1178,12 +1523,12 @@ describe('agent hub: agent hub 适配器与模型', () => {
         message: 'prefetched catalog',
         runtime: { kind: 'adapter', adapterId: 'fake' },
         target: { kind: 'new-checkout', cwd: root },
-        config: { providerOptions: { fast: true } },
+        config: { mode: null, providerOptions: { fast: true } },
       })
       await liveAgent(ctx, started.sessionId).whenIdle()
       expect(adapter.catalogRequests).toHaveLength(1)
-      expect(adapter.catalogRequests[0]?.config).toEqual({ providerOptions: { fast: true } })
-      expect(adapter.launches[0]?.config).toEqual({ providerOptions: { fast: true } })
+      expect(adapter.catalogRequests[0]?.config).toEqual({ mode: null, providerOptions: { fast: true } })
+      expect(adapter.launches[0]?.config).toEqual({ mode: null, providerOptions: { fast: true } })
     })
   })
 
@@ -1197,7 +1542,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
       properties: { fast: { type: 'boolean' } },
     }
     adapter.describeCatalogImpl = async request => ({
-      config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: request.config.providerOptions ?? {} },
+      config: { model: 'fake-model', reasoningEffort: null, providerOptions: request.config.providerOptions ?? {} },
       catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
       commands: [],
       skills: [],
@@ -1207,7 +1552,7 @@ describe('agent hub: agent hub 适配器与模型', () => {
       await expect(ctx.agentHub.startBlankAgent({
         checkoutId: checkout.id,
         adapterId: 'fake',
-        config: { providerOptions: { missing: true } },
+        config: { mode: null, providerOptions: { missing: true } },
       })).rejects.toThrow(/providerOptions\.missing/)
       expect(adapter.launches).toHaveLength(0)
       expect(ctx.agentHub.listAgents()).toEqual([])

@@ -134,7 +134,7 @@ describe('sessionEntries', () => {
         displayName: 'Fake Harness',
         status: { available: true, warnings: [], info: [] },
         capabilities: {
-          steer: false, modelSwitch: false, resume: false, fork: false, revertConversation: false,
+          steer: false, modelSwitch: false, modes: false, resume: false, fork: false, revertConversation: false,
           streaming: false, timeline: false, externalTools: false, commands: false, skills: false, listSessions: false,
           history: false, configure: false, archive: false, describeCatalog: false,
           inputs: [],

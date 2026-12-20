@@ -1,6 +1,6 @@
 # Adapter SDK 接入参考手册
 
-本文档面向外部 Harness 适配器插件（如 Claude Code、Codex 接入插件）的开发者，说明 `@plusls/dsh-agent-hub` 暴露的公共契约与运行时协作规则。权威类型定义位于 `src/shared/contract.ts`，当前协议版本常量为 `HARNESS_PROTOCOL_VERSION = 2`。
+本文档面向外部 Harness 适配器插件（如 Claude Code、Codex 接入插件）的开发者，说明 `@plusls/dsh-agent-hub` 暴露的公共契约与运行时协作规则。权威类型定义位于 `src/shared/contract.ts`，当前协议版本常量为 `HARNESS_PROTOCOL_VERSION = 4`。
 
 ## 一、包入口与适配器注册
 
@@ -28,7 +28,7 @@ export async function apply(ctx: Context): Promise<void> {
 ```
 
 - **身份规则**：`adapter.type`（实现种类）与 `adapter.id`（注册实例标识）均须匹配 `/^[a-z][a-z0-9-]*$/`。同一实现可按不同配置注册多个实例 `id`。
-- **能力协商**：`adapter.describe()` 申报支持的布尔能力与输入模态（`text`、`image`、`file`），宿主与 `HOST_CAPABILITIES` 取交集并在注册时校验对应方法是否存在（例如 `archive` 必须同时实现 `archive()` 与 `unarchive()`）。
+- **能力协商**：`adapter.describe()` 申报支持的布尔能力与输入模态（`text`、`image`、`file`），宿主与 `HOST_CAPABILITIES` 取交集并在注册时校验对应方法是否存在（例如 `archive` 必须同时实现 `archive()` 与 `unarchive()`）。`modes` 标记 adapter 是否有可选模式概念：为 true 时 `catalog.modes` 非空且 `config.mode` 必须是具体模式 id；为 false 时 `catalog.modes` 为空且 `config.mode` 省略。
 - **创建前目录查询（必备能力）**：每个 adapter 都必须声明 `describeCatalog: true` 并实现 `describeCatalog(request, signal)`，在注册时缺少声明或方法会被拒绝。查询请求包含 `cwd`、可选的 `model`、`reasoningEffort` 与启动配置 `config: { mode, providerOptions? }`，返回 `{ config, catalog, commands, skills }`。草稿阶段使用其中的模型、推理强度与模式渲染 Hub 菜单，并用 `config` 校验默认配置；`providerOptionsSchema`、`commands` 与 `skills` 也随响应返回，供 adapter 自己的客户端和其他消费者使用。`describeCatalog()` 不得留下持久化会话、Hub 会话、恢复句柄或之后会被启动复用的残留；内部可以短暂启动不持久化的进程或探针，但必须在返回前关闭或删除探针会话。目录查询结果应按 adapter 实例、`cwd` 与配置缓存，避免每次打开菜单都重复探测。
 - **状态缓存**：`adapter.status()` 返回 `{ available: true, warnings, info }` 或 `{ available: false, diagnostic, warnings, info }`。`diagnostic` 只在不可用时出现，是阻塞启动与导入的失败原因；`warnings` 是两种状态都可出现的非致命提醒，`info` 是中性的只读结构化展示信息，二者没有内容时返回空数组 `[]`。`info` 的每一项为 `{ label, value, description }`：`label` 为非空字符串；`value` 允许任意字符串（包括空字符串与多行文本），空字符串只是展示内容，不表示缺失；`description` 为非空字符串或 `null`，`null` 明确表示没有补充说明。`info` 按返回顺序展示，不检查 `label` 唯一性，不包含凭据或会话动态状态（当前模型、权限等仍通过 Session 配置与目录获取）。宿主会缓存最近一次状态供常规界面拉取，仅在注册、用户手动刷新、AI 工具查询及启动会话前调用 `status()`。
 
@@ -40,7 +40,8 @@ export async function apply(ctx: Context): Promise<void> {
 - **恢复句柄（`launch.persistence`）**：
   - `read()` 返回 `Promise<HarnessPersistence | null>`，返回 `null` 表示当前会话尚未保存过外部恢复句柄；
   - `write(state)` 保存 `{ version, data }` 句柄（版本须为正整数，`data` 为非 `null` 的 JSON 值）。
-- **配置与实时目录（`session.describe()`）**：返回 `{ config, catalog }`。`config` 中的 `reasoningEffort` 与 `mode` 在未启用或使用默认值时必须显式返回 `null`（不省略为 `undefined`），且当前 `config` 取值必须合法存在于同次返回的 `catalog` 中。
+- **配置与实时目录（`session.describe()`）**：返回 `{ config, catalog }`。`config.model` 必须是当前生效的具体模型 id，且在 `catalog.models` 非空时属于 `catalog.models`。`config.reasoningEffort` 必须与当前模型的推理档位一致：模型有推理档位时必须是该模型支持的具体档位字符串，只有模型没有推理档位概念时才返回 `null`；`catalog.models` 为空时 `config.reasoningEffort` 也必须为 `null`。有模式概念（`capabilities.modes === true`）时 `config.mode` 必须是当前生效的具体模式 id，没有模式概念时省略该字段；启动请求 `launch.config.mode` 必填为 `string | null`，`null` 表示由 adapter 解析默认模式（优先 adapter 实例默认 override，否则取 `catalog.modes` 首个模式），adapter 必须在 `describeCatalog().config.mode` 与 `session.describe().config.mode` 中上报解析后的具体模式。配置修改 `configChanges.mode` 中 `undefined` 表示不修改、`null` 表示重置为默认模式、字符串表示指定模式；没有模式概念的 adapter 拒绝任何模式修改。adapter 主动通过 `config` 事件上报配置变化时，宿主会同时校验并同步模型选择记录、模式、`providerOptions` 与目录。
+- **模型与推理强度目录**：`catalog.models` 中每个模型的 `reasoningEfforts` 与 `defaultReasoningEffort` 均为必填字段；`reasoningEfforts` 为空数组表示该模型没有推理档位概念，此时 `defaultReasoningEffort` 必须为 `null`；`reasoningEfforts` 非空时 `defaultReasoningEffort` 必须是非空字符串，且必须是 `reasoningEfforts` 中的档位 id。调用方创建会话或切换模型时可以省略模型与推理强度：只指定模型、未指定推理强度时，最终生效的 `config.reasoningEffort` 必须等于该模型的 `defaultReasoningEffort`；新建会话（`launch.origin.kind === "create"`）由 adapter 解析默认值并在初始化时由 Hub 校验，已有会话切换模型时 Hub 会把目标模型的 `defaultReasoningEffort` 一并传给 adapter。调用方显式指定推理强度时，adapter 返回的 `config.reasoningEffort` 必须等于指定值。当前模型支持推理档位时 `config.reasoningEffort` 始终是具体档位，模型没有推理档位时才为 `null`；`catalog.models` 为空时同样只允许 `null`。默认模型、默认推理强度与其它实例级配置由 adapter 自己定义和保存，Hub 不解释这些配置，只校验 adapter 最终上报的目录与会话配置。
 - **`providerOptions` 与 `providerOptionsSchema`**：`catalog.providerOptionsSchema` 必填，是 DSH 支持的 JSON Schema 子集且根必须为 `object`，同时出现在 `describeCatalog()` 与 `session.describe().catalog` 中。`config.providerOptions` 和传入的 `configChanges.providerOptions` 都是普通 JSON 对象（值可包含 `null`、嵌套对象和数组），Hub 只按该 schema 做通用校验并原样透传，不解释 key 的业务含义、默认值、缺省或合并语义；这些语义、默认值以及 `providerOptions` 的 UI 由 adapter 自己定义和实现。`hub_inspect_adapter` 会把 `providerOptionsSchema` 与默认配置返回给 agent。草稿阶段 Hub 提供 `agentHub.draft.providerOptions` 这个按 `adapterType` 匹配的 keyed 客户端插槽，客户端入口只导出插槽常量 `HUB_DRAFT_PROVIDER_OPTIONS_SLOT` 与参数类型 `DraftProviderOptionsOwnerProps`。adapter 客户端插件注册自己的组件，从 owner props 读取当前草稿、`catalog.providerOptionsSchema` 与 `providerOptions`，并通过 `updateProviderOptions` 写入；Hub 负责校验、保存并让后续 `describeCatalog()` 与正式会话启动使用最新草稿配置。没有插件贡献时草稿输入区不显示额外控件，只使用目录返回的默认配置。
 - **命令与 skill 暴露范围**：adapter 会话只暴露 adapter 自己通过目录声明的命令与 skill；DSH 宿主命令和 DSH 客户端斜杠命令在 adapter 会话与 adapter 草稿中不暴露、也不执行。adapter 草稿阶段的斜杠命令暂不执行；正式 adapter 会话中，adapter 声明的命令和 skill 仍按普通 DSH 命令方式出现并作为 command 输入交给 adapter。
 - **工作目录约定**：`launch.cwd` 为本次会话启动目录。若外部进程在运行中自行切换了工作目录，应发出 `{ type: "cwd", cwd }` 事件以便宿主同步更新工作目录投影。

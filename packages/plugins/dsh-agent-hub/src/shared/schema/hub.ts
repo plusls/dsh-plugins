@@ -192,7 +192,7 @@ const hubSessionStateBaseFields = {
   adapterId: nonEmptyStringSchema,
   selection: z.strictObject({
     model: nonEmptyStringSchema,
-    /** reasoningEffort 为 null 表示未启用或使用模型默认推理强度。 */
+    /** reasoningEffort 为 null 仅表示当前模型没有推理档位概念。 */
     reasoningEffort: nonEmptyStringSchema.nullable(),
   }),
   config: configStateSchema,

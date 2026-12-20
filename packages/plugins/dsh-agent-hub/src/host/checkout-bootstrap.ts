@@ -16,7 +16,7 @@ import {
 } from './session-lifecycle-support.ts'
 import type { RegisterCheckoutOptions } from './checkout-manager.ts'
 import type { HubRelations } from './relations.ts'
-import { readStoredSession } from './session-snapshot.ts'
+import { readHubSession } from './session-read.ts'
 
 export interface CheckoutBootstrapDeps {
   readonly ctx: Context
@@ -62,7 +62,7 @@ export async function runCheckoutBootstrap(deps: CheckoutBootstrapDeps): Promise
     if (deps.ctx.sessions.get(header.id) === undefined && eventCounts.get(sessionId) === 0) continue
     let loaded: { readonly events: readonly SessionEvent[] }
     try {
-      loaded = await readStoredSession(deps.ctx, header.id)
+      loaded = await readHubSession(deps.ctx, header.id)
     } catch (error: unknown) {
       deps.ctx.logger.warn('agentHub: reading session metadata failed for ' + sessionId + ': '
         + (error instanceof Error ? error.message : String(error)))

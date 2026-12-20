@@ -22,12 +22,13 @@ function selectionFromHeaderEvent(event: SessionEvent<'request/header'>): ModelS
 export class HubModel implements Model {
   private lastUsed: ModelSelection | null = null
   private pending: ModelSelection | null = null
+  private requested = false
 
   constructor(
     private readonly session: Session,
     events: readonly SessionEvent[],
     private readonly options: AgentOptions,
-    private readonly validate: (selection: ModelSelection) => void,
+    private readonly resolve: (selection: ModelSelection) => ModelSelection,
   ) {
     for (const event of events) {
       if (event.type === 'model/selection') {
@@ -52,13 +53,27 @@ export class HubModel implements Model {
     return undefined
   }
 
+  /** 调用方已通过 model.select 指定下一步选择，但 adapter 尚未确认生效。 */
+  get hasPendingSelection(): boolean {
+    return this.requested
+  }
+
   select(selection: Readonly<ModelSelection>): void {
-    const next = this.normalize(selection)
+    const next = this.resolve(this.normalize(selection))
     const recorded = this.pending ?? this.lastUsed
     if (sameSelection(recorded, next)) return
-    this.validate(next)
     this.session.append('model/selection', next)
     this.pending = next
+    this.requested = true
+  }
+
+  /** adapter 主动上报的生效选择：目录已在接受配置时校验，不要求 modelSwitch 能力。 */
+  recordReported(selection: Readonly<ModelSelection>): void {
+    const next = this.normalize(selection)
+    const recorded = this.pending ?? this.lastUsed
+    if (!sameSelection(recorded, next)) this.session.append('model/selection', next)
+    this.pending = next
+    this.requested = false
   }
 
   /** 初始选择由打开后的会话目录推导，调用方已完成目录校验。 */
@@ -66,6 +81,7 @@ export class HubModel implements Model {
     const next = this.normalize(selection)
     this.session.append('model/selection', next)
     this.pending = next
+    this.requested = false
   }
 
   private normalize(selection: Readonly<ModelSelection>): ModelSelection {

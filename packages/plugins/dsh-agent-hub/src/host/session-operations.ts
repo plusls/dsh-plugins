@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { SessionSeq, type SessionEvent, type SessionHeader, type SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
+import { SessionSeq, type SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
 import type { AdapterRegistry } from './adapter-registry.ts'
 import type { HubAgent, HubRuntimeChangeRequest } from './agent.ts'
 import type { CheckoutManager } from './checkout-manager.ts'
@@ -22,7 +22,7 @@ import type { HubRelations } from './relations.ts'
 import type { HubLiveAgentSummary, HubSessionState, HubTargetLocation } from '../shared/schema/hub.ts'
 import type { CheckoutRecord } from '../shared/schema/storage.ts'
 import { sessionRuntimeOfRecord } from './session-runtime.ts'
-import { readStoredSession } from './session-snapshot.ts'
+import { readHubSession } from './session-read.ts'
 import { sessionDirectoryFrom } from './session-directory.ts'
 import {
   canonicalExistingDirectory,
@@ -40,8 +40,8 @@ import {
 } from './session-lifecycle-support.ts'
 import {
   applyNativeSessionTitle,
-  nativePermissionMode,
   nativeSelectionFromEvents,
+  permissionPresetFromEvents,
   permissionPresetServiceOf,
   resolveNativeAgent,
   resolveNativeModelSelection,
@@ -241,9 +241,9 @@ export class SessionOperations {
     archived: boolean,
   ): Promise<AgentSnapshot | undefined> {
     const id = brandString<SessionId>(sessionId)
-    let stored: Awaited<ReturnType<typeof readStoredSession>>
+    let stored: Awaited<ReturnType<typeof readHubSession>>
     try {
-      stored = await readStoredSession(this.ctx, id)
+      stored = await readHubSession(this.ctx, id)
     } catch (error: unknown) {
       this.ctx.logger.warn('agentHub: failed to read stored session ' + sessionId + ': '
         + (error instanceof Error ? error.message : String(error)))
@@ -252,7 +252,7 @@ export class SessionOperations {
     const selection = runtime.kind === 'dsh'
       ? nativeSelectionFromEvents(stored.events)
       : recordedSelection(stored.events)
-    const header = stored.data.header
+    const header = stored.header
     const title = titleOfEvents(stored.events)
     const cwd = sessionDirectoryFrom(this.ctx.get('workingDirectory'), header, stored.events) ?? checkout.path
     const createdBy = this.deps.relations.birthOf(sessionId)?.creatorSessionId
@@ -283,29 +283,21 @@ export class SessionOperations {
       return await this.nativeSessionDetails(sessionId, id, checkout)
     }
     const live = this.deps.publisher.hubAgent(id)
-    let events: readonly SessionEvent[]
-    let header: SessionHeader
-    let adapterId: string
-    let status: SessionSnapshot['status']
-    if (live !== undefined) {
-      events = live.session.snapshotEvents()
-      header = live.session.header
-      adapterId = runtime.adapterId
-      status = live.status
-    } else {
-      const stored = await readStoredSession(this.ctx, id)
-      events = stored.events
-      header = stored.data.header
-      adapterId = runtime.adapterId
-      status = 'cold'
-    }
-    const selection = recordedSelection(events) ?? (live === undefined ? undefined : live.model.current())
+    const snapshot = readHubSession(this.ctx, id)
+    const adapterId = runtime.adapterId
+    const status: SessionSnapshot['status'] = live === undefined ? 'cold' : live.status
+    const liveSelection = live?.model.current()
+    const liveCwd = live?.currentWorkingDirectory()
+    const adapterConfig = this.deps.relations.adapterConfigOf(sessionId)
+    const archived = this.isSessionArchived(sessionId, checkout)
+    const createdBy = this.deps.relations.birthOf(sessionId)?.creatorSessionId
+    const stored = await snapshot
+    const events = stored.events
+    const header = stored.header
+    const selection = recordedSelection(events) ?? liveSelection
     if (selection === undefined) throw new Error('session has no recorded model selection')
     const title = titleOfEvents(events)
-    const createdBy = this.deps.relations.birthOf(sessionId)?.creatorSessionId
-    const cwd = live === undefined
-      ? sessionDirectoryFrom(this.ctx.get('workingDirectory'), header, events) ?? checkout.path
-      : live.currentWorkingDirectory()
+    const cwd = liveCwd ?? (sessionDirectoryFrom(this.ctx.get('workingDirectory'), header, events) ?? checkout.path)
     return {
       runtime: 'adapter',
       sessionId,
@@ -314,11 +306,11 @@ export class SessionOperations {
       checkoutId: checkout.id,
       cwd,
       status,
-      archived: this.isSessionArchived(sessionId, checkout),
+      archived,
       createdBy: createdBy ?? null,
       createdAt: header.createdAt,
       updatedAt: lastEventTime(events) ?? header.createdAt,
-      config: configView(this.deps.relations.adapterConfigOf(sessionId), selection),
+      config: configView(adapterConfig, selection),
     }
   }
 
@@ -329,26 +321,29 @@ export class SessionOperations {
   ): Promise<SessionSnapshot> {
     const liveAgent = this.ctx.agents.get(id)
     const liveSession = this.ctx.sessions.get(id)
-    let events: readonly SessionEvent[]
-    let header: SessionHeader
-    let status: SessionSnapshot['status']
-    const session = liveSession ?? liveAgent?.session
-    if (session !== undefined) {
-      events = session.snapshotEvents()
-      header = session.header
-      status = liveAgent === undefined ? 'cold' : liveAgent.status
-    } else {
-      const stored = await readStoredSession(this.ctx, id)
-      events = stored.events
-      header = stored.data.header
-      status = 'cold'
-    }
     const liveSessionForRead = liveSession ?? liveAgent?.session
-    const selection = liveAgent?.model.current() ?? nativeSelectionFromEvents(events)
-    const mode = nativePermissionMode(this.ctx, liveSessionForRead, events)
-    const title = titleOfEvents(events)
+    const workingDirectory = this.ctx.get('workingDirectory')
+    const snapshot = readHubSession(this.ctx, id)
+    const status: SessionSnapshot['status'] = liveAgent === undefined ? 'cold' : liveAgent.status
+    const liveSelection = liveAgent?.model.current()
+    const presets = permissionPresetServiceOf(this.ctx)
+    const liveMode = liveSessionForRead !== undefined && presets !== undefined
+      ? presets.current(liveSessionForRead)
+      : undefined
+    const liveCwd = liveSessionForRead !== undefined && workingDirectory !== undefined
+      ? workingDirectory.get(liveSessionForRead)
+      : undefined
+    const archived = this.isSessionArchived(sessionId, checkout)
     const createdBy = this.deps.relations.birthOf(sessionId)?.creatorSessionId
-    const cwd = sessionDirectoryFrom(this.ctx.get('workingDirectory'), header, events, liveSessionForRead) ?? checkout.path
+    const stored = await snapshot
+    const events = stored.events
+    const header = stored.header
+    const selection = liveSelection ?? nativeSelectionFromEvents(events)
+    const mode = liveSessionForRead !== undefined && presets !== undefined
+      ? liveMode
+      : permissionPresetFromEvents(events)
+    const title = titleOfEvents(events)
+    const cwd = liveCwd ?? (sessionDirectoryFrom(workingDirectory, header, events, liveSessionForRead) ?? checkout.path)
     return {
       runtime: 'dsh',
       sessionId,
@@ -357,7 +352,7 @@ export class SessionOperations {
       checkoutId: checkout.id,
       cwd,
       status,
-      archived: this.isSessionArchived(sessionId, checkout),
+      archived,
       createdBy: createdBy ?? null,
       createdAt: header.createdAt,
       updatedAt: lastEventTime(events) ?? header.createdAt,
@@ -383,7 +378,7 @@ export class SessionOperations {
       beforeSeq = options.beforeSeq
     }
     const id = brandString<SessionId>(sessionId)
-    const { events } = await readStoredSession(this.ctx, id)
+    const { events } = await readHubSession(this.ctx, id)
     const entries = selectActivity(projectActivity(events), {
       limit,
       ...beforeSeq === undefined ? {} : { beforeSeq },
@@ -509,11 +504,9 @@ export class SessionOperations {
 
   private async sessionTitleById(sessionId: string): Promise<string | null> {
     const id = brandString<SessionId>(sessionId)
-    const live = this.ctx.sessions.get(id)
-    if (live !== undefined) return titleOfEvents(live.snapshotEvents())
     try {
-      const data = await this.ctx.sessionData.open(id, { mode: 'read' })
-      return titleOfEvents(await data.readEvents())
+      const { events } = await readHubSession(this.ctx, id)
+      return titleOfEvents(events)
     } catch {
       return null
     }
@@ -722,7 +715,7 @@ export class SessionOperations {
     if (runtime.kind !== 'adapter') {
       throw new HubSessionNotFoundError('session is not an Agent Hub adapter session: ' + sessionId)
     }
-    const { events } = await readStoredSession(this.ctx, id)
+    const { events } = await readHubSession(this.ctx, id)
     const boundCheckout = requireSessionCheckout(this.deps.relations, sessionId)
     const entry = this.deps.adapters.require(runtime.adapterId)
     const selection = recordedSelection(events)

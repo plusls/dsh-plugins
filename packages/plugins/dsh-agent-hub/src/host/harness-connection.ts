@@ -144,7 +144,7 @@ export class HarnessConnection {
         ...launchSelection?.model === undefined ? {} : { model: launchSelection.model },
         ...launchSelection?.reasoningEffort === undefined ? {} : { reasoningEffort: launchSelection.reasoningEffort },
         config: {
-          ...launchConfig.mode === undefined ? {} : { mode: launchConfig.mode },
+          mode: launchConfig.mode,
           ...launchConfig.providerOptions === undefined ? {} : { providerOptions: launchConfig.providerOptions },
         },
         origin,
@@ -158,7 +158,7 @@ export class HarnessConnection {
       try {
         if (this.host.isDisposed()) throw new Error(`agent ${this.host.agentId} disposed while opening harness`)
         validateSession(harness, this.capabilities)
-        const info = validateSessionInfo(await harness.describe())
+        const info = validateSessionInfo(await harness.describe(), this.capabilities)
         validateLaunchConfigAgainstCatalog(launchConfig, info.catalog, 'launch config')
         this.harness = harness
         await this.host.acceptSessionInfo(info)
@@ -187,19 +187,19 @@ export class HarnessConnection {
   }
 
   async describe(): Promise<HarnessSessionInfo> {
-    return validateSessionInfo(await this.requireHarness().describe())
+    return validateSessionInfo(await this.requireHarness().describe(), this.capabilities)
   }
 
   async setModel(model: string, reasoningEffort?: string): Promise<HarnessSessionInfo> {
     const harness = this.requireHarness()
     if (harness.setModel === undefined) throw new Error('adapter session has no setModel method')
-    return validateSessionInfo(await harness.setModel(model, reasoningEffort))
+    return validateSessionInfo(await harness.setModel(model, reasoningEffort), this.capabilities)
   }
 
   async configure(changes: HarnessConfigChanges): Promise<HarnessSessionInfo> {
     const harness = this.requireHarness()
     if (harness.configure === undefined) throw new Error('adapter session has no configure method')
-    return validateSessionInfo(await harness.configure(changes))
+    return validateSessionInfo(await harness.configure(changes), this.capabilities)
   }
 
   private async consume(harness: HarnessSession): Promise<void> {

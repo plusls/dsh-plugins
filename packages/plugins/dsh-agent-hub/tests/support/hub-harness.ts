@@ -15,6 +15,7 @@ import LlmRuntime from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { SessionQueryEngine, type SessionEventSearchPage, type SessionEventSearchRequest, type SessionSearchExecContext, type SessionSearchHit, type SessionSearchPage, type SessionSearchRequest } from '@deepseek-ai/dsh-session-query'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
@@ -206,20 +207,22 @@ export class FakeSession implements HarnessSession {
   ) {
     const providerOptions = launch.config.providerOptions
     const selectedModel = launch.model ?? owner.models[0]?.id ?? owner.defaultModel
+    const mode = owner.modes.length === 0
+      ? undefined
+      : launch.config.mode ?? owner.defaultMode ?? owner.modes[0]?.id
     this.config = {
       providerOptions: { ...providerOptions },
       model: selectedModel,
-      reasoningEffort: launch.reasoningEffort ?? null,
-      mode: launch.config.mode ?? null,
+      reasoningEffort: launch.reasoningEffort ?? owner.defaultEffortFor(selectedModel),
+      ...mode === undefined ? {} : { mode },
     }
     if (owner.capabilities.modelSwitch === true && !owner.omitSessionMethods.includes('setModel')) {
       this.setModel = async (model, reasoningEffort) => {
         this.modelChanges.push({ model, reasoningEffort })
         this.config = {
-          providerOptions: this.config.providerOptions,
+          ...this.config,
           model,
-          reasoningEffort: reasoningEffort ?? null,
-          mode: this.config.mode,
+          reasoningEffort: reasoningEffort ?? owner.defaultEffortFor(model),
         }
         return this.sessionInfo()
       }
@@ -240,11 +243,19 @@ export class FakeSession implements HarnessSession {
   }
 
   configWith(changes: HarnessConfigChanges): HarnessConfigState {
+    const mode = this.owner.modes.length === 0
+      ? undefined
+      : changes.mode === undefined
+        ? this.config.mode
+        : changes.mode === null
+          ? this.owner.defaultMode ?? this.owner.modes[0]?.id
+          : changes.mode
     return {
+      ...this.config,
       providerOptions: changes.providerOptions ?? this.config.providerOptions,
       model: this.config.model,
       reasoningEffort: this.config.reasoningEffort,
-      mode: changes.mode === undefined ? this.config.mode : changes.mode,
+      ...mode === undefined ? {} : { mode },
     }
   }
 
@@ -318,9 +329,10 @@ export class FakeAdapter implements HarnessAdapter {
     externalTools: true,
     describeCatalog: true,
   }
-  models: HarnessModel[] = [{ id: 'fake-model', reasoningEfforts: [{ id: 'low' }, { id: 'high' }] }]
+  models: HarnessModel[] = [{ id: 'fake-model', reasoningEfforts: [], defaultReasoningEffort: null }]
   defaultModel = 'fake-model'
   modes: HarnessMode[] = []
+  defaultMode?: string
   providerOptionsSchema: ProviderOptionsSchema = { type: 'object', additionalProperties: true }
   commandList: HarnessCommand[] = []
   skillList: HarnessSkill[] = []
@@ -344,19 +356,18 @@ export class FakeAdapter implements HarnessAdapter {
   listSessions?: (request: HarnessListSessionsRequest) => Promise<readonly HarnessSessionSummary[]>
   readonly catalogRequests: HarnessCatalogRequest[] = []
   readonly catalogSignals: AbortSignal[] = []
-  private modeFallback(): string | null {
-    return this.modes[0]?.id ?? null
-  }
   describeCatalog: (request: HarnessCatalogRequest, signal: AbortSignal) => Promise<HarnessCatalogInfo> = async (request) => {
     const modelId = request.model ?? this.defaultModel
     const model = this.models.find(candidate => candidate.id === modelId) ?? this.models[0]
     const reasoningEffort = request.reasoningEffort ?? model?.defaultReasoningEffort ?? null
-    const mode = request.config.mode ?? this.modeFallback()
+    const mode = request.config.mode === null
+      ? (this.defaultMode ?? this.modes[0]?.id)
+      : request.config.mode
     return {
       config: {
         model: model?.id ?? (request.model ?? this.defaultModel),
         reasoningEffort,
-        mode,
+        ...mode === undefined ? {} : { mode },
         providerOptions: request.config.providerOptions ?? {},
       },
       catalog: {
@@ -421,12 +432,16 @@ export class FakeAdapter implements HarnessAdapter {
 
   async status(): Promise<HarnessStatus> { return this.statusValue }
 
+  defaultEffortFor(modelId: string): string | null {
+    return this.models.find(model => model.id === modelId)?.defaultReasoningEffort ?? null
+  }
+
   async describe(): Promise<HarnessAdapterInfo> {
     this.syncOptionalMethods()
     return {
       protocolVersion: this.protocolVersion,
       displayName: 'Fake',
-      capabilities: this.capabilities,
+      capabilities: { ...this.capabilities, modes: this.capabilities.modes ?? this.modes.length > 0 },
     }
   }
 
@@ -790,10 +805,28 @@ export async function mount(root: string, adapter?: FakeAdapter, options: MountO
   if (options.connection !== undefined) ctx.provide('connection', options.connection)
   TestWorkspaceRegistryService.provide(ctx, options.workspaceRegistry ?? defaultWorkspaceRegistry())
   if (options.prepare !== undefined) await options.prepare(ctx)
+  if (ctx.get('sessionQuery') === undefined) await ctx.plugin(TestSessionQuery)
   await ctx.plugin(AgentHubPlugin, { path: join(root, 'agent-hub.sqlite') })
   if (!isHostTestContext(ctx)) throw new Error('Agent Hub service was not mounted')
   if (adapter !== undefined) await ctx.agentHub.registerAdapter(adapter)
   return { ctx, adapter }
+}
+
+/** Hub 测试只需要 sessionQuery 的 live-first 读取；全文搜索由真实 SQLite 后端提供。 */
+class TestSessionQuery extends SessionQueryEngine {
+  override async searchSessions(
+    _request: SessionSearchRequest,
+    _exec?: SessionSearchExecContext,
+  ): Promise<SessionSearchPage<SessionSearchHit>> {
+    throw new Error('sessionQuery search is not available in Hub tests')
+  }
+
+  override async searchEvents(
+    _request: SessionEventSearchRequest,
+    _exec?: SessionSearchExecContext,
+  ): Promise<SessionEventSearchPage> {
+    throw new Error('sessionQuery search is not available in Hub tests')
+  }
 }
 
 export async function workspaceDir(): Promise<string> {

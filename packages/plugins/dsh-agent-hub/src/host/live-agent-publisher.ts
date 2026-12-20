@@ -127,7 +127,7 @@ export class LiveAgentPublisher {
       ...input.data === undefined ? { meta } : { data: input.data },
       origin: input.origin,
       ...config === undefined ? {} : { initialConfig: config },
-      initialLaunchConfig: input.config ?? {},
+      initialLaunchConfig: input.config ?? { mode: null },
       ...input.initialCatalog === undefined ? {} : { initialCatalog: input.initialCatalog },
       ...input.initialPersistence === undefined ? {} : { initialPersistence: input.initialPersistence },
       ...input.handshakePersistence === undefined ? {} : { handshakePersistence: input.handshakePersistence },

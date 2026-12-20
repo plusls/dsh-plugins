@@ -21,6 +21,7 @@ export type HarnessInputKind = z.infer<typeof inputKindSchema>
 const capabilityFlagShape = {
   steer: z.boolean().optional(),
   modelSwitch: z.boolean().optional(),
+  modes: z.boolean().optional(),
   resume: z.boolean().optional(),
   fork: z.boolean().optional(),
   revertConversation: z.boolean().optional(),
@@ -53,6 +54,7 @@ export type HarnessCapabilityRequest = z.infer<typeof capabilityRequestSchema>
 export const capabilitiesSchema = z.strictObject({
   steer: z.boolean(),
   modelSwitch: z.boolean(),
+  modes: z.boolean(),
   resume: z.boolean(),
   fork: z.boolean(),
   revertConversation: z.boolean(),
@@ -108,17 +110,22 @@ export const modelSchema = z.strictObject({
   description: z.string().optional(),
   contextWindow: positiveIntegerSchema.optional(),
   inputModalities: z.array(modalitySchema).optional(),
-  reasoningEfforts: z.array(reasoningEffortSchema).optional(),
-  defaultReasoningEffort: nonEmptyStringSchema.optional(),
+  reasoningEfforts: z.array(reasoningEffortSchema),
+  defaultReasoningEffort: nonEmptyStringSchema.nullable(),
 }).superRefine((model, context) => {
-  const efforts = model.reasoningEfforts ?? []
+  const efforts = model.reasoningEfforts
   for (const [index, effort] of efforts.entries()) {
     if (efforts.findIndex(candidate => candidate.id === effort.id) !== index) {
       context.addIssue({ code: 'custom', path: ['reasoningEfforts', index, 'id'], message: 'duplicate reasoning effort ' + JSON.stringify(effort.id) })
     }
   }
-  if (model.defaultReasoningEffort !== undefined
-    && !efforts.some(effort => effort.id === model.defaultReasoningEffort)) {
+  if (efforts.length === 0) {
+    if (model.defaultReasoningEffort !== null) {
+      context.addIssue({ code: 'custom', path: ['defaultReasoningEffort'], message: 'model without reasoning efforts requires a null default reasoning effort' })
+    }
+  } else if (model.defaultReasoningEffort === null) {
+    context.addIssue({ code: 'custom', path: ['defaultReasoningEffort'], message: 'model with reasoning efforts requires a default reasoning effort' })
+  } else if (!efforts.some(effort => effort.id === model.defaultReasoningEffort)) {
     context.addIssue({ code: 'custom', path: ['defaultReasoningEffort'], message: 'default reasoning effort is not advertised by the model' })
   }
 })
@@ -166,10 +173,10 @@ export const providerOptionsValueSchema: z.ZodType<HarnessProviderOptions> = z.c
 
 export const configStateSchema = z.strictObject({
   model: nonEmptyStringSchema,
-  /** reasoningEffort 为 null 表示未启用或使用模型默认推理强度。 */
+  /** reasoningEffort 为 null 仅表示当前模型没有推理档位概念；模型有档位时必须是具体档位。 */
   reasoningEffort: nonEmptyStringSchema.nullable(),
-  /** mode 为 null 表示使用 adapter 默认模式。 */
-  mode: nonEmptyStringSchema.nullable(),
+  /** 有模式概念时是具体模式 id；adapter 没有模式概念时省略，不允许显式 undefined。 */
+  mode: nonEmptyStringSchema.exactOptional(),
   providerOptions: providerOptionsValueSchema,
 })
 export type HarnessConfigState = z.infer<typeof configStateSchema>
@@ -189,7 +196,8 @@ export const configChangesSchema = z.strictObject({
 export type HarnessConfigChanges = z.infer<typeof configChangesSchema>
 
 export const launchConfigSchema = z.strictObject({
-  mode: nonEmptyStringSchema.optional(),
+  /** mode 为 null 表示让 adapter 解析默认模式；启动配置中必填。 */
+  mode: z.union([nonEmptyStringSchema, z.null()]),
   providerOptions: providerOptionsValueSchema.optional(),
 })
 export type HarnessLaunchConfig = z.infer<typeof launchConfigSchema>

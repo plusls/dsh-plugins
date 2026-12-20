@@ -36,14 +36,14 @@ describe('agent hub: agent hub 会话生命周期', () => {
       properties: { fast: { type: 'boolean' } },
     }
     adapter.describeCatalogImpl = async request => ({
-      config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: request.config.providerOptions ?? {} },
+      config: { model: 'fake-model', reasoningEffort: 'low', providerOptions: request.config.providerOptions ?? {} },
       catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
       commands: [],
       skills: [],
     })
     adapter.models = [
-      { id: 'fake-model', reasoningEfforts: [{ id: 'low' }, { id: 'high' }] },
-      { id: 'other-model' },
+      { id: 'fake-model', reasoningEfforts: [{ id: 'low' }, { id: 'high' }], defaultReasoningEffort: 'low' },
+      { id: 'other-model', reasoningEfforts: [], defaultReasoningEffort: null },
     ]
     const parentHandle: HarnessPersistence = { version: 1, data: { native: 'parent' } }
     const childHandle: HarnessPersistence = { version: 1, data: { native: 'child' } }
@@ -70,7 +70,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
         fork: true,
         callerSessionId: parent.sessionId,
         message: 'bad fork options',
-        config: { providerOptions: { missing: true } },
+        config: { mode: null, providerOptions: { missing: true } },
       })).rejects.toThrow(/providerOptions\.missing/)
       expect(adapter.launches).toHaveLength(launchesBeforeInvalidFork)
       const child = await ctx.agentHub.startAgent({

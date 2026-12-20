@@ -1,15 +1,16 @@
 /** Hub Session 的 composer 模型与推理强度选择器；只在该 Session 为 Hub 时替换原生模型槽。 */
 
 import { useState, type ReactNode } from 'react'
+import {
+  IconCheckOutlineRegular,
+  IconChevronDownOutlineRegular,
+  Menu,
+  type MenuEntry,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { InputControlOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { HarnessModel } from '../shared/contract.ts'
 import { selectHubModel } from './api.ts'
-import {
-  ComposerMenu,
-  type ComposerMenuSection,
-  type ComposerSelectOption,
-} from './ComposerSelect.tsx'
 import { COMPOSER_STYLES } from './styles.ts'
 import { draftOfSession, useHubStateSnapshot } from './hub-data.ts'
 import { configureDraftSession } from './draft-session.ts'
@@ -27,10 +28,29 @@ interface ModelSelectionRequest {
   readonly reasoningEffort?: string
 }
 
-/** 切模型时优先使用目标模型的默认推理强度；未声明默认时交给 adapter 决定。 */
-function modelSelectionFor(target: HarnessModel | undefined, model: string): ModelSelectionRequest {
-  if (target?.defaultReasoningEffort === undefined) return { model }
-  return { model, reasoningEffort: target.defaultReasoningEffort }
+/** 切模型时使用目标模型的默认推理强度；模型没有推理档位时不传。 */
+function modelSelectionFor(target: HarnessModel, model: string): ModelSelectionRequest {
+  return target.defaultReasoningEffort === null
+    ? { model }
+    : { model, reasoningEffort: target.defaultReasoningEffort }
+}
+
+function menuRowLabel(title: string, value: string): ReactNode {
+  return (
+    <span className='ahb-menuRow'>
+      <span>{title}</span>
+      <span className='ahb-menuRowValue'>{value}</span>
+    </span>
+  )
+}
+
+function menuOptionLabel(label: string, description: string | undefined, selected: boolean): ReactNode {
+  return (
+    <span className='ahb-menuOption' title={description}>
+      <span className='ahb-menuOptionLabel'>{label}</span>
+      {selected ? <IconCheckOutlineRegular size={14} className='ahb-menuOptionCheck' /> : null}
+    </span>
+  )
 }
 
 export function HubModelSelect(props: HubModelSelectProps): ReactNode {
@@ -41,6 +61,7 @@ export function HubModelSelect(props: HubModelSelectProps): ReactNode {
   const { session, error, setError, loading } = useHubSessionState(sessionId, draftAdapter === undefined)
   const draftCatalog = useDraftCatalog(sessionId, draftAdapter)
   const [busy, setBusy] = useState(false)
+  const [open, setOpen] = useState(false)
   const [draftErrorState, setDraftErrorState] = useState<string | undefined>(undefined)
 
   const change = async (selection: ModelSelectionRequest): Promise<void> => {
@@ -96,77 +117,74 @@ export function HubModelSelect(props: HubModelSelectProps): ReactNode {
     )
   }
   const efforts = current?.reasoningEfforts ?? []
-  const defaultEffort = current?.defaultReasoningEffort
-  const selectedEffort = draftAdapter !== undefined ? draftAdapter.config?.reasoningEffort ?? null : session!.selection.reasoningEffort
-  const effectiveEffort = selectedEffort ?? defaultEffort
-  const effortLabel = efforts.length === 0
+  const effectiveEffort = draftAdapter !== undefined
+    ? draftAdapter.config?.reasoningEffort ?? current?.defaultReasoningEffort ?? null
+    : session!.selection.reasoningEffort ?? current?.defaultReasoningEffort ?? null
+  const effortLabel = efforts.length === 0 || effectiveEffort === null
     ? undefined
-    : effectiveEffort === undefined
-      ? t('reasoningDefault')
-      : efforts.find(effort => effort.id === effectiveEffort)?.name ?? effectiveEffort
+    : efforts.find(effort => effort.id === effectiveEffort)?.name ?? effectiveEffort
   const disabled = busy || locked
-  const modelOptions: readonly ComposerSelectOption<string | null>[] = [
-    ...current === undefined ? [{ value: currentId, label: currentId }] : [],
-    ...models.map(model => ({
-      value: model.id,
-      label: model.name ?? model.id,
-      ...model.description === undefined ? {} : { title: model.description },
-    })),
+  const modelItems: readonly MenuEntry[] = models.map(model => ({
+    id: 'model:' + model.id,
+    label: menuOptionLabel(model.name ?? model.id, model.description, model.id === currentId),
+  }))
+  const effortItems: readonly MenuEntry[] = efforts.map(effort => ({
+    id: 'effort:' + effort.id,
+    label: menuOptionLabel(effort.name ?? effort.id, effort.description, effort.id === effectiveEffort),
+  }))
+  const rootItems: readonly MenuEntry[] = [
+    { id: 'pane:model', label: menuRowLabel(t('model'), currentLabel), submenu: modelItems },
+    ...efforts.length === 0 ? [] : [{
+      id: 'pane:effort',
+      label: menuRowLabel(t('reasoningEffort'), effortLabel ?? ''),
+      submenu: effortItems,
+    }],
   ]
-  const effortOptions: readonly ComposerSelectOption<string | null>[] = [
-    // value 为 null 表示使用模型默认推理强度。
-    ...defaultEffort === undefined ? [{ value: null, label: t('reasoningDefault') }] : [],
-    ...efforts.map(effort => ({
-      value: effort.id,
-      label: effort.name ?? effort.id,
-      ...effort.description === undefined ? {} : { title: effort.description },
-    })),
-    ...selectedEffort !== null && !efforts.some(effort => effort.id === selectedEffort)
-      ? [{ value: selectedEffort, label: selectedEffort, disabled: true }]
-      : [],
-  ]
-  /** null 表示使用模型默认推理强度。 */
-  const effortValue: string | null = effectiveEffort ?? null
-  const modelSection: ComposerMenuSection<string | null> = {
-    id: 'model',
-    label: t('model'),
-    value: currentId,
-    options: modelOptions,
-    onSelect: (next) => {
-      if (next === null) return
-      void change(modelSelectionFor(models.find(model => model.id === next), next))
-    },
-  }
-  const effortSection: ComposerMenuSection<string | null> | undefined = efforts.length === 0
-    ? undefined
-    : {
-      id: 'effort',
-      label: t('reasoningEffort'),
-      value: effortValue,
-      options: effortOptions,
-      onSelect: (next) => {
-        void change(next === null
-          ? { model: currentId }
-          : { model: currentId, reasoningEffort: next })
-      },
+  const handleSelect = (id: string): void => {
+    setOpen(false)
+    if (id.startsWith('model:')) {
+      const nextId = id.slice('model:'.length)
+      if (nextId === currentId) return
+      const target = models.find(model => model.id === nextId)
+      if (target === undefined) return
+      void change(modelSelectionFor(target, nextId))
+      return
     }
-  const sections: readonly ComposerMenuSection<string | null>[] = effortSection === undefined
-    ? [modelSection]
-    : [modelSection, effortSection]
+    if (id.startsWith('effort:')) {
+      const nextId = id.slice('effort:'.length)
+      if (nextId === effectiveEffort) return
+      void change({ model: currentId, reasoningEffort: nextId })
+    }
+  }
   const ariaLabel = effortLabel === undefined
     ? t('model') + ': ' + currentLabel
     : t('model') + ': ' + currentLabel + ', ' + t('reasoningEffort') + ': ' + effortLabel
+  const trigger = (
+      <button type='button' className='ahb-composerSelectTrigger'
+      disabled={disabled} aria-label={ariaLabel} title={displayError === undefined ? t('model') : t('modelLoadFailed') + ': ' + displayError}
+      aria-haspopup='menu' aria-expanded={open}
+      onClick={() => { setOpen(value => !value) }}>
+      <span className='ahb-composerSelectLabel'>{currentLabel}</span>
+      {effortLabel === undefined ? null : <span className='ahb-composerEffort'>{effortLabel}</span>}
+      <span className='ahb-composerChevron' data-open={open || undefined} aria-hidden='true'>
+        <IconChevronDownOutlineRegular size={12} />
+      </span>
+    </button>
+  )
   return (
     <>
-      <ComposerMenu<string | null>
-        ariaLabel={ariaLabel}
-        title={displayError === undefined ? t('model') : t('modelLoadFailed') + ': ' + displayError}
-        disabled={disabled}
-        trigger={<>
-          <span className='ahb-composerSelectLabel'>{currentLabel}</span>
-          {effortLabel === undefined ? null : <span className='ahb-composerEffort'>{effortLabel}</span>}
-        </>}
-        sections={sections}
+      <style>{COMPOSER_STYLES}</style>
+      <Menu
+        open={open && !disabled}
+        onClose={() => { setOpen(false) }}
+        items={rootItems}
+        onSelect={handleSelect}
+        submenuBackLabel={t('menuBack')}
+        portal
+        side='top'
+        minWidthFromAnchor
+        className='ahb-composerSelect'
+        anchor={trigger}
       />
       {draftAdapter === undefined || draftErrorState === undefined
         ? null

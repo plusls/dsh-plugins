@@ -33,8 +33,8 @@ import {
 } from './draft-coordinator.ts'
 import type { HubRelations } from './relations.ts'
 import { sessionDirectoryFrom } from './session-directory.ts'
+import { readHubSession } from './session-read.ts'
 import { hasOpenForgeWorktreeRequest } from './records.ts'
-import { readStoredSession } from './session-snapshot.ts' 
 import {
   canonicalArchivedDirectory,
   canonicalExistingDirectory,
@@ -185,7 +185,7 @@ export class CheckoutManager {
     const id = brandString<SessionId>(sessionId)
     const live = this.ctx.sessions.get(id)
     const events = live === undefined
-      ? (await readStoredSession(this.ctx, id)).events
+      ? (await readHubSession(this.ctx, id)).events
       : live.snapshotEvents()
     return hasOpenForgeWorktreeRequest(events)
   }
@@ -781,11 +781,9 @@ export class CheckoutManager {
     const registry = this.workspaces()
     if (registry?.archivedSessionIds.map(String).includes(sessionId) === true) return false
     const id = brandString<SessionId>(sessionId)
-    if (this.ctx.sessions.get(id) === undefined
-      && await this.ctx.sessionPersistence.stat(id) === undefined) return false
     const options = { ignoreWorkingDirectoryNotices: true }
     try {
-      const { events } = await readStoredSession(this.ctx, id)
+      const { events } = await readHubSession(this.ctx, id)
       if (events.some(event => event.type === 'turn/start')) return false
       const live = this.ctx.sessions.get(id)
       if (live !== undefined) {
@@ -795,8 +793,11 @@ export class CheckoutManager {
           || inboxMessagesHavePendingInput(agent.inbox.nextStep, options))) return false
       }
       return !inboxHasPendingInput(events, options)
-    } catch {
-      return false
+    } catch (error: unknown) {
+      if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+        return false
+      }
+      throw error
     }
   }
 

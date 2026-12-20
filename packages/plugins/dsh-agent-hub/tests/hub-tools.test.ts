@@ -119,7 +119,7 @@ describe('agent hub tools', () => {
     const adapter = new FakeAdapter('fake')
     adapter.capabilities = { ...adapter.capabilities, describeCatalog: true, commands: true, skills: true }
     adapter.models = [
-      { id: 'one' },
+      { id: 'one', reasoningEfforts: [], defaultReasoningEffort: null },
       { id: 'two', name: 'Two', reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high', description: 'ignored' },
     ]
     adapter.modes = [{ id: 'plan', name: 'Plan', description: 'Read only', isUnattended: false }]
@@ -137,7 +137,7 @@ describe('agent hub tools', () => {
       },
     }
     const info: HarnessCatalogInfo = {
-      config: { model: 'one', reasoningEffort: null, mode: null, providerOptions: {} },
+      config: { model: 'one', reasoningEffort: null, mode: 'plan', providerOptions: {} },
       catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
       commands: [{ name: 'review', description: 'Review' }],
       skills: [{ name: 'helper', description: 'Helper' }],
@@ -156,15 +156,15 @@ describe('agent hub tools', () => {
       expect(mounted.ctx.tools.get('hub_describe_catalog')).toBeUndefined()
       const inspected = await callHubTool(mounted.ctx, 'hub_inspect_adapter', { adapterId: 'fake', target: { kind: 'new-checkout', cwd } })
       expect(inspected).toEqual({
-        defaults: { model: 'one', reasoningEffort: null, mode: null, providerOptions: {} },
+        defaults: { model: 'one', reasoningEffort: null, mode: 'plan', providerOptions: {} },
         models: [
-          { id: 'one' },
+          { id: 'one', reasoningEfforts: [], defaultReasoningEffort: null },
           { id: 'two', name: 'Two', reasoningEfforts: ['high'], defaultReasoningEffort: 'high' },
         ],
         modes: [{ id: 'plan', name: 'Plan', description: 'Read only', isUnattended: false }],
         providerOptionsSchema: adapter.providerOptionsSchema,
       })
-      expect(adapter.catalogRequests).toEqual([{ cwd, config: {} }])
+      expect(adapter.catalogRequests).toEqual([{ cwd, config: { mode: null } }])
       const unavailable = new FakeAdapter('down')
       unavailable.statusValue = {
         available: false,
@@ -553,7 +553,10 @@ describe('agent hub tools', () => {
     const cwd = await workspaceDir()
     const adapter = new FakeAdapter('fake')
     adapter.capabilities = { ...adapter.capabilities, configure: true }
-    adapter.models = [{ id: 'fake-model' }, { id: 'two', reasoningEfforts: [{ id: 'high' }] }]
+    adapter.models = [
+      { id: 'fake-model', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'two', reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high' },
+    ]
     adapter.modes = [{ id: 'plan', name: 'Plan' }]
     adapter.providerOptionsSchema = { type: 'object', additionalProperties: false, properties: { fast: { type: 'boolean' } } }
     adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'done') }
@@ -604,7 +607,10 @@ describe('agent hub tools', () => {
 
     const secondAdapter = new FakeAdapter('fake')
     secondAdapter.capabilities = { ...secondAdapter.capabilities, configure: true }
-    secondAdapter.models = [{ id: 'fake-model' }, { id: 'two' }]
+    secondAdapter.models = [
+      { id: 'fake-model', reasoningEfforts: [], defaultReasoningEffort: null },
+      { id: 'two', reasoningEfforts: [], defaultReasoningEffort: null },
+    ]
     secondAdapter.modes = [{ id: 'plan', name: 'Plan' }]
     secondAdapter.providerOptionsSchema = { type: 'object', additionalProperties: false, properties: { fast: { type: 'boolean' } } }
     const second = await mount(root, secondAdapter)
@@ -647,7 +653,7 @@ describe('agent hub tools', () => {
       properties: { fast: { type: 'boolean' } },
     }
     const catalogInfo: HarnessCatalogInfo = {
-      config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: {} },
+      config: { model: 'fake-model', reasoningEffort: null, providerOptions: {} },
       catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
       commands: [],
       skills: [],
@@ -667,7 +673,7 @@ describe('agent hub tools', () => {
       const parentId = expectString(parent['sessionId'])
       const parentCheckoutId = expectString(parent['checkoutId'])
       await liveAgent(mounted.ctx, parentId).whenIdle()
-      expect(adapter.launches.at(-1)?.config).toEqual({ providerOptions: { fast: true } })
+      expect(adapter.launches.at(-1)?.config).toEqual({ mode: null, providerOptions: { fast: true } })
 
       const parentAgent = liveAgent(mounted.ctx, parentId)
       const child = expectRecord(await callHubTool(mounted.ctx, 'hub_start_agent', {
@@ -812,7 +818,6 @@ describe('agent hub tools', () => {
         config: {
           model: 'fake-model',
           reasoningEffort: null,
-          mode: null,
           providerOptions: {},
         },
       })
@@ -862,6 +867,81 @@ describe('agent hub tools', () => {
     }
   })
 
+  it('reads live activity without synthesizing an interrupted turn closer', async () => {
+    const root = await workspaceDir()
+    const { adapter, held } = createHoldingAdapter()
+    const mounted = await mount(root, adapter)
+    let sessionId: string | undefined
+    try {
+      const started = await mounted.ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        message: 'keep running',
+        target: { kind: 'new-checkout', cwd: root },
+      })
+      sessionId = started.sessionId
+      await waitFor(() => held.length === 1, 'held live turn')
+      expect(liveAgent(mounted.ctx, sessionId).status).toBe('running')
+      const statSpy = vi.spyOn(mounted.ctx.sessionPersistence, 'stat')
+      const openSpy = vi.spyOn(mounted.ctx.sessionData, 'open')
+      const activity = expectRecord(await callHubTool(mounted.ctx, 'hub_session_activity', {
+        sessionId,
+        limit: 100,
+      }))
+      const entries = expectRecords(activity['entries'], 'entries')
+      expect(entries.some(entry => entry['kind'] === 'turn-end')).toBe(false)
+      expect(entries.find(entry => entry['kind'] === 'message')).toMatchObject({ text: 'keep running' })
+      expect(statSpy).not.toHaveBeenCalled()
+      expect(openSpy).not.toHaveBeenCalled()
+      statSpy.mockRestore()
+      openSpy.mockRestore()
+    } finally {
+      if (sessionId !== undefined) {
+        try {
+          mounted.ctx.agentHub.cancelAgent(sessionId)
+        } catch {
+          // 测试失败时释放现场，避免未结束的轮次阻塞上下文销毁。
+        }
+        await liveAgent(mounted.ctx, sessionId).whenIdle().catch(() => undefined)
+      }
+      await mounted.ctx.fiber.dispose()
+    }
+  })
+
+  it('reports the interrupted turn-end when a cold session has an unclosed turn', async () => {
+    const root = await workspaceDir()
+    const firstAdapter = new FakeAdapter('fake')
+    firstAdapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    const first = await mount(root, firstAdapter)
+    let sessionId = ''
+    try {
+      const started = await first.ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        message: 'complete turn',
+        target: { kind: 'new-checkout', cwd: root },
+      })
+      sessionId = started.sessionId
+      const agent = liveAgent(first.ctx, sessionId)
+      await agent.whenIdle()
+      agent.session.append('turn/start', { turn: 2 })
+      await first.ctx.sessions.flush(agent.session)
+    } finally {
+      await first.ctx.fiber.dispose()
+    }
+    const second = await mount(root, new FakeAdapter('fake'))
+    try {
+      const state = expectRecord(await callHubTool(second.ctx, 'hub_session_state', { sessionId }))
+      expect(state['status']).toBe('cold')
+      const activity = expectRecord(await callHubTool(second.ctx, 'hub_session_activity', {
+        sessionId,
+        limit: 100,
+      }))
+      const entries = expectRecords(activity['entries'], 'entries')
+      expect(entries.at(-1)).toMatchObject({ kind: 'turn-end', reason: 'interrupted' })
+    } finally {
+      await second.ctx.fiber.dispose()
+    }
+  })
+
   it('rejects invalid pagination and malformed target arguments before storage access', async () => {
     const root = await workspaceDir()
     const mounted = await mount(root, new FakeAdapter('fake'))
@@ -904,7 +984,7 @@ describe('agent hub tools', () => {
     const adapter = new FakeAdapter('fake')
     adapter.capabilities = { ...adapter.capabilities, describeCatalog: true }
     adapter.describeCatalogImpl = async () => ({
-      config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: {} },
+      config: { model: 'fake-model', reasoningEffort: null, providerOptions: {} },
       catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
       commands: [],
       skills: [],
