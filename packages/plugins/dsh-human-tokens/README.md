@@ -8,26 +8,26 @@ huken（human tokens）的 DSH 版本：统计人类实际读到的 AI 文字、
 
 界面、代码与数据库字段共用一套叫法，英文一一对应：
 
-| 中文 | 含义 | 英文标识 |
-|---|---|---|
-| 读入 | 首读进度累计的字符数，包含完成后补到上限的尾段；同一内容跨会话、fork、设备只计一次 | `read` / `read_chars` |
-| 读完、读完率 | 达到 95% 字符数的段落量，以及它占读入的比例 | `completed` / `completionRateOf` |
-| 回读 | 已完成内容再次收到的、不能抬高全局首读进度的增量 | `reread` / `reread_chars` |
-| 回读占比 | 回读量 ÷ 读完量，封顶 100% | `rereadRateOf` |
-| 重读次数 | 已完成内容在新状态第一次产生正进度时记一次的事件数 | `revisits` |
-| 输入 | 自己敲入的字符数，粘贴不计 | `typed` / `typed_chars` |
-| 活跃时间 | 页面在前台且获得焦点、`IDLE_MS` 内有操作、至少一个可见段落还有推进空间时的墙钟时间 | 内部时钟 |
-| 首次阅读时间 | 段落未完成、或这一批新增了首读进度时的活跃时间 | `active_read_ms` |
-| 回读时间 | 段落已完成且这一批没有新增首读进度时的活跃时间 | `active_reread_ms` |
-| 活动输入时间 | 出现正向输入增量的 500ms 时间片累计 | `active_typing_ms` |
-| 阅读时间 | 首次阅读时间与回读时间之和，等于面对可见内容的活跃时间 | `readingTimeOf` |
-| 读速 | 读入 ÷ 首次阅读时间，huk/秒；有效推进速度，最多 10，不是真实阅读速度 | `readSpeedOf` |
-| 回读速度 | 回读 ÷ 回读时间，huk/秒，含义与读速相同 | `rereadSpeedOf` |
-| 输入速度 | 输入 ÷ 活动输入时间，字/秒 | `typingSpeedOf` |
-| AI 产出 | 插件见过的已完成回复的字符总量 | `producedChars` |
-| 已读占比 | 读入 ÷ AI 产出 | `readShareOf` |
-| 平滑 | 对 5 分钟桶做 15 分钟平滑 | `smoothSlots` |
-| 会话切换 | 可见面积最大的聊天区变化 | `switches` |
+| 中文         | 含义                                                                               | 英文标识                         |
+| ------------ | ---------------------------------------------------------------------------------- | -------------------------------- |
+| 读入         | 首读进度累计的字符数，包含完成后补到上限的尾段；同一内容跨会话、fork、设备只计一次 | `read` / `read_chars`            |
+| 读完、读完率 | 达到 95% 字符数的段落量，以及它占读入的比例                                        | `completed` / `completionRateOf` |
+| 回读         | 已完成内容再次收到的、不能抬高全局首读进度的增量                                   | `reread` / `reread_chars`        |
+| 回读占比     | 回读量 ÷ 读完量，封顶 100%                                                         | `rereadRateOf`                   |
+| 重读次数     | 已完成内容在新状态第一次产生正进度时记一次的事件数                                 | `revisits`                       |
+| 输入         | 自己敲入的字符数，粘贴不计                                                         | `typed` / `typed_chars`          |
+| 活跃时间     | 页面在前台且获得焦点、`IDLE_MS` 内有操作、至少一个可见段落还有推进空间时的墙钟时间 | 内部时钟                         |
+| 首次阅读时间 | 段落未完成、或这一批新增了首读进度时的活跃时间                                     | `active_read_ms`                 |
+| 回读时间     | 段落已完成且这一批没有新增首读进度时的活跃时间                                     | `active_reread_ms`               |
+| 活动输入时间 | 出现正向输入增量的 500ms 时间片累计                                                | `active_typing_ms`               |
+| 阅读时间     | 首次阅读时间与回读时间之和，等于面对可见内容的活跃时间                             | `readingTimeOf`                  |
+| 读速         | 读入 ÷ 首次阅读时间，huk/秒；有效推进速度，最多 10，不是真实阅读速度               | `readSpeedOf`                    |
+| 回读速度     | 回读 ÷ 回读时间，huk/秒，含义与读速相同                                            | `rereadSpeedOf`                  |
+| 输入速度     | 输入 ÷ 活动输入时间，字/秒                                                         | `typingSpeedOf`                  |
+| AI 产出      | 插件见过的已完成回复的字符总量                                                     | `producedChars`                  |
+| 已读占比     | 读入 ÷ AI 产出                                                                     | `readShareOf`                    |
+| 平滑         | 对 5 分钟桶做 15 分钟平滑                                                          | `smoothSlots`                    |
+| 会话切换     | 可见面积最大的聊天区变化                                                           | `switches`                       |
 
 ## 显示
 
@@ -96,18 +96,18 @@ huken（human tokens）的 DSH 版本：统计人类实际读到的 AI 文字、
 
 ## 参数
 
-| 名字 | 位置 | 含义 |
-|---|---|---|
-| `READ_SPEED` | `src/client/measure.ts` | 推进速率，10 huk/秒；全场进度总速率与读速的上限 |
-| `IDLE_MS` | `src/client/measure.ts` | 没有操作多久后暂停活跃时间，默认 60 秒 |
-| `DROP_MS` | `src/client/measure.ts` | 累计活跃可见不足这个时长就不推进 |
-| `FORGET_AFTER_MS` | `src/client/measure.ts` | 离开视口多久丢弃段落状态 |
-| `MIN_VISIBLE_PX` | `src/client/measure.ts` | 一轮里露出不足这个高度就不推进 |
-| `COMPLETE_RATIO` | `src/host/merge.ts` | 读到该段字符数的多少比例算读完 |
-| `PASTE_THRESHOLD` | `src/client/paste.ts` | 扣除粘贴后仍达到这个长度按粘贴处理 |
-| `PASTE_TTL_MS` | `src/client/paste.ts` | 粘贴额度的有效期 |
-| `TYPED_EVENT_MS` | `src/client/upload.ts` | 活动输入时间的计数粒度 |
-| `MAX_PRODUCED_PER_BATCH` | `src/client/reader.ts` | 单批产出记录上限，与 Host 校验一致 |
+| 名字                     | 位置                    | 含义                                            |
+| ------------------------ | ----------------------- | ----------------------------------------------- |
+| `READ_SPEED`             | `src/client/measure.ts` | 推进速率，10 huk/秒；全场进度总速率与读速的上限 |
+| `IDLE_MS`                | `src/client/measure.ts` | 没有操作多久后暂停活跃时间，默认 60 秒          |
+| `DROP_MS`                | `src/client/measure.ts` | 累计活跃可见不足这个时长就不推进                |
+| `FORGET_AFTER_MS`        | `src/client/measure.ts` | 离开视口多久丢弃段落状态                        |
+| `MIN_VISIBLE_PX`         | `src/client/measure.ts` | 一轮里露出不足这个高度就不推进                  |
+| `COMPLETE_RATIO`         | `src/host/merge.ts`     | 读到该段字符数的多少比例算读完                  |
+| `PASTE_THRESHOLD`        | `src/client/paste.ts`   | 扣除粘贴后仍达到这个长度按粘贴处理              |
+| `PASTE_TTL_MS`           | `src/client/paste.ts`   | 粘贴额度的有效期                                |
+| `TYPED_EVENT_MS`         | `src/client/upload.ts`  | 活动输入时间的计数粒度                          |
+| `MAX_PRODUCED_PER_BATCH` | `src/client/reader.ts`  | 单批产出记录上限，与 Host 校验一致              |
 
 具体数值以代码为准。读完率受段落长度、可见覆盖率与门槛影响，没有通用健康区间；读速是有效推进速度，影响因素见术语表。
 

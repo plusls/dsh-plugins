@@ -1,6 +1,17 @@
 packages:
   - packages/plugins/*
 
+# ryl 在 Linux x64/arm64 只发布 musl 平台包，pnpm 默认 glibc 会跳过；只放行 ryl 的 musl 包，避免拉取其他依赖的 musl 变体。
+supportedArchitectures:
+  os: [current]
+  cpu: [current]
+  libc: [glibc, musl]
+ignoredOptionalDependencies:
+  - '*-musl'
+  - '*-linuxmusl-*'
+  - '!@owenlamont/ryl-linux-x64-musl'
+  - '!@owenlamont/ryl-linux-arm64-musl'
+
 # 所有共享依赖的版本只在这里维护，根包和插件包通过 catalog: 引用。
 catalog:
   '@deepseek-ai/cordis': 4.2.0
@@ -62,10 +73,12 @@ catalog:
   '@deepseek-ai/dsh-llm-retry': 0.3.0-rc.1
   '@deepseek-ai/dsh-util-text-search': 0.3.0-rc.1
   '@deepseek-ai/schemastery': 3.20.0
+  '@owenlamont/ryl': 0.30.1
   '@types/node': ^26.6.11
   '@types/react': ~19.3.2
   oxlint: 1.96.0
   oxlint-tsgolint: 7.0.2009
+  prettier: 3.10.3
   zod: 4.6.6
   react: ^19.3.1
   tsdown: ^0.23.8

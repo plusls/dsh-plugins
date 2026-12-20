@@ -43,6 +43,8 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm exec oxlint tools vitest.config.ts
       - run: pnpm run typecheck:tools
+      - run: pnpm run lint:yaml
+      - run: pnpm run format:check
 
   check:
     needs: detect
