@@ -508,7 +508,15 @@ export class CodexSession implements HarnessSession {
           defaultReasoningEffortOf(modelDefaults, target)
         }
       }
-      const sharedConfig = { mcp_servers: { dsh: toolBridge.mcpServerConfig() } }
+      const sharedConfig = {
+        mcp_servers: { dsh: toolBridge.mcpServerConfig() },
+        ...(instance.disableNativeSubagents
+          ? {
+            agents: { enabled: false },
+            features: { multi_agent_v2: false },
+          }
+          : {}),
+      }
       let nativeThreadId: string
       let nativeModel: string
       switch (source.kind) {

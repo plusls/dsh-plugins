@@ -31,6 +31,7 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
         defaultMode: default
         defaultReasoningEfforts:
           gpt-6.2-sol: low
+        disableNativeSubagents: true
       codex-ds:
         displayName: Codex (DS)
         executable: /path/to/codex
@@ -45,9 +46,10 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
 - 每个实例的 `executable` 为 `null` 时自动发现，`configDir` 为 `null` 时沿用 Codex 默认配置目录；非 `null` 时注入到子进程环境变量 `CODEX_HOME`，必须是显式路径，空字符串会被配置校验拒绝。`env` 没有覆盖时为空对象，键名只接受标准环境变量名，并拒绝 `TOKEN`、`SECRET`、`PASSWORD`、`API_KEY`、`PRIVATE_KEY` 等认证或密钥类变量名；`configDir` 也不能与 `env` 中任意大小写的 `CODEX_HOME` 同时配置。
 - `defaultModel` 是新会话默认使用的具体模型 id；`defaultModel: null` 会在目录查询时通过 Codex `config/read` 解析为生效的具体模型。`defaultReasoningEfforts` 是按模型 id 覆盖默认推理强度的字典；目录内模型未配置覆盖时使用 Codex `model/list` 返回的 `defaultReasoningEffort`，目录外自定义模型必须在标准档位中选择一个默认档位。
 - `defaultMode` 取值为 `default`、`read-only`、`full-access`、`plan`。
+- `disableNativeSubagents` 默认为 `true`，勾选时在 `thread/start`、`thread/resume`、`thread/fork` 的 `config` 中传入 `agents.enabled = false` 与 `features.multi_agent_v2 = false`，强制关闭 Codex 原生 multi-agent/subagent 工具；设为 `false` 时不覆盖这些配置，沿用 Codex 自身的配置。设置页中对应复选框默认勾选。
 - 实例 id 只允许以小写字母开头，并包含小写字母、数字和连字符；实例创建后 id 不可修改。所有实例都注册为 `type = 'codex'`、`id = 实例 id` 的独立 adapter，Hub 模型路由为 `agent-hub:<实例 id>`。
 - `status()` 按 Hub status 契约始终返回 `warnings` 与 `info` 数组，检查实例实际发现的可执行文件与版本，并在 `info` 中展示可执行文件路径、版本、配置目录、默认模型和默认权限模式；可用时在 `warnings` 中标记 fork 与对话回退为实验性能力；不可用时给出 `diagnostic` 与空 `info`；登录状态和 API 可用性在真正启动会话或首个 turn 时才暴露。
-- 插件提供 `./client` 设置页，在 DSH 设置页和插件管理页的行详情中新增、编辑、删除实例；环境变量在设置页用 JSON 对象编辑。添加或编辑实例时会按草稿的可执行文件、配置目录和环境变量调用 Host 的 `/api/agent-codex/catalog` 查询 Codex 模型列表并过滤隐藏模型；默认模型留空保存为 `null`，表示按 Codex 配置解析。目录内模型可以留空推理强度以沿用模型默认档位，目录外模型或没有默认档位的模型需要从标准档位中选一个默认档位，其他模型可以按模型添加、修改或删除默认档位覆盖；目录尚未查询或查询失败时保存只校验通用字段，不因缺少模型目录阻止保存；执行文件、配置目录或环境变量变化会使旧的模型查询结果失效并重新查询。修改显示名会重新注册该实例 adapter，Hub 会释放该实例正在运行的会话，设置页保存前会提示确认；其余字段变更原地生效于新会话和目录查询并刷新 Hub 状态缓存，运行中的会话保持原进程。
+- 插件提供 `./client` 设置页，在 DSH 设置页和插件管理页的行详情中新增、编辑、删除实例；环境变量在设置页用 JSON 对象编辑。添加或编辑实例时会按草稿的可执行文件、配置目录和环境变量调用 Host 的 `/api/agent-codex/catalog` 查询 Codex 模型列表并过滤隐藏模型；默认模型留空保存为 `null`，表示按 Codex 配置解析。目录内模型可以留空推理强度以沿用模型默认档位，目录外模型或没有默认档位的模型需要从标准档位中选一个默认档位，其他模型可以按模型添加、修改或删除默认档位覆盖；目录尚未查询或查询失败时保存只校验通用字段，不因缺少模型目录阻止保存；执行文件、配置目录或环境变量变化会使旧的模型查询结果失效并重新查询；原生 subagent 屏蔽开关默认勾选。修改显示名会重新注册该实例 adapter，Hub 会释放该实例正在运行的会话，设置页保存前会提示确认；其余字段变更原地生效于新会话和目录查询并刷新 Hub 状态缓存，运行中的会话保持原进程。
 
 ## 能力映射
 

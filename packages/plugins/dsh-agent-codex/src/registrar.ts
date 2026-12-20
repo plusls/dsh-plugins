@@ -34,6 +34,7 @@ function sameInstance(left: CodexInstance, right: CodexInstance): boolean {
     && left.configDir === right.configDir
     && left.defaultModel === right.defaultModel
     && left.defaultMode === right.defaultMode
+    && left.disableNativeSubagents === right.disableNativeSubagents
     && sameEnv(left.defaultReasoningEfforts, right.defaultReasoningEfforts)
     && sameEnv(left.env, right.env)
 }

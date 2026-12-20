@@ -15,6 +15,7 @@ export interface InstanceDraft {
   readonly defaultMode: CodexModeId
   /** 模型 id 到默认推理强度的显式覆盖；默认模型自己的档位也放在这里。 */
   readonly defaultReasoningEfforts: Readonly<Record<string, string>>
+  readonly disableNativeSubagents: boolean
 }
 
 export const EMPTY_DRAFT: InstanceDraft = {
@@ -25,6 +26,7 @@ export const EMPTY_DRAFT: InstanceDraft = {
   defaultModel: '',
   defaultMode: 'default',
   defaultReasoningEfforts: {},
+  disableNativeSubagents: true,
 }
 
 export type DraftErrorKey =
@@ -53,6 +55,7 @@ export function draftFromInstance(options: InstanceConfig): InstanceDraft {
     defaultModel: (options.defaultModel ?? '').trim(),
     defaultMode: options.defaultMode,
     defaultReasoningEfforts: { ...options.defaultReasoningEfforts },
+    disableNativeSubagents: options.disableNativeSubagents,
   }
 }
 
@@ -129,6 +132,7 @@ export function buildInstanceOptions(
         defaultModel: defaultModel.length === 0 ? null : defaultModel,
         defaultMode: draft.defaultMode,
         defaultReasoningEfforts: validatedEfforts,
+        disableNativeSubagents: draft.disableNativeSubagents,
       },
     }
   }
@@ -170,6 +174,7 @@ export function buildInstanceOptions(
       defaultModel: defaultModel.length === 0 ? null : defaultModel,
       defaultMode: draft.defaultMode,
       defaultReasoningEfforts,
+      disableNativeSubagents: draft.disableNativeSubagents,
     },
   }
 }
