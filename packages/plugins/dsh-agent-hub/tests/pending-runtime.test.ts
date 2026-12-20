@@ -1,29 +1,37 @@
-/** 待建 Checkout 测试：内存待建、运行时切换、重启清理与首轮 worktree 重连。 */
+/** 草稿会话测试：空白 DSH 占位、运行时配置目录、回车创建 adapter 会话与 Forge 工作树。 */
 
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
-import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type { AgentHandle } from '@deepseek-ai/dsh-agent'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
-import { HubAgent } from '../src/host/agent.ts'
-import type { WorkspaceRegistryLike } from '../src/host/ambient.ts'
+import { LlmAdapter, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { HarnessLaunch, HarnessSession } from '../src/shared/contract.ts'
 import {
   brandString,
   cleanupRoots,
   completeTurn,
+  createCheckoutFixture,
   eventText,
   FakeAdapter,
+  FakeConnection,
+  HUB_ACTION_PATH,
   hubTableRecords,
   inputText,
   lastTurnEnd,
   liveAgent,
+  messageContent,
   mount,
   pluginRecords,
+  provideSessionController,
+  provideWorkingDirectory,
   storedEvents,
+  testWorkspaceRegistry,
   userMessage,
   waitFor,
   workspaceDir,
+  type TestWorkingDirectory,
+  type TestWorkspaceRegistry,
 } from './support/hub-harness.ts'
 
 declare module '@deepseek-ai/dsh-session/types' {
@@ -39,56 +47,26 @@ declare module '@deepseek-ai/dsh-session/types' {
 
 afterEach(cleanupRoots)
 
-interface WorkspaceStub {
-  readonly id: string
-  readonly path: string
-  readonly title: string
-  readonly sessionIds: SessionId[]
-  attachSession: (sessionId: SessionId) => Promise<void>
-}
-
-interface WorkspaceEnv {
-  readonly registry: WorkspaceRegistryLike
-  readonly workspace: WorkspaceStub
-  readonly archived: Set<SessionId>
+function createWorkspaceEnv(project: string): {
+  readonly registry: TestWorkspaceRegistry
+  readonly workspace: TestWorkspaceRegistry['workspaces'][number]
   readonly attached: string[]
-}
-
-function createWorkspaceEnv(project: string): WorkspaceEnv {
-  const archived = new Set<SessionId>()
+} {
   const attached: string[] = []
-  const workspace: WorkspaceStub = {
-    id: 'workspace-project',
-    path: project,
-    title: 'Project',
-    sessionIds: [],
-    attachSession: async (sessionId) => {
-      attached.push(String(sessionId))
-      if (!workspace.sessionIds.includes(sessionId)) workspace.sessionIds.push(sessionId)
-    },
-  }
-  const registry: WorkspaceRegistryLike = {
-    get archivedSessionIds() { return [...archived] },
-    archiveSession: async (sessionId) => { archived.add(sessionId) },
-    unarchiveSession: async (sessionId) => { archived.delete(sessionId) },
-    list: () => [workspace],
-    resolveByPath: async path => path === project ? workspace : undefined,
-    create: async path => ({
-      id: 'workspace-' + path,
-      path,
-      title: path,
-      sessionIds: [],
-      attachSession: async () => {},
-    }),
-  }
-  return { registry, workspace, archived, attached }
+  const registry = testWorkspaceRegistry({
+    workspaces: [{ id: 'workspace-project', path: project, title: 'Project', onAttach: sessionId => { attached.push(String(sessionId)) } }],
+    createId: path => 'workspace-' + path,
+  })
+  const workspace = registry.workspaces[0]
+  if (workspace === undefined) throw new Error('missing test workspace')
+  return { registry, workspace, attached }
 }
 
 function configureAdapter(adapter: FakeAdapter): void {
   adapter.capabilities = { ...adapter.capabilities, configure: true }
   adapter.models = [
-    { id: 'fake-model', reasoningEfforts: [{ id: 'low' }, { id: 'high' }] },
-    { id: 'other-model', reasoningEfforts: [{ id: 'low' }] },
+    { id: 'fake-model', reasoningEfforts: [{ id: 'low' }, { id: 'high' }], defaultReasoningEffort: 'low' },
+    { id: 'other-model', reasoningEfforts: [{ id: 'low' }], defaultReasoningEffort: 'low' },
   ]
   adapter.modes = [
     { id: 'default', name: 'Default' },
@@ -105,42 +83,34 @@ class ResumeWritingAdapter extends FakeAdapter {
   }
 }
 
+class StopLlmAdapter extends LlmAdapter {
+  async *stream(_options: GenerateOptions): AsyncIterable<StreamChunk> {
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
 function provideTestServices(
   ctx: import('@deepseek-ai/cordis').Context,
-  workspace: WorkspaceStub,
+  workspace: TestWorkspaceRegistry['workspaces'][number],
   handles: AgentHandle[],
   cwdBySession: Map<string, string>,
   project: string,
-): {
-  workingDirectory: {
-    get: (session: Session) => string
-    set: (agent: Agent, path: string) => Promise<string>
-  }
-} {
-  ctx.provide('sessionController', {
-    create: async (request: { sessionId?: SessionId; cwd?: string; workspaceId?: string }) => {
-      const sessionId = request.sessionId ?? brandString<SessionId>('session-' + Math.random().toString(36).slice(2))
-      const existing = ctx.agents.get(sessionId)
-      if (existing !== undefined) return { sessionId: existing.session.header.id }
-      const cwd = request.workspaceId === workspace.id ? workspace.path : request.cwd
-      if (cwd === undefined) throw new Error('expected cwd or workspaceId')
-      const handle = await ctx.agents.create({ sessionId, meta: { cwd } })
-      handles.push(handle)
-      cwdBySession.set(String(handle.agent.id), cwd)
-      if (request.workspaceId === workspace.id) await workspace.attachSession(handle.agent.session.header.id)
-      return { sessionId: handle.agent.session.header.id }
-    },
+  onHandle?: (handle: AgentHandle) => void,
+  injectNotice = false,
+): { workingDirectory: TestWorkingDirectory; controller: ReturnType<typeof provideSessionController> } {
+  const controller = provideSessionController(ctx, {
+    handles,
+    cwdBySession,
+    workspacePaths: { [workspace.id]: workspace.path },
+    ...onHandle === undefined ? {} : { onHandle },
   })
-  const workingDirectory = {
-    get: (session: Session): string => cwdBySession.get(String(session.header.id)) ?? session.header.cwd ?? project,
-    set: async (agent: Agent, path: string): Promise<string> => {
-      cwdBySession.set(String(agent.id), path)
-      agent.session.append('workspace-root/change', { cwd: path })
-      return path
-    },
-  }
-  ctx.provide('workingDirectory', workingDirectory)
-  return { workingDirectory }
+  const workingDirectory = provideWorkingDirectory(ctx, {
+    fallback: project,
+    cwdBySession,
+    appendChange: true,
+    ...injectNotice ? { injectNotice: true } : {},
+  })
+  return { workingDirectory, controller }
 }
 
 async function disposeHarness(ctx: import('@deepseek-ai/cordis').Context, handles: AgentHandle[]): Promise<void> {
@@ -148,387 +118,802 @@ async function disposeHarness(ctx: import('@deepseek-ai/cordis').Context, handle
   await ctx.fiber.dispose()
 }
 
-describe('agent hub: 内存待建 Checkout 与外部 Harness', () => {
-  it('migrates pending title and forge worktree request across pending runtime switches without SQLite writes', async () => {
+function adapterSessionIdOf(root: string): string | undefined {
+  for (const [sessionId, record] of hubTableRecords(root, 'sessions')) {
+    if (typeof record === 'object' && record !== null && Reflect.get(record, 'adapter_id') !== null
+      && Reflect.get(record, 'adapter_id') !== undefined) return sessionId
+  }
+  return undefined
+}
+
+describe('agent hub: 内存草稿会话与外部 Harness', () => {
+  it('resolves adapter draft config from describeCatalog without creating an adapter session', async () => {
     const root = await workspaceDir()
     const project = await workspaceDir()
-    const env = createWorkspaceEnv(project)
-    const handles: AgentHandle[] = []
-    const cwdBySession = new Map<string, string>()
-    const adapterA = new ResumeWritingAdapter('fake-a')
-    configureAdapter(adapterA)
-    const adapterB = new ResumeWritingAdapter('fake-b')
-    configureAdapter(adapterB)
-    const { ctx } = await mount(root, adapterA, {
-      workspaceRegistry: env.registry,
-      prepare: async prepareCtx => {
-        provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project)
-      },
-    })
-    await ctx.agentHub.registerAdapter(adapterB)
-    try {
-      const pending = await ctx.agentHub.beginPendingCheckout('workspace-project')
-      await ctx.agentHub.finalizePendingCheckout(pending.sessionId, 'My pending title')
-      const original = liveAgent(ctx, pending.sessionId)
-      appendPluginRecord(original.session, 'plugin:client-ui-forge/worktree', {
-        action: 'request',
-        from: 'main',
-        name: 'feature-x',
-      })
-
-      const switchedA = await ctx.agentHub.replaceBlankRuntime({
-        sessionId: pending.sessionId,
-        runtime: { kind: 'hub', adapterId: 'fake-a' },
-      })
-      expect(switchedA.sessionId).toMatch(/^hub-fake-a-/)
-      expect(env.archived.has(brandString<SessionId>(pending.sessionId))).toBe(true)
-      expect(env.attached).toContain(switchedA.sessionId)
-      expect(adapterA.launches).toHaveLength(1)
-      expect(adapterA.launches[0]?.cwd).toBe(project)
-      const switchedAEvents = await storedEvents(ctx, switchedA.sessionId)
-      expect(pluginRecords(switchedAEvents, 'plugin:client-ui-forge/worktree').map(record => record.data))
-        .toEqual([{ action: 'request', from: 'main', name: 'feature-x' }])
-      expect(hubTableRecords(root, 'checkouts').size).toBe(0)
-      expect(hubTableRecords(root, 'sessions').size).toBe(0)
-      expect(hubTableRecords(root, 'session_adapter_configs').size).toBe(0)
-      expect(hubTableRecords(root, 'session_adapter_resume_handles').size).toBe(0)
-
-      const initialState = await ctx.agentHub.getSessionState(switchedA.sessionId)
-      expect(initialState).toMatchObject({ adapterId: 'fake-a', status: 'idle' })
-      expect(initialState.checkoutId).toBeUndefined()
-      expect(initialState.capabilities.configure).toBe(true)
-      const selected = await ctx.agentHub.selectModel(switchedA.sessionId, {
-        model: 'other-model',
-        reasoningEffort: 'low',
-      })
-      expect(selected.selection).toEqual({ model: 'other-model', reasoningEffort: 'low' })
-      expect(selected.checkoutId).toBeUndefined()
-      const configured = await ctx.agentHub.configureAgent(switchedA.sessionId, { mode: 'plan' })
-      expect(configured.mode).toBe('plan')
-      expect((await ctx.agentHub.getSessionState(switchedA.sessionId)).config.mode).toBe('plan')
-      expect(hubTableRecords(root, 'sessions').size).toBe(0)
-      expect(await ctx.agentHub.beginPendingCheckout('workspace-project')).toEqual({ sessionId: switchedA.sessionId })
-
-      let state = await ctx.agentHub.describe()
-      expect(state.pendingCheckouts).toEqual([{
-        sessionId: switchedA.sessionId,
-        workspaceId: 'workspace-project',
-        title: 'My pending title',
-      }])
-      expect(state.sessionAdapters).toContainEqual({
-        sessionId: switchedA.sessionId,
-        adapterType: 'fake',
-        adapterId: 'fake-a',
-      })
-      expect(state.agents.some(agent => agent.sessionId === switchedA.sessionId)).toBe(false)
-
-      const switchedB = await ctx.agentHub.replaceBlankRuntime({
-        sessionId: switchedA.sessionId,
-        runtime: { kind: 'hub', adapterId: 'fake-b' },
-      })
-      expect(switchedB.sessionId).toMatch(/^hub-fake-b-/)
-      expect(env.archived.has(brandString<SessionId>(switchedA.sessionId))).toBe(true)
-      expect(ctx.agents.get(brandString<SessionId>(switchedA.sessionId))).toBeUndefined()
-      expect(adapterA.sessions[0]?.disposed).toBe(true)
-      expect(env.attached).toContain(switchedB.sessionId)
-      const switchedBEvents = await storedEvents(ctx, switchedB.sessionId)
-      expect(pluginRecords(switchedBEvents, 'plugin:client-ui-forge/worktree').map(record => record.data))
-        .toEqual([{ action: 'request', from: 'main', name: 'feature-x' }])
-      state = await ctx.agentHub.describe()
-      expect(state.pendingCheckouts).toEqual([{
-        sessionId: switchedB.sessionId,
-        workspaceId: 'workspace-project',
-        title: 'My pending title',
-      }])
-      expect(state.sessionAdapters.find(entry => entry.sessionId === switchedB.sessionId)?.adapterId).toBe('fake-b')
-
-      const switchedNative = await ctx.agentHub.replaceBlankRuntime({
-        sessionId: switchedB.sessionId,
-        runtime: { kind: 'native' },
-      })
-      expect(switchedNative.sessionId).toMatch(/^session-/)
-      expect(env.archived.has(brandString<SessionId>(switchedB.sessionId))).toBe(true)
-      expect(adapterB.sessions[0]?.disposed).toBe(true)
-      const nativeEvents = await storedEvents(ctx, switchedNative.sessionId)
-      expect(pluginRecords(nativeEvents, 'plugin:client-ui-forge/worktree').map(record => record.data))
-        .toEqual([{ action: 'request', from: 'main', name: 'feature-x' }])
-      state = await ctx.agentHub.describe()
-      expect(state.pendingCheckouts).toEqual([{
-        sessionId: switchedNative.sessionId,
-        workspaceId: 'workspace-project',
-        title: 'My pending title',
-      }])
-      expect(state.checkouts).toEqual([])
-      expect(hubTableRecords(root, 'checkouts').size).toBe(0)
-      expect(hubTableRecords(root, 'sessions').size).toBe(0)
-    } finally {
-      await disposeHarness(ctx, handles)
-    }
-  })
-
-  it('archives stale unregistered blank hub sessions during bootstrap', async () => {
-    const root = await workspaceDir()
-    const project = await workspaceDir()
-    const env = createWorkspaceEnv(project)
-    const handles: AgentHandle[] = []
-    const cwdBySession = new Map<string, string>()
-    const staleId = brandString<SessionId>('hub-fake-stale')
-    const { ctx } = await mount(root, undefined, {
-      workspaceRegistry: env.registry,
-      prepare: async prepareCtx => {
-        provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project)
-        const handle = await prepareCtx.agents.create({ sessionId: staleId, meta: { cwd: project } })
-        handles.push(handle)
-        cwdBySession.set(String(staleId), project)
-        await env.workspace.attachSession(staleId)
-        await prepareCtx.sessions.flush(handle.agent.session)
-      },
-    })
-    try {
-      expect(env.archived.has(staleId)).toBe(true)
-      const first = await ctx.agentHub.beginPendingCheckout('workspace-project')
-      expect(first.sessionId).not.toBe(String(staleId))
-      expect(await ctx.agentHub.beginPendingCheckout('workspace-project')).toEqual(first)
-    } finally {
-      await disposeHarness(ctx, handles)
-    }
-  })
-
-  it('archives a leftover pending hub shell after host restart', async () => {
-    const root = await workspaceDir()
-    const project = await workspaceDir()
-    const firstEnv = createWorkspaceEnv(project)
-    const firstHandles: AgentHandle[] = []
-    const firstCwd = new Map<string, string>()
-    const firstAdapter = new FakeAdapter('fake-a')
-    configureAdapter(firstAdapter)
-    const first = await mount(root, firstAdapter, {
-      workspaceRegistry: firstEnv.registry,
-      prepare: async prepareCtx => {
-        provideTestServices(prepareCtx, firstEnv.workspace, firstHandles, firstCwd, project)
-      },
-    })
-    const pending = await first.ctx.agentHub.beginPendingCheckout('workspace-project')
-    const created = await first.ctx.agentHub.replaceBlankRuntime({
-      sessionId: pending.sessionId,
-      runtime: { kind: 'hub', adapterId: 'fake-a' },
-    })
-    const staleId = brandString<SessionId>(created.sessionId)
-    await first.ctx.sessions.flush(liveAgent(first.ctx, staleId).session)
-    expect(firstEnv.archived.has(staleId)).toBe(false)
-    await disposeHarness(first.ctx, firstHandles)
-
-    const secondEnv = createWorkspaceEnv(project)
-    secondEnv.workspace.sessionIds.push(staleId)
-    const secondHandles: AgentHandle[] = []
-    const secondCwd = new Map<string, string>()
-    const secondAdapter = new FakeAdapter('fake-a')
-    configureAdapter(secondAdapter)
-    const second = await mount(root, secondAdapter, {
-      workspaceRegistry: secondEnv.registry,
-      prepare: async prepareCtx => {
-        provideTestServices(prepareCtx, secondEnv.workspace, secondHandles, secondCwd, project)
-      },
-    })
-    try {
-      expect(secondEnv.archived.has(staleId)).toBe(true)
-      const next = await second.ctx.agentHub.beginPendingCheckout('workspace-project')
-      expect(next.sessionId).not.toBe(String(staleId))
-      expect(second.ctx.agentHub.listCheckouts()).toEqual([])
-      expect(hubTableRecords(root, 'sessions').size).toBe(0)
-    } finally {
-      await disposeHarness(second.ctx, secondHandles)
-    }
-  })
-
-  it('reconnects a pending external session at the forge worktree cwd and binds a worktree checkout before reopening', async () => {
-    const root = await workspaceDir()
-    const project = await workspaceDir()
-    const newWorktree = join(project, '.worktrees', 'feature')
     const env = createWorkspaceEnv(project)
     const handles: AgentHandle[] = []
     const cwdBySession = new Map<string, string>()
     const adapter = new ResumeWritingAdapter('fake-a')
     configureAdapter(adapter)
-    let workingDirectory: { get: (session: Session) => string; set: (agent: Agent, path: string) => Promise<string> } | undefined
     const { ctx } = await mount(root, adapter, {
       workspaceRegistry: env.registry,
-      prepare: async prepareCtx => {
-        workingDirectory = provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project).workingDirectory
-      },
+      prepare: async prepareCtx => { provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project) },
     })
-    const { mkdir } = await import('node:fs/promises')
-    await mkdir(newWorktree, { recursive: true })
     try {
-      const pending = await ctx.agentHub.beginPendingCheckout('workspace-project')
-      await ctx.agentHub.finalizePendingCheckout(pending.sessionId, 'My checkout')
-      const created = await ctx.agentHub.replaceBlankRuntime({
-        sessionId: pending.sessionId,
-        runtime: { kind: 'hub', adapterId: 'fake-a' },
-      })
-      const sessionId = created.sessionId
-      expect(adapter.launches).toHaveLength(1)
-      expect(adapter.launches[0]).toMatchObject({ cwd: project, origin: { kind: 'create' } })
-      await ctx.agentHub.selectModel(sessionId, { model: 'other-model', reasoningEffort: 'low' })
-      await ctx.agentHub.configureAgent(sessionId, { mode: 'plan' })
-
-      const agent = liveAgent(ctx, sessionId)
-      if (workingDirectory === undefined) throw new Error('missing workingDirectory')
-      await agent.runMaintenance(async () => {
-        await workingDirectory!.set(agent, newWorktree)
-        appendPluginRecord(agent.session, 'plugin:worktree/created', {
-          path: newWorktree,
-          branch: 'feature',
-          baseCommit: 'a'.repeat(40),
-          repositoryRoot: project,
-        })
-      })
-      expect(adapter.launches).toHaveLength(1)
-      agent.followup(userMessage('first message'))
-      await agent.whenIdle()
-      await waitFor(() => ctx.agentHub.listCheckouts().length === 1, 'worktree checkout')
-
-      expect(adapter.sessions[0]?.disposed).toBe(true)
-      expect(adapter.launches).toHaveLength(2)
-      expect(adapter.launches[1]).toMatchObject({
-        cwd: newWorktree,
-        origin: { kind: 'create' },
-        model: 'other-model',
-        reasoningEffort: 'low',
-        config: { mode: 'plan' },
-      })
-      expect(adapter.persistenceReads).toEqual([undefined, undefined])
-      const reconnectedSends = adapter.sessions[1]?.sent.filter(entry => entry.mode === 'followup') ?? []
-      expect(reconnectedSends).toHaveLength(1)
-      expect(inputText(reconnectedSends[0]!.input)).toContain('first message')
-
-      const checkout = ctx.agentHub.listCheckouts()[0]
-      expect(checkout).toMatchObject({
-        path: newWorktree,
-        kind: 'worktree',
-        workspaceId: 'workspace-project',
-        title: 'My checkout',
-      })
-      const state = await ctx.agentHub.describe()
-      expect(state.pendingCheckouts).toEqual([])
-      expect(state.checkouts.find(record => record.id === checkout?.id)?.sessionIds).toEqual([sessionId])
-      expect(hubTableRecords(root, 'checkouts').get(checkout!.id)).toMatchObject({
-        path: newWorktree,
-        kind: 'worktree',
-        workspaceId: 'workspace-project',
-        title: 'My checkout',
-      })
-      expect(hubTableRecords(root, 'sessions').get(sessionId)).toMatchObject({
-        checkout_id: checkout!.id,
-        adapter_type: 'fake',
-        adapter_id: 'fake-a',
-        origin: { kind: 'new' },
-      })
-      expect(hubTableRecords(root, 'session_adapter_configs').get(sessionId)).toMatchObject({
-        permission_mode: 'plan',
-      })
-      expect(hubTableRecords(root, 'session_adapter_resume_handles').get(sessionId)).toMatchObject({
-        adapter_resume_protocol_version: 1,
-        data_json: { native: 'shell', cwd: newWorktree },
-      })
+      const pending = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      const sessionId = pending.sessionId
+      expect(sessionId).toMatch(/^session-/)
+      expect(adapter.launches).toHaveLength(0)
+      expect((await ctx.agentHub.describe()).drafts).toEqual([{
+        sessionId,
+        runtime: { kind: 'dsh' },
+        target: { kind: 'new-checkout', workspaceId: 'workspace-project', checkoutTitle: null },
+        config: null,
+      }])
+      expect(await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' }))
+        .toEqual({ sessionId })
+      const selected = await ctx.agentHub.setDraftRuntime(sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      expect(selected.sessionId).toBe(sessionId)
+      expect(selected.config).toEqual({ model: 'fake-model', reasoningEffort: 'low', mode: 'default', providerOptions: {} })
+      expect(adapter.launches).toHaveLength(0)
+      expect(hubTableRecords(root, 'sessions').size).toBe(0)
+      const catalog = await ctx.agentHub.describeDraftCatalog(sessionId)
+      expect(catalog.catalog.models.map(model => model.id)).toEqual(['fake-model', 'other-model'])
+      const configured = await ctx.agentHub.configureDraft(sessionId, { model: 'other-model', mode: 'plan' })
+      expect(configured.config).toEqual({ model: 'other-model', reasoningEffort: 'low', mode: 'plan', providerOptions: {} })
+      expect(adapter.launches).toHaveLength(0)
+      expect((await ctx.agentHub.describe()).drafts[0]?.config).toEqual(configured.config)
+      const native = await ctx.agentHub.setDraftRuntime(sessionId, { kind: 'dsh' })
+      expect(native.config).toBeNull()
+      expect(native.sessionId).toBe(sessionId)
+      expect((await ctx.agentHub.describe()).drafts).toHaveLength(1)
     } finally {
       await disposeHarness(ctx, handles)
     }
   })
 
-  it('keeps checkout and SQLite session binding when the worktree reopen fails', async () => {
+  it('creates a new-checkout adapter session with chosen config only on first prompt', async () => {
     const root = await workspaceDir()
     const project = await workspaceDir()
-    const newWorktree = join(project, '.worktrees', 'failed')
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const adapter = new ResumeWritingAdapter('fake-a')
+    configureAdapter(adapter)
+    let controller: ReturnType<typeof provideSessionController> | undefined
+    const { ctx } = await mount(root, adapter, {
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => {
+        controller = provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project).controller
+      },
+    })
+    try {
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      await ctx.agentHub.setDraftCheckoutTitle(draft.sessionId, 'My checkout')
+      await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      await ctx.agentHub.configureDraft(draft.sessionId, { model: 'other-model', mode: 'plan' })
+      expect(adapter.launches).toHaveLength(0)
+      if (controller?.prompt === undefined) throw new Error('missing prompt bridge')
+      await controller.prompt({
+        requestId: 'draft-1',
+        sessionId: brandString<SessionId>(draft.sessionId),
+        mode: 'queue',
+        content: [{ type: 'text', text: 'first message' }],
+      }, new AbortController().signal)
+      await waitFor(() => ctx.agentHub.listCheckouts().length === 1, 'draft checkout')
+      const adapterSessionId = adapterSessionIdOf(root)
+      if (adapterSessionId === undefined) throw new Error('missing adapter session')
+      expect(adapterSessionId).toMatch(/^hub-fake-a-/)
+      expect(env.attached).toContain(adapterSessionId)
+      expect(env.workspace.sessionIds.map(String)).toContain(adapterSessionId)
+      expect(adapter.launches).toHaveLength(1)
+      expect(adapter.launches[0]).toMatchObject({
+        cwd: project,
+        model: 'other-model',
+        reasoningEffort: 'low',
+        config: { mode: 'plan' },
+      })
+      const agent = liveAgent(ctx, adapterSessionId)
+      await agent.whenIdle()
+      const firstInput = adapter.sessions[0]?.sent.find(entry => inputText(entry.input).includes('first message'))
+      expect(firstInput).toBeDefined()
+      const adapterEvents = await storedEvents(ctx, adapterSessionId)
+      const firstUserMessage = adapterEvents.find(event => event.type === 'user/message')
+      expect(firstUserMessage?.type === 'user/message' ? firstUserMessage.data.source : undefined)
+        .toMatchObject({ kind: 'user', rpcId: 'draft-1' })
+      const checkout = ctx.agentHub.listCheckouts()[0]
+      expect(checkout).toMatchObject({
+        path: project, kind: 'local', workspaceId: 'workspace-project', title: 'My checkout', firstSessionId: adapterSessionId,
+      })
+      expect((await ctx.agentHub.describe()).drafts).toEqual([])
+      expect((await ctx.agentHub.describe()).checkouts[0]?.sessionIds).toEqual([adapterSessionId])
+      expect(hubTableRecords(root, 'sessions').get(adapterSessionId)).toMatchObject({
+        checkout_id: checkout?.id, adapter_id: 'fake-a',
+      })
+      expect(hubTableRecords(root, 'session_adapter_resume_handles').get(adapterSessionId)).toMatchObject({
+        adapter_resume_protocol_version: 1, data_json: { native: 'shell', cwd: project },
+      })
+      expect(env.registry.archived.has(brandString<SessionId>(draft.sessionId))).toBe(false)
+      const placeholderEvents = await storedEvents(ctx, draft.sessionId)
+      expect(placeholderEvents.some(event => event.type === 'turn/start')).toBe(false)
+      expect(placeholderEvents.some(event => event.type === 'user/message')).toBe(false)
+      const again = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      expect(again.sessionId).toBe(draft.sessionId)
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('binds an existing-checkout draft prompt to the existing checkout without creating another', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const nested = join(project, 'worktree')
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(nested, { recursive: true })
     const env = createWorkspaceEnv(project)
     const handles: AgentHandle[] = []
     const cwdBySession = new Map<string, string>()
     const adapter = new FakeAdapter('fake-a')
     configureAdapter(adapter)
-    let workingDirectory: { get: (session: Session) => string; set: (agent: Agent, path: string) => Promise<string> } | undefined
+    let workingDirectory: TestWorkingDirectory | undefined
     const { ctx } = await mount(root, adapter, {
       workspaceRegistry: env.registry,
       prepare: async prepareCtx => {
         workingDirectory = provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project).workingDirectory
       },
     })
-    const { mkdir } = await import('node:fs/promises')
-    await mkdir(newWorktree, { recursive: true })
     try {
-      const pending = await ctx.agentHub.beginPendingCheckout('workspace-project')
-      const created = await ctx.agentHub.replaceBlankRuntime({
-        sessionId: pending.sessionId,
-        runtime: { kind: 'hub', adapterId: 'fake-a' },
-      })
-      const sessionId = created.sessionId
-      const originalOpen = adapter.openSession.bind(adapter)
-      let failedOnce = false
-      adapter.openSession = async (launch: HarnessLaunch) => {
-        if (!failedOnce && launch.cwd === newWorktree) {
-          failedOnce = true
-          throw new Error('new worktree open failed')
-        }
-        return await originalOpen(launch)
+      const checkout = await createCheckoutFixture(ctx, { path: nested, workspaceId: 'workspace-project' })
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'existing-checkout', checkoutId: checkout.id })
+      expect((await ctx.agentHub.describe()).checkouts.find(record => record.id === checkout.id)?.sessionIds)
+        .toEqual([checkout.firstSessionId])
+      await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      await ctx.agentHub.configureDraft(draft.sessionId, { model: 'other-model' })
+      await ctx.agentHub.handleDraftPrompt({
+        requestId: 'draft-2',
+        sessionId: brandString<SessionId>(draft.sessionId),
+        mode: 'queue',
+        content: [{ type: 'text', text: 'existing checkout prompt' }],
+      }, new AbortController().signal)
+      await waitFor(() => adapter.launches.length === 1, 'adapter launch')
+      const adapterSessionId = adapterSessionIdOf(root)
+      if (adapterSessionId === undefined) throw new Error('missing adapter session')
+      await liveAgent(ctx, adapterSessionId).whenIdle()
+      expect(ctx.agentHub.listCheckouts()).toHaveLength(1)
+      expect(adapter.launches[0]).toMatchObject({ cwd: nested, model: 'other-model', reasoningEffort: 'low' })
+      const committed = await ctx.agentHub.describe()
+      expect(committed.drafts).toEqual([])
+      expect(committed.checkouts.find(record => record.id === checkout.id)?.sessionIds)
+        .toEqual(expect.arrayContaining([checkout.firstSessionId, adapterSessionId]))
+      expect(committed.checkouts.find(record => record.id === checkout.id)?.sessionIds)
+        .not.toContain(draft.sessionId)
+      if (workingDirectory !== undefined) {
+        expect(cwdBySession.get(adapterSessionId)).toBe(nested)
       }
-      const agent = liveAgent(ctx, sessionId)
-      if (workingDirectory === undefined) throw new Error('missing workingDirectory')
-      await agent.runMaintenance(async () => {
-        await workingDirectory!.set(agent, newWorktree)
-        appendPluginRecord(agent.session, 'plugin:worktree/created', {
-          path: newWorktree,
-          branch: 'failed-branch',
-          baseCommit: 'b'.repeat(40),
-          repositoryRoot: project,
-        })
-      })
-      agent.followup(userMessage('first message'))
-      await agent.whenIdle()
-      await waitFor(() => ctx.agentHub.listCheckouts().length === 1, 'failed reopen checkout')
-
-      if (!(agent instanceof HubAgent)) throw new Error('expected HubAgent')
-      const firstEvents = await storedEvents(ctx, sessionId)
-      expect(firstEvents.some(event => event.type === 'user/message'
-        && eventText(event) === 'first message')).toBe(true)
-      expect(agent.inbox.nextTurn).toHaveLength(0)
-      expect(failedOnce).toBe(true)
-      expect(adapter.launches).toHaveLength(1)
-      expect(adapter.sessions[0]?.disposed).toBe(true)
-      const checkout = ctx.agentHub.listCheckouts()[0]
-      expect(checkout).toMatchObject({ path: newWorktree, kind: 'worktree', workspaceId: 'workspace-project' })
-      const state = await ctx.agentHub.describe()
-      expect(state.pendingCheckouts).toEqual([])
-      expect(state.checkouts.find(record => record.id === checkout?.id)?.sessionIds).toEqual([sessionId])
-      expect(hubTableRecords(root, 'sessions').get(sessionId)).toMatchObject({
-        checkout_id: checkout!.id,
-        adapter_id: 'fake-a',
-      })
-      expect(hubTableRecords(root, 'session_adapter_configs').get(sessionId)).toBeDefined()
-
-      agent.followup(userMessage('retry message'))
-      await agent.whenIdle()
-      await waitFor(() => adapter.launches.length === 2, 'retry harness open')
-      expect(adapter.launches[1]).toMatchObject({ cwd: newWorktree, origin: { kind: 'create' } })
-      const retrySends = adapter.sessions[1]?.sent.filter(entry => entry.mode === 'followup') ?? []
-      expect(retrySends).toHaveLength(1)
-      expect(inputText(retrySends[0]!.input)).toContain('retry message')
-      const retryEvents = await storedEvents(ctx, sessionId)
-      expect(retryEvents.some(event => event.type === 'user/message'
-        && eventText(event) === 'retry message')).toBe(true)
-      expect(retryEvents.at(-1)?.type).toBe('turn/end')
-      expect(lastTurnEnd(retryEvents).data.reason).toEqual({ kind: 'completed' })
-      expect(agent.inbox.nextTurn).toHaveLength(0)
     } finally {
       await disposeHarness(ctx, handles)
     }
   })
 
-  it('binds a local checkout without reopening when a pending external session sends its first message', async () => {
+  it('keeps the draft and placeholder when adapter session creation fails', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const adapter = new FakeAdapter('fake-a')
+    configureAdapter(adapter)
+    adapter.openSession = async () => { throw new Error('adapter open failed') }
+    const { ctx } = await mount(root, adapter, {
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => { provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project) },
+    })
+    try {
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      await expect(ctx.agentHub.handleDraftPrompt({
+        requestId: 'draft-fail',
+        sessionId: brandString<SessionId>(draft.sessionId),
+        mode: 'queue',
+        content: [{ type: 'text', text: 'will fail' }],
+      }, new AbortController().signal)).rejects.toThrow(/adapter open failed/)
+      expect(ctx.agentHub.listCheckouts()).toEqual([])
+      expect(adapterSessionIdOf(root)).toBeUndefined()
+      expect((await ctx.agentHub.describe()).drafts).toHaveLength(1)
+      expect(ctx.agents.get(brandString<SessionId>(draft.sessionId))).toBeDefined()
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('replays the Forge worktree request onto the adapter session created from the draft', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const newWorktree = join(project, '.worktrees', 'feature')
+    const otherCheckoutPath = join(project, 'other-checkout')
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(newWorktree, { recursive: true })
+    await mkdir(otherCheckoutPath, { recursive: true })
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const adapter = new ResumeWritingAdapter('fake-a')
+    configureAdapter(adapter)
+    let workingDirectory: TestWorkingDirectory | undefined
+    const { ctx } = await mount(root, adapter, {
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => {
+        workingDirectory = provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project).workingDirectory
+      },
+    })
+    try {
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      await ctx.agentHub.setDraftCheckoutTitle(draft.sessionId, 'My checkout')
+      const placeholderAgent = liveAgent(ctx, draft.sessionId)
+      appendPluginRecord(placeholderAgent.session, 'plugin:client-ui-forge/worktree', { action: 'request', from: 'main' })
+      await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      await ctx.agentHub.configureDraft(draft.sessionId, { model: 'other-model', mode: 'plan' })
+      ctx.on('agent/pre-step', async ({ agent }, next) => {
+        if (String(agent.id).startsWith('hub-fake-a-') && cwdBySession.get(String(agent.id)) !== newWorktree) {
+          if (workingDirectory !== undefined) await workingDirectory.set(agent, newWorktree)
+          appendPluginRecord(agent.session, 'plugin:worktree/created', {
+            path: newWorktree, branch: 'feature', baseCommit: 'a'.repeat(40), repositoryRoot: project,
+          })
+        }
+        return await next()
+      })
+      await ctx.agentHub.handleDraftPrompt({
+        requestId: 'draft-forge',
+        sessionId: brandString<SessionId>(draft.sessionId),
+        mode: 'queue',
+        content: [{ type: 'text', text: 'first message' }],
+      }, new AbortController().signal)
+      await waitFor(() => ctx.agentHub.listCheckouts().length === 1, 'worktree checkout')
+      const adapterSessionId = adapterSessionIdOf(root)
+      if (adapterSessionId === undefined) throw new Error('missing adapter session')
+      await liveAgent(ctx, adapterSessionId).whenIdle()
+      await waitFor(() => {
+        const events = ctx.agents.get(brandString<SessionId>(adapterSessionId))?.session.snapshotEvents() ?? []
+        return events.some(event => event.type === 'turn/end')
+      }, 'adapter turn end')
+      const events = await storedEvents(ctx, adapterSessionId)
+      expect(lastTurnEnd(events).data.reason).toEqual({ kind: 'completed' })
+      expect(events.some(event => event.type === 'assistant/message' && eventText(event) === 'ok')).toBe(true)
+      expect(pluginRecords(events, 'plugin:client-ui-forge/worktree').some(record =>
+        typeof record.data === 'object' && record.data !== null
+        && Reflect.get(record.data, 'action') === 'request')).toBe(true)
+      expect(adapter.launches).toHaveLength(2)
+      expect(adapter.launches.at(-1)).toMatchObject({
+        cwd: newWorktree, origin: { kind: 'create' }, model: 'other-model', reasoningEffort: 'low', config: { mode: 'plan' },
+      })
+      const checkout = ctx.agentHub.listCheckouts()[0]
+      expect(checkout).toMatchObject({
+        path: newWorktree, kind: 'worktree', workspaceId: 'workspace-project', title: 'My checkout', firstSessionId: adapterSessionId,
+      })
+      expect((await ctx.agentHub.describe()).drafts).toEqual([])
+      expect(hubTableRecords(root, 'sessions').get(adapterSessionId)).toMatchObject({
+        checkout_id: checkout?.id, adapter_type: 'fake', adapter_id: 'fake-a', origin: { kind: 'new' },
+      })
+      expect(hubTableRecords(root, 'session_adapter_resume_handles').get(adapterSessionId)).toMatchObject({
+        adapter_resume_protocol_version: 1, data_json: { native: 'shell', cwd: newWorktree },
+      })
+      const placeholderEvents = await storedEvents(ctx, draft.sessionId)
+      expect(pluginRecords(placeholderEvents, 'plugin:client-ui-forge/worktree').some(record =>
+        typeof record.data === 'object' && record.data !== null
+        && Reflect.get(record.data, 'action') === 'request')).toBe(true)
+      expect(pluginRecords(placeholderEvents, 'plugin:client-ui-forge/worktree').some(record =>
+        typeof record.data === 'object' && record.data !== null
+        && Reflect.get(record.data, 'action') === 'cancel')).toBe(false)
+      const otherCheckout = await createCheckoutFixture(ctx, {
+        path: otherCheckoutPath,
+        workspaceId: 'workspace-project',
+      })
+      const otherDraft = await ctx.agentHub.beginDraftSession({
+        kind: 'existing-checkout',
+        checkoutId: otherCheckout.id,
+      })
+      expect(otherDraft.sessionId).not.toBe(draft.sessionId)
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('defers native draft checkout binding until pre-step creates the forge worktree', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const newWorktree = join(project, '.worktrees', 'native-pre-step')
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    let nativeHandle: AgentHandle | undefined
+    let workingDirectory: TestWorkingDirectory | undefined
+    const { ctx } = await mount(root, undefined, {
+      workspaceRegistry: env.registry,
+      prepare: async (prepareCtx) => {
+        workingDirectory = provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project, (handle) => {
+          nativeHandle = handle
+        }).workingDirectory
+        prepareCtx.llm.registerAdapter(['native-forge'], new StopLlmAdapter())
+      },
+    })
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(newWorktree, { recursive: true })
+    try {
+      const pending = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      const handle = nativeHandle
+      if (handle === undefined || workingDirectory === undefined) throw new Error('missing native fixture')
+      handle.agent.model.select({ provider: 'native-forge', model: 'native-model' })
+      appendPluginRecord(handle.agent.session, 'plugin:client-ui-forge/worktree', { action: 'request', from: 'main' })
+      ctx.on('agent/pre-step', async ({ agent }, next) => {
+        await workingDirectory!.set(agent, newWorktree)
+        appendPluginRecord(agent.session, 'plugin:worktree/created', {
+          path: newWorktree, branch: 'native-pre-step', baseCommit: 'e'.repeat(40), repositoryRoot: project,
+        })
+        return await next()
+      })
+      handle.agent.followup(userMessage('native first message'))
+      await handle.agent.whenIdle()
+      await waitFor(() => ctx.agentHub.listCheckouts().length === 1, 'native pre-step checkout')
+      const checkouts = ctx.agentHub.listCheckouts()
+      expect(checkouts).toHaveLength(1)
+      expect(checkouts[0]).toMatchObject({
+        path: newWorktree, kind: 'worktree', workspaceId: 'workspace-project', firstSessionId: pending.sessionId,
+      })
+      expect((await ctx.agentHub.describe()).drafts).toEqual([])
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('moves a native draft placeholder to its target checkout only when submitting', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const nested = join(project, 'worktree')
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(nested, { recursive: true })
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const { ctx } = await mount(root, undefined, {
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => {
+        provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project, undefined, true)
+        prepareCtx.llm.registerAdapter(['native-forge'], new StopLlmAdapter())
+      },
+    })
+    try {
+      const checkout = await createCheckoutFixture(ctx, { path: nested, workspaceId: 'workspace-project' })
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'existing-checkout', checkoutId: checkout.id })
+      expect(cwdBySession.get(draft.sessionId)).toBe(project)
+      const agent = ctx.agents.get(brandString<SessionId>(draft.sessionId))
+      if (agent === undefined) throw new Error('missing native draft agent')
+      agent.model.select({ provider: 'native-forge', model: 'native-model' })
+      agent.followup(userMessage('native draft prompt'))
+      await agent.whenIdle()
+      expect((await ctx.agentHub.describe()).drafts).toEqual([])
+      const state = await ctx.agentHub.describe()
+      expect(state.checkouts.find(record => record.id === checkout.id)?.sessionIds).toContain(draft.sessionId)
+      const events = await storedEvents(ctx, draft.sessionId)
+      expect(events.toReversed().find(event => event.type === 'workspace-root/change')?.data.cwd).toBe(nested)
+      expect(events.findIndex(event => event.type === 'workspace-root/change'))
+        .toBeLessThan(events.findIndex(event => event.type === 'turn/start'))
+      expect(events.filter(event => event.type === 'step/start')).toHaveLength(1)
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('waits for a pending runtime switch before routing the draft prompt', async () => {
     const root = await workspaceDir()
     const project = await workspaceDir()
     const env = createWorkspaceEnv(project)
     const handles: AgentHandle[] = []
     const cwdBySession = new Map<string, string>()
     const adapter = new ResumeWritingAdapter('fake-a')
+    configureAdapter(adapter)
+    const defaultDescribe = adapter.describeCatalog.bind(adapter)
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    let gated = false
+    adapter.describeCatalogImpl = async (request, signal) => {
+      if (!gated) {
+        gated = true
+        entered.resolve()
+        await gate.promise
+      }
+      return await defaultDescribe(request, signal)
+    }
+    let controller: ReturnType<typeof provideSessionController> | undefined
+    const { ctx } = await mount(root, adapter, {
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => {
+        controller = provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project).controller
+      },
+    })
+    try {
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      const switching = ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      await entered.promise
+      if (controller?.prompt === undefined) throw new Error('missing prompt bridge')
+      const prompting = controller.prompt({
+        requestId: 'race-request',
+        sessionId: brandString<SessionId>(draft.sessionId),
+        mode: 'queue',
+        content: [{ type: 'text', text: 'send after runtime switch' }],
+      }, new AbortController().signal)
+      gate.resolve()
+      await switching
+      expect(await prompting).toEqual({ accepted: true })
+      await waitFor(() => adapterSessionIdOf(root) !== undefined, 'adapter session record')
+      const adapterSessionId = adapterSessionIdOf(root)
+      if (adapterSessionId === undefined) throw new Error('missing adapter session')
+      await liveAgent(ctx, adapterSessionId).whenIdle()
+      expect((await ctx.agentHub.describe()).drafts).toEqual([])
+      const placeholderEvents = await storedEvents(ctx, draft.sessionId)
+      expect(placeholderEvents.some(event => event.type === 'turn/start')).toBe(false)
+      expect(placeholderEvents.some(event => event.type === 'user/message')).toBe(false)
+    } finally {
+      gate.resolve()
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('does not resurrect a draft removed while a catalog query is in flight', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const adapter = new FakeAdapter('fake-a')
+    configureAdapter(adapter)
+    const defaultDescribe = adapter.describeCatalog.bind(adapter)
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    let gateNext = false
+    adapter.describeCatalogImpl = async (request, signal) => {
+      if (gateNext) {
+        gateNext = false
+        entered.resolve()
+        await gate.promise
+      }
+      return await defaultDescribe(request, signal)
+    }
+    const { ctx } = await mount(root, adapter, {
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => {
+        provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project, undefined, true)
+      },
+    })
+    try {
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      gateNext = true
+      const configuring = ctx.agentHub.configureDraft(draft.sessionId, { model: 'other-model' })
+      await entered.promise
+      await ctx.parallel('workspace/session-archived', { sessionId: brandString<SessionId>(draft.sessionId) })
+      gate.resolve()
+      await expect(configuring).rejects.toThrow(/draft session was removed or replaced/)
+      expect((await ctx.agentHub.describe()).drafts).toEqual([])
+    } finally {
+      gate.resolve()
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('does not block another workspace while an adapter catalog query is pending', async () => {
+    const root = await workspaceDir()
+    const projectA = await workspaceDir()
+    const projectB = await workspaceDir()
+    const registry = testWorkspaceRegistry({
+      workspaces: [
+        { id: 'workspace-a', path: projectA, title: 'A' },
+        { id: 'workspace-b', path: projectB, title: 'B' },
+      ],
+    })
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const adapter = new FakeAdapter('fake-a')
+    configureAdapter(adapter)
+    const defaultDescribe = adapter.describeCatalog.bind(adapter)
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    let gated = false
+    adapter.describeCatalogImpl = async (request, signal) => {
+      if (!gated) {
+        gated = true
+        entered.resolve()
+        await gate.promise
+      }
+      return await defaultDescribe(request, signal)
+    }
+    const { ctx } = await mount(root, adapter, {
+      workspaceRegistry: registry,
+      prepare: async prepareCtx => {
+        provideSessionController(prepareCtx, {
+          handles,
+          cwdBySession,
+          workspacePaths: { 'workspace-a': projectA, 'workspace-b': projectB },
+        })
+        provideWorkingDirectory(prepareCtx, { fallback: projectA, cwdBySession, appendChange: true })
+      },
+    })
+    try {
+      const draftA = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-a' })
+      const switching = ctx.agentHub.setDraftRuntime(draftA.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      await entered.promise
+      const draftB = await Promise.race([
+        ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-b' }),
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(() => { reject(new Error('workspace B draft creation was blocked')) }, 500)
+        }),
+      ])
+      expect(draftB.sessionId).toBeTruthy()
+      gate.resolve()
+      await switching
+    } finally {
+      gate.resolve()
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('accepts an uploaded image receipt for an adapter that declares image input', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const adapter = new FakeAdapter('fake-a')
+    configureAdapter(adapter)
+    adapter.capabilities = { ...adapter.capabilities, inputs: ['text', 'image'] }
+    const boundRequests: { readonly receipts: readonly string[]; readonly requestId: string }[] = []
+    let committedBindings = 0
+    const retiredRequests: string[] = []
+    let controller: ReturnType<typeof provideSessionController> | undefined
+    const { ctx } = await mount(root, adapter, {
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => {
+        controller = provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project).controller
+        prepareCtx.provide('fileUploads', {
+          resolve: (_agent: unknown, receiptId: string) => receiptId === 'image-receipt'
+            ? {
+                type: 'image' as const,
+                attachment: {
+                  attachmentId: 'stub-image',
+                  mediaType: 'image/png',
+                  bytes: 4,
+                  width: 1,
+                  height: 1,
+                },
+                encodedBytes: 4,
+              }
+            : undefined,
+          bindPrompt: (_agent: unknown, receipts: readonly string[], requestId: string) => {
+            boundRequests.push({ receipts, requestId })
+            return {
+              commit: () => { committedBindings += 1 },
+              [Symbol.dispose]: () => {},
+            }
+          },
+          retirePrompt: (_agent: unknown, requestId: string) => {
+            retiredRequests.push(requestId)
+          },
+        })
+      },
+    })
+    try {
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      if (controller?.prompt === undefined) throw new Error('missing prompt bridge')
+      await controller.prompt({
+        requestId: 'image-receipt-request',
+        sessionId: brandString<SessionId>(draft.sessionId),
+        mode: 'queue',
+        content: [{ type: 'file', receiptId: 'image-receipt' }],
+      }, new AbortController().signal)
+      await waitFor(() => adapterSessionIdOf(root) !== undefined, 'adapter launch from image receipt')
+      const adapterSessionId = adapterSessionIdOf(root)
+      if (adapterSessionId === undefined) throw new Error('missing adapter session')
+      await liveAgent(ctx, adapterSessionId).whenIdle()
+      const sent = adapter.sessions[0]?.sent.find(entry => messageContent(entry.input).some(block => block.type === 'image'))
+      expect(sent).toBeDefined()
+      expect(boundRequests).toEqual([{ receipts: ['image-receipt'], requestId: 'image-receipt-request' }])
+      expect(committedBindings).toBe(1)
+      expect(retiredRequests).toEqual(['image-receipt-request'])
+      expect((await ctx.agentHub.describe()).drafts).toEqual([])
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('submits an adapter draft prompt through the Hub HTTP action with source metadata', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const adapter = new FakeAdapter('fake-a')
+    configureAdapter(adapter)
+    const connection = new FakeConnection()
+    const { ctx } = await mount(root, adapter, {
+      connection,
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => {
+        provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project)
+      },
+    })
+    try {
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      const route = connection.routes.get(HUB_ACTION_PATH)
+      if (route === undefined) throw new Error('missing Agent Hub action route')
+      const invalid = await route.fetch(new Request('http://localhost' + HUB_ACTION_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'submitDraftPrompt',
+          sessionId: draft.sessionId,
+          requestId: 'http-invalid-time-zone',
+          mode: 'queue',
+          content: [{ type: 'text', text: 'invalid timezone' }],
+          clientTimeZone: '+08:00',
+        }),
+      }))
+      expect(invalid.status).toBe(400)
+      expect(await invalid.text()).toMatch(/clientTimeZone/)
+      expect(adapter.launches).toHaveLength(0)
+      const response = await route.fetch(new Request('http://localhost' + HUB_ACTION_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'submitDraftPrompt',
+          sessionId: draft.sessionId,
+          requestId: 'http-draft-prompt',
+          mode: 'queue',
+          content: [{ type: 'text', text: 'hello via http' }],
+          clientTimeZone: 'Asia/Chongqing',
+        }),
+      }))
+      expect(response.status).toBe(200)
+      const body: unknown = await response.json()
+      if (typeof body !== 'object' || body === null) throw new Error('missing HTTP draft prompt body')
+      expect(Reflect.get(body, 'accepted')).toBe(true)
+      const submittedSessionId = Reflect.get(body, 'sessionId')
+      if (typeof submittedSessionId !== 'string') throw new Error('missing submitted session id')
+      expect(submittedSessionId).toMatch(/^hub-fake-a-/)
+      await waitFor(() => adapterSessionIdOf(root) !== undefined, 'adapter session record')
+      await liveAgent(ctx, submittedSessionId).whenIdle()
+      const events = await storedEvents(ctx, submittedSessionId)
+      const firstUserMessage = events.find(event => event.type === 'user/message')
+      expect(firstUserMessage?.type === 'user/message' ? firstUserMessage.data.source : undefined)
+        .toMatchObject({ kind: 'user', rpcId: 'http-draft-prompt', clientTimeZone: 'Asia/Shanghai' })
+      expect((await ctx.agentHub.describe()).drafts).toEqual([])
+      const placeholderEvents = await storedEvents(ctx, draft.sessionId)
+      expect(placeholderEvents.some(event => event.type === 'user/message')).toBe(false)
+      expect(placeholderEvents.some(event => event.type === 'turn/start')).toBe(false)
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('forwards a non-owner invocation principal through the prompt bridge', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const adapter = new FakeAdapter('fake-a')
+    configureAdapter(adapter)
+    let controller: ReturnType<typeof provideSessionController> | undefined
+    const { ctx } = await mount(root, adapter, {
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => {
+        controller = provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project).controller
+      },
+    })
+    try {
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      const prompt = controller?.prompt
+      if (prompt === undefined) throw new Error('missing prompt bridge')
+      const bound = { ctx: { invocation: { peer: { principal: { kind: 'user', id: 'remote-a' } } } } }
+      const request = {
+        requestId: 'bridge-principal',
+        sessionId: brandString<SessionId>(draft.sessionId),
+        mode: 'queue' as const,
+        content: [{ type: 'text' as const, text: 'principal prompt' }],
+      }
+      expect(await Reflect.apply(prompt, bound, [request, new AbortController().signal])).toEqual({ accepted: true })
+      await waitFor(() => adapterSessionIdOf(root) !== undefined, 'adapter session record')
+      const adapterSessionId = adapterSessionIdOf(root)
+      if (adapterSessionId === undefined) throw new Error('missing adapter session')
+      await liveAgent(ctx, adapterSessionId).whenIdle()
+      const events = await storedEvents(ctx, adapterSessionId)
+      const firstUserMessage = events.find(event => event.type === 'user/message')
+      expect(firstUserMessage?.type === 'user/message' ? firstUserMessage.data.source : undefined)
+        .toMatchObject({ kind: 'user', rpcId: 'bridge-principal', principal: { kind: 'user', id: 'remote-a' } })
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('reuses an unsent blank draft across checkouts in the same workspace', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const firstPath = join(project, 'first-checkout')
+    const secondPath = join(project, 'second-checkout')
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(firstPath, { recursive: true })
+    await mkdir(secondPath, { recursive: true })
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const { ctx } = await mount(root, undefined, {
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => {
+        provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project, undefined, true)
+      },
+    })
+    try {
+      const first = await createCheckoutFixture(ctx, { path: firstPath, workspaceId: 'workspace-project' })
+      const second = await createCheckoutFixture(ctx, { path: secondPath, workspaceId: 'workspace-project' })
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'existing-checkout', checkoutId: first.id })
+      const reused = await ctx.agentHub.beginDraftSession({ kind: 'existing-checkout', checkoutId: second.id })
+      expect(reused.sessionId).toBe(draft.sessionId)
+      expect((await ctx.agentHub.describe()).drafts).toEqual([{
+        sessionId: draft.sessionId,
+        runtime: { kind: 'dsh' },
+        target: { kind: 'existing-checkout', checkoutId: second.id },
+        config: null,
+      }])
+      const events = await storedEvents(ctx, draft.sessionId)
+      expect(events.some(event => event.type === 'workspace-root/change')).toBe(false)
+      expect(events.some(event => event.type === 'turn/start')).toBe(false)
+      const agent = ctx.agents.get(brandString<SessionId>(draft.sessionId))
+      if (agent === undefined) throw new Error('missing placeholder agent')
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+        .some(message => message.source.kind === 'working-directory')).toBe(false)
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('skips a workspace blank draft with a pending Forge request for an existing checkout', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const checkoutPath = join(project, 'existing')
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(checkoutPath, { recursive: true })
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const { ctx } = await mount(root, undefined, {
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => {
+        provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project)
+      },
+    })
+    try {
+      const checkout = await createCheckoutFixture(ctx, { path: checkoutPath, workspaceId: 'workspace-project' })
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      const agent = liveAgent(ctx, draft.sessionId)
+      appendPluginRecord(agent.session, 'plugin:client-ui-forge/worktree', { action: 'request', from: 'main' })
+      const next = await ctx.agentHub.beginDraftSession({ kind: 'existing-checkout', checkoutId: checkout.id })
+      expect(next.sessionId).not.toBe(draft.sessionId)
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('keeps multiple adapter-committed placeholders in one workspace', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const paths = ['pool-a', 'pool-b', 'pool-c', 'pool-d'].map(name => join(project, name))
+    const { mkdir } = await import('node:fs/promises')
+    for (const path of paths) await mkdir(path, { recursive: true })
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const adapter = new FakeAdapter('fake-a')
     configureAdapter(adapter)
     const { ctx } = await mount(root, adapter, {
       workspaceRegistry: env.registry,
@@ -537,48 +922,172 @@ describe('agent hub: 内存待建 Checkout 与外部 Harness', () => {
       },
     })
     try {
-      const pending = await ctx.agentHub.beginPendingCheckout('workspace-project')
-      await ctx.agentHub.finalizePendingCheckout(pending.sessionId, 'Local checkout')
-      const created = await ctx.agentHub.replaceBlankRuntime({
-        sessionId: pending.sessionId,
-        runtime: { kind: 'hub', adapterId: 'fake-a' },
-      })
-      const sessionId = created.sessionId
-      await ctx.agentHub.selectModel(sessionId, { model: 'other-model', reasoningEffort: 'low' })
-      await ctx.agentHub.configureAgent(sessionId, { mode: 'plan' })
-      const agent = liveAgent(ctx, sessionId)
-      agent.followup(userMessage('first message'))
-      await agent.whenIdle()
-      await waitFor(() => ctx.agentHub.listCheckouts().length === 1, 'local checkout')
-
-      expect(adapter.launches).toHaveLength(1)
-      expect(adapter.sessions[0]?.disposed).toBe(false)
-      const localSends = adapter.sessions[0]?.sent.filter(entry => entry.mode === 'followup') ?? []
-      expect(localSends).toHaveLength(1)
-      expect(inputText(localSends[0]!.input)).toContain('first message')
-      const checkout = ctx.agentHub.listCheckouts()[0]
-      expect(checkout).toMatchObject({
-        path: project,
-        kind: 'local',
-        workspaceId: 'workspace-project',
-        title: 'Local checkout',
-      })
-      const state = await ctx.agentHub.describe()
-      expect(state.pendingCheckouts).toEqual([])
-      expect(state.checkouts.find(record => record.id === checkout?.id)?.sessionIds).toEqual([sessionId])
-      expect(hubTableRecords(root, 'sessions').get(sessionId)).toMatchObject({
-        checkout_id: checkout!.id,
-        adapter_type: 'fake',
-        adapter_id: 'fake-a',
-      })
-      expect(hubTableRecords(root, 'session_adapter_configs').get(sessionId)).toMatchObject({
-        permission_mode: 'plan',
-      })
-      expect(hubTableRecords(root, 'session_adapter_resume_handles').get(sessionId)).toMatchObject({
-        data_json: { native: 'shell', cwd: project },
-      })
+      const [checkoutA, checkoutB, checkoutC, checkoutD] = await Promise.all(
+        paths.map(path => createCheckoutFixture(ctx, { path, workspaceId: 'workspace-project' })),
+      )
+      if (checkoutA === undefined || checkoutB === undefined
+        || checkoutC === undefined || checkoutD === undefined) {
+        throw new Error('missing checkout fixtures')
+      }
+      const draftA = await ctx.agentHub.beginDraftSession({ kind: 'existing-checkout', checkoutId: checkoutA.id })
+      await ctx.agentHub.setDraftRuntime(draftA.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      const draftB = await ctx.agentHub.beginDraftSession({ kind: 'existing-checkout', checkoutId: checkoutB.id })
+      expect(draftB.sessionId).not.toBe(draftA.sessionId)
+      await ctx.agentHub.setDraftRuntime(draftB.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      await ctx.agentHub.handleDraftPrompt({
+        requestId: 'pool-a-request',
+        sessionId: brandString<SessionId>(draftA.sessionId),
+        mode: 'queue',
+        content: [{ type: 'text', text: 'a' }],
+      }, new AbortController().signal)
+      await ctx.agentHub.handleDraftPrompt({
+        requestId: 'pool-b-request',
+        sessionId: brandString<SessionId>(draftB.sessionId),
+        mode: 'queue',
+        content: [{ type: 'text', text: 'b' }],
+      }, new AbortController().signal)
+      await waitFor(() => [...hubTableRecords(root, 'sessions').values()].filter(record =>
+        typeof record === 'object' && record !== null && Reflect.get(record, 'adapter_id') !== null
+        && Reflect.get(record, 'adapter_id') !== undefined).length === 2, 'two adapter sessions')
+      const draftC = await ctx.agentHub.beginDraftSession({ kind: 'existing-checkout', checkoutId: checkoutC.id })
+      await ctx.agentHub.setDraftRuntime(draftC.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      const draftD = await ctx.agentHub.beginDraftSession({ kind: 'existing-checkout', checkoutId: checkoutD.id })
+      expect([draftC.sessionId, draftD.sessionId].toSorted())
+        .toEqual([draftA.sessionId, draftB.sessionId].toSorted())
     } finally {
       await disposeHarness(ctx, handles)
     }
   })
+
+  it('keeps an adapter-committed placeholder in the workspace root and reuses it across checkouts', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const nested = join(project, 'worktree-a')
+    const other = join(project, 'worktree-b')
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(nested, { recursive: true })
+    await mkdir(other, { recursive: true })
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const adapter = new FakeAdapter('fake-a')
+    configureAdapter(adapter)
+    const { ctx } = await mount(root, adapter, {
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => {
+        provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project)
+      },
+    })
+    try {
+      const checkout = await createCheckoutFixture(ctx, { path: nested, workspaceId: 'workspace-project' })
+      const otherCheckout = await createCheckoutFixture(ctx, { path: other, workspaceId: 'workspace-project' })
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'existing-checkout', checkoutId: checkout.id })
+      const createdEvents = await storedEvents(ctx, draft.sessionId)
+      expect(createdEvents.some(event => event.type === 'workspace-root/change')).toBe(false)
+      const placeholderAgent = ctx.agents.get(brandString<SessionId>(draft.sessionId))
+      if (placeholderAgent === undefined) throw new Error('missing placeholder agent')
+      expect([...placeholderAgent.inbox.nextStep, ...placeholderAgent.inbox.nextTurn]
+        .some(message => message.source.kind === 'working-directory')).toBe(false)
+      await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      await ctx.agentHub.handleDraftPrompt({
+        requestId: 'worktree-placeholder-request',
+        sessionId: brandString<SessionId>(draft.sessionId),
+        mode: 'queue',
+        content: [{ type: 'text', text: 'adapter in worktree' }],
+      }, new AbortController().signal)
+      await waitFor(() => adapter.launches.length === 1, 'adapter launch')
+      const adapterSessionId = adapterSessionIdOf(root)
+      if (adapterSessionId === undefined) throw new Error('missing adapter session')
+      await liveAgent(ctx, adapterSessionId).whenIdle()
+      expect(env.registry.archived.has(brandString<SessionId>(draft.sessionId))).toBe(false)
+
+      await ctx.agentHub.setCheckoutArchived(checkout.id, true)
+      expect(env.registry.archived.has(brandString<SessionId>(draft.sessionId))).toBe(false)
+      const placeholderEvents = await storedEvents(ctx, draft.sessionId)
+      expect(placeholderEvents.some(event => event.type === 'turn/start')).toBe(false)
+      expect(placeholderEvents.some(event => event.type === 'user/message')).toBe(false)
+      expect(placeholderEvents.some(event => event.type === 'workspace-root/change')).toBe(false)
+      expect([...placeholderAgent.inbox.nextStep, ...placeholderAgent.inbox.nextTurn]
+        .some(message => message.source.kind === 'working-directory')).toBe(false)
+
+      const next = await ctx.agentHub.beginDraftSession({ kind: 'existing-checkout', checkoutId: otherCheckout.id })
+      expect(next.sessionId).toBe(draft.sessionId)
+      expect((await ctx.agentHub.describe()).drafts).toEqual([{
+        sessionId: draft.sessionId,
+        runtime: { kind: 'dsh' },
+        target: { kind: 'existing-checkout', checkoutId: otherCheckout.id },
+        config: null,
+      }])
+      const reusedEvents = await storedEvents(ctx, draft.sessionId)
+      expect(reusedEvents.some(event => event.type === 'workspace-root/change')).toBe(false)
+      expect(reusedEvents.some(event => event.type === 'turn/start')).toBe(false)
+      expect(reusedEvents.some(event => event.type === 'user/message')).toBe(false)
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
+
+  it('does not reuse a committed draft request id for another native session', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const otherProject = await workspaceDir()
+    const nested = join(otherProject, 'other')
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(nested, { recursive: true })
+    const registry = testWorkspaceRegistry({
+      workspaces: [
+        { id: 'workspace-project', path: project, title: 'Project' },
+        { id: 'workspace-other', path: otherProject, title: 'Other' },
+      ],
+      createId: path => 'workspace-' + path,
+    })
+    const projectWorkspace = registry.workspaces[0]
+    if (projectWorkspace === undefined) throw new Error('missing test workspace')
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const adapter = new FakeAdapter('fake-a')
+    configureAdapter(adapter)
+    let controller: ReturnType<typeof provideSessionController> | undefined
+    const { ctx } = await mount(root, adapter, {
+      workspaceRegistry: registry,
+      prepare: async prepareCtx => {
+        controller = provideTestServices(prepareCtx, projectWorkspace, handles, cwdBySession, project).controller
+        prepareCtx.llm.registerAdapter(['native-forge'], new StopLlmAdapter())
+      },
+    })
+    try {
+      const adapterDraft = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      await ctx.agentHub.setDraftRuntime(adapterDraft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      if (controller?.prompt === undefined) throw new Error('missing prompt bridge')
+      await controller.prompt({
+        requestId: 'shared-request-id',
+        sessionId: brandString<SessionId>(adapterDraft.sessionId),
+        mode: 'queue',
+        content: [{ type: 'text', text: 'adapter message' }],
+      }, new AbortController().signal)
+      await waitFor(() => adapterSessionIdOf(root) !== undefined, 'adapter launch')
+      const adapterSessionId = adapterSessionIdOf(root)
+      if (adapterSessionId === undefined) throw new Error('missing adapter session')
+      await liveAgent(ctx, adapterSessionId).whenIdle()
+
+      const checkout = await createCheckoutFixture(ctx, { path: nested, workspaceId: 'workspace-other' })
+      const nativeDraft = await ctx.agentHub.beginDraftSession({ kind: 'existing-checkout', checkoutId: checkout.id })
+      expect(nativeDraft.sessionId).not.toBe(adapterDraft.sessionId)
+      const nativeAgent = ctx.agents.get(brandString<SessionId>(nativeDraft.sessionId))
+      if (nativeAgent === undefined) throw new Error('missing native draft agent')
+      nativeAgent.model.select({ provider: 'native-forge', model: 'native-model' })
+      expect(await controller.prompt({
+        requestId: 'shared-request-id',
+        sessionId: brandString<SessionId>(nativeDraft.sessionId),
+        mode: 'queue',
+        content: [{ type: 'text', text: 'native message with same request id' }],
+      }, new AbortController().signal)).toEqual({ accepted: true })
+      await nativeAgent.whenIdle()
+      const nativeEvents = await storedEvents(ctx, nativeDraft.sessionId)
+      expect(nativeEvents.some(event => event.type === 'user/message')).toBe(true)
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
+
 })

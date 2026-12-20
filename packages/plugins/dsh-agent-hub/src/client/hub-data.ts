@@ -6,13 +6,12 @@ import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controlle
 import type { SessionStatus, SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
 import {
   fetchHubState,
   HUB_STATE_CHANGED_EVENT,
   subscribeHubEvents,
   type HubCheckoutView,
-  type HubPendingCheckoutView,
+  type HubDraftSessionView,
   type HubState,
 } from './api.ts'
 import { errorText } from '../shared/error-text.ts'
@@ -27,10 +26,6 @@ export interface HubDataState {
   readonly refresh: () => void
 }
 
-export function isHubSessionId(sessionId: string): boolean {
-  return sessionId.startsWith(HUB_SESSION_PREFIX)
-}
-
 export interface HubSessionAdapterInfo {
   readonly adapterType: string
   readonly adapterId: string
@@ -39,7 +34,7 @@ export interface HubSessionAdapterInfo {
 
 /** 从 Hub 状态缓存的 SQLite 会话元数据解析 adapter；未知会话时返回 undefined。 */
 export function hubSessionAdapter(hub: HubState | undefined, sessionId: string): HubSessionAdapterInfo | undefined {
-  if (!isHubSessionId(sessionId) || hub === undefined) return undefined
+  if (hub === undefined) return undefined
   const entry = hub.sessionAdapters.find(candidate => candidate.sessionId === sessionId)
   if (entry === undefined) return undefined
   const adapter = hub.adapters.find(candidate => candidate.id === entry.adapterId)
@@ -59,7 +54,7 @@ export function isHubAdapterSession(hub: HubState | undefined, sessionId: string
 
 /** 外部 Hub 会话没有 live Hub Agent 时是冷会话；Hub 状态尚未加载时不判定为冷。 */
 export function hubSessionCold(hub: HubState | undefined, sessionId: string): boolean {
-  if (!isHubSessionId(sessionId) || hub === undefined) return false
+  if (hub === undefined || !hub.sessionAdapters.some(candidate => candidate.sessionId === sessionId)) return false
   return !hub.agents.some(agent => agent.sessionId === sessionId)
 }
 
@@ -127,11 +122,28 @@ export function checkoutOfSession(hub: HubState | undefined, sessionId: string):
   return hub?.checkouts.find(checkout => checkout.sessionIds.includes(sessionId))
 }
 
-export function pendingCheckoutOfSession(
+/** 当前可用的外部运行时列表；没有可用 adapter 时新建入口直接走原生。 */
+export function availableAdapters(hub: HubState | undefined): readonly import('./api.ts').HubAdapterView[] {
+  return (hub?.adapters ?? []).filter(adapter => adapter.status.available)
+}
+
+export function draftOfSession(
   hub: HubState | undefined,
   sessionId: string,
-): HubPendingCheckoutView | undefined {
-  return hub?.pendingCheckouts.find(pending => pending.sessionId === sessionId)
+): HubDraftSessionView | undefined {
+  return hub?.drafts.find(draft => draft.sessionId === sessionId)
+}
+
+export function draftRuntimeIsAdapter(hub: HubState | undefined, sessionId: string): boolean {
+  return draftOfSession(hub, sessionId)?.runtime.kind === 'adapter'
+}
+
+/** 草稿配置或运行时变更成功后立即同步本地草稿快照，避免菜单与提交使用旧配置。 */
+export function applyHubDraftView(view: HubDraftSessionView): void {
+  const hub = hubSnapshot.hub
+  if (hub === undefined) return
+  const drafts = hub.drafts.map(draft => draft.sessionId === view.sessionId ? view : draft)
+  publishHubSnapshot({ ...hubSnapshot, hub: { ...hub, drafts } })
 }
 
 export function workspaceTitleOf(hub: HubState | undefined, workspaceId: string | undefined): string | undefined {
@@ -351,18 +363,17 @@ function pathBasename(path: string): string {
 }
 
 /**
- * 解析 Checkout 展示标题：显式标题（包括空字符串）优先；null 跟随首个创建 Session 的标题，
+ * 解析 Checkout 展示标题：显式标题优先；null 跟随首个创建 Session 的标题，
  * Session 标题为空或缺失时回退路径目录名。
  */
 export function checkoutDisplayTitle(
-  checkout: Pick<HubCheckoutView, 'title' | 'path' | 'sessionIds'>,
+  checkout: Pick<HubCheckoutView, 'title' | 'path' | 'firstSessionId'>,
   sessions?: SessionListState,
 ): string {
   if (checkout.title !== null) return checkout.title
-  const firstSessionId = checkout.sessionIds[0]
-  const first = firstSessionId === undefined || sessions === undefined
+  const first = sessions === undefined
     ? undefined
-    : sessions.byId[brandString<SessionId>(firstSessionId)]
+    : sessions.byId[brandString<SessionId>(checkout.firstSessionId)]
   const sessionTitle = first?.title
   if (sessionTitle !== undefined && sessionTitle.length > 0) return sessionTitle
   return pathBasename(checkout.path)
@@ -499,19 +510,29 @@ function checkoutRank(group: CheckoutGroupView): number {
   return group.runningCount > 0 ? 1 : 2
 }
 
-export interface AttentionSessionView {
+interface AttentionSessionBase {
   readonly id: string
   readonly title: string
   readonly checkoutTitle: string | undefined
   readonly adapterLabel?: string
-  readonly pendingInteraction: string | undefined
   readonly unread: boolean
   readonly updatedAt: number
 }
 
+export interface WaitingAttentionSessionView extends AttentionSessionBase {
+  readonly state: 'waiting'
+  readonly pendingInteraction: string
+}
+
+export interface RunningAttentionSessionView extends AttentionSessionBase {
+  readonly state: 'running'
+}
+
+export type AttentionSessionView = WaitingAttentionSessionView | RunningAttentionSessionView
+
 export interface AttentionView {
-  readonly waiting: readonly AttentionSessionView[]
-  readonly running: readonly AttentionSessionView[]
+  readonly waiting: readonly WaitingAttentionSessionView[]
+  readonly running: readonly RunningAttentionSessionView[]
 }
 
 /** 全局注意力队列：所有主 Session 的等待交互与运行中会话，不受折叠影响。 */
@@ -525,8 +546,8 @@ export function attentionSessions(
   for (const checkout of hub?.checkouts ?? []) {
     for (const sessionId of checkout.sessionIds) checkoutBySession.set(sessionId, checkout)
   }
-  const waiting: AttentionSessionView[] = []
-  const running: AttentionSessionView[] = []
+  const waiting: WaitingAttentionSessionView[] = []
+  const running: RunningAttentionSessionView[] = []
   for (const [id, summary] of Object.entries(sessions.byId)) {
     if (summary.blank) continue
     if (excluded(summary, archivedSessionIds, id)) continue
@@ -536,19 +557,20 @@ export function attentionSessions(
     if (pendingInteraction === undefined && !isRunning) continue
     const checkout = checkoutBySession.get(id)
     const adapter = hubSessionAdapter(hub, id)
-    const entry: AttentionSessionView = {
+    const base = {
       id,
       title: summary.displayTitle,
       checkoutTitle: checkout === undefined ? undefined : checkoutDisplayTitle(checkout, sessions),
       ...adapter === undefined ? {} : { adapterLabel: adapter.adapterLabel },
-      pendingInteraction,
       unread: status?.completionUnread === true,
       updatedAt: summary.updatedAt,
     }
-    if (pendingInteraction !== undefined) waiting.push(entry)
-    else running.push(entry)
+    if (pendingInteraction !== undefined) waiting.push({ ...base, state: 'waiting', pendingInteraction })
+    else running.push({ ...base, state: 'running' })
   }
-  const byUpdatedAt = (left: AttentionSessionView, right: AttentionSessionView): number =>
-    right.updatedAt - left.updatedAt || left.id.localeCompare(right.id)
   return { waiting: waiting.toSorted(byUpdatedAt), running: running.toSorted(byUpdatedAt) }
+}
+
+function byUpdatedAt(left: AttentionSessionView, right: AttentionSessionView): number {
+  return right.updatedAt - left.updatedAt || left.id.localeCompare(right.id)
 }

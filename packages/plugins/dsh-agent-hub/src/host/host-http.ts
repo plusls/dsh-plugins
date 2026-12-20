@@ -1,7 +1,10 @@
 /** Hub 同源 HTTP 接口：请求经共享 schema 校验后调用宿主服务。 */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { AgentHubService } from './service.ts'
+import { HubSessionNotFoundError } from './session-operations.ts'
 import { parseSchema } from '../shared/schema/common.ts'
 import { hubActionSchema } from '../shared/schema/hub.ts'
 import { HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_SESSION_PATH, HUB_STATE_PATH } from '../shared/hub-paths.ts'
@@ -45,7 +48,9 @@ export function registerHubHttp(ctx: Context, hub: AgentHubService): void {
         try {
           return Response.json(await hub.getSessionState(sessionId), { headers: { 'cache-control': 'no-store' } })
         } catch (error: unknown) {
-          return fail(400, error instanceof Error ? error.message : 'session state failed')
+          if (error instanceof HubSessionNotFoundError) return fail(404, error.message)
+          ctx.logger.warn('agentHub: HTTP session state failed: ' + String(error))
+          return fail(500, error instanceof Error ? error.message : 'session state failed')
         }
       },
     }), 'agentHub.http.session')
@@ -65,12 +70,41 @@ export function registerHubHttp(ctx: Context, hub: AgentHubService): void {
           switch (action.type) {
             case 'refreshAdapters':
               return Response.json(await hub.refreshAdapters())
-            case 'createCheckoutSession':
-              return Response.json(await hub.createCheckoutSession(action.checkoutId))
-            case 'beginPendingCheckout':
-              return Response.json(await hub.beginPendingCheckout(action.workspaceId))
-            case 'finalizePendingCheckout':
-              return Response.json(await hub.finalizePendingCheckout(action.sessionId, action.title))
+            case 'beginDraftSession':
+              return Response.json(await hub.beginDraftSession(action.target))
+            case 'setDraftRuntime':
+              return Response.json(await hub.setDraftRuntime(action.sessionId, action.runtime))
+            case 'configureDraft':
+              return Response.json(await hub.configureDraft(action.sessionId, {
+                ...action.model === undefined ? {} : { model: action.model },
+                ...action.reasoningEffort === undefined ? {} : { reasoningEffort: action.reasoningEffort },
+                ...action.mode === undefined ? {} : { mode: action.mode },
+                ...action.providerOptions === undefined ? {} : { providerOptions: action.providerOptions },
+              }))
+            case 'describeDraftCatalog':
+              return Response.json(await hub.describeDraftCatalog(action.sessionId, {
+                ...action.model === undefined ? {} : { model: action.model },
+                ...action.reasoningEffort === undefined ? {} : { reasoningEffort: action.reasoningEffort },
+              }))
+            case 'setDraftCheckoutTitle':
+              return Response.json(await hub.setDraftCheckoutTitle(action.sessionId, action.title))
+            case 'submitDraftPrompt':
+              return Response.json(await hub.submitDraftPrompt({
+                requestId: action.requestId,
+                sessionId: brandString<SessionId>(action.sessionId),
+                mode: action.mode,
+                content: action.content.map((part) => {
+                  if (part.type === 'text') return { type: 'text' as const, text: part.text }
+                  if (part.type === 'file') return { type: 'file' as const, receiptId: part.receiptId }
+                  return {
+                    type: 'image' as const,
+                    mediaType: part.mediaType,
+                    data: part.data,
+                    ...part.name === undefined ? {} : { name: part.name },
+                  }
+                }),
+                ...action.clientTimeZone === undefined ? {} : { clientTimeZone: action.clientTimeZone },
+              }, request.signal))
             case 'renameCheckout':
               return Response.json(await hub.renameCheckout(action.id, action.title))
             case 'setCheckoutArchived':
@@ -84,19 +118,11 @@ export function registerHubHttp(ctx: Context, hub: AgentHubService): void {
             case 'describeCatalog':
               return Response.json(await hub.describeCatalog({
                 adapterId: action.adapterId,
-                ...action.checkoutId === undefined ? {} : { checkoutId: action.checkoutId },
-                ...action.cwd === undefined ? {} : { cwd: action.cwd },
+                ...action.target === undefined ? {} : { target: action.target },
                 ...action.model === undefined ? {} : { model: action.model },
                 ...action.reasoningEffort === undefined ? {} : { reasoningEffort: action.reasoningEffort },
                 config: action.config,
                 signal: request.signal,
-              }))
-            case 'registerCheckout':
-              return Response.json(await hub.registerCheckout({
-                path: action.path,
-                ...action.title === undefined ? {} : { title: action.title },
-                ...action.workspaceId === undefined ? {} : { workspaceId: action.workspaceId },
-                ...action.kind === undefined ? {} : { kind: action.kind },
               }))
             case 'configure':
               return Response.json(await hub.configureAgentState(action.sessionId, action.changes))
@@ -115,20 +141,6 @@ export function registerHubHttp(ctx: Context, hub: AgentHubService): void {
               }))
             case 'importSession':
               return Response.json(await hub.importSession(action))
-            case 'replaceBlankRuntime':
-              return Response.json(await hub.replaceBlankRuntime({
-                sessionId: action.sessionId,
-                runtime: action.runtime.kind === 'native' ? { kind: 'native' } : {
-                  kind: 'hub',
-                  adapterId: action.runtime.adapterId,
-                  ...action.runtime.model === undefined ? {} : { model: action.runtime.model },
-                  ...action.runtime.reasoningEffort === undefined
-                    ? {} : { reasoningEffort: action.runtime.reasoningEffort },
-                  ...action.runtime.agentPreset === undefined ? {} : { agentPreset: action.runtime.agentPreset },
-                  ...action.runtime.config === undefined ? {} : { config: action.runtime.config },
-                },
-                signal: request.signal,
-              }))
             default:
               return fail(400, 'unknown action')
           }

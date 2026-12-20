@@ -2,51 +2,23 @@
 
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { z } from 'zod'
 import type { HarnessCatalogInfo, HarnessConfigControl } from '../shared/contract.ts'
 import type { AdapterView } from './adapter-registry.ts'
 import { externalToolsOf } from './records.ts'
-import { isJsonValue, isRecord, type JsonValue } from '../shared/schema/common.ts'
+import type { JsonValue } from '../shared/schema/common.ts'
 import type { CheckoutRecord } from '../shared/schema/storage.ts'
-import type { AgentSnapshot, SessionSnapshot } from './session-operations.ts'
+import type { AgentSnapshot } from './session-operations.ts'
 
 export const DEFAULT_QUERY_LIMIT = 50
 export const MAX_QUERY_LIMIT = 200
 export const DEFAULT_ACTIVITY_LIMIT = 20
 export const MAX_ACTIVITY_LIMIT = 100
 
-export interface AgentOutput {
-  readonly sessionId: string
-  readonly title?: string
-  /** Hub adapter id；绑定 Checkout 的原生 DSH 会话为 null。 */
-  readonly adapterId: string | null
-  readonly status: 'running' | 'idle' | 'cold'
-  readonly checkoutId: string
-  readonly cwd: string
-  readonly model?: string
-  readonly createdBy?: string
-  readonly createdAt: number
-  readonly updatedAt: number
-  readonly archived: boolean
-}
-
-export interface SessionOutput {
-  readonly sessionId: string
-  readonly title?: string
-  /** Hub adapter id；绑定 Checkout 的原生 DSH 会话为 null。 */
-  readonly adapterId: string | null
-  readonly checkoutId: string
-  readonly cwd: string
-  readonly status: 'running' | 'idle' | 'cold'
-  readonly archived: boolean
-  readonly createdBy?: string
-  readonly createdAt: number
-  readonly updatedAt: number
-  readonly config: SessionSnapshot['config']
-}
-
 export interface CheckoutOutput {
   readonly checkoutId: string
-  readonly title?: string
+  /** title 为 null 表示未自定义标题，自动跟随首会话标题。 */
+  readonly title: string | null
   readonly path: string
   readonly kind: 'local' | 'worktree'
   readonly workspaceId: string
@@ -75,16 +47,32 @@ export function encodeCursor(value: JsonValue): string {
   return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')
 }
 
-export function decodeCursorJson(value: string): JsonValue {
+function decodeCursorPayload<T>(value: string, schema: z.ZodType<T>): T {
   let parsed: unknown
   try {
     parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
   } catch (error: unknown) {
     throw new TypeError('invalid cursor', { cause: error })
   }
-  if (!isJsonValue(parsed)) throw new TypeError('invalid cursor')
-  return parsed
+  const result = schema.safeParse(parsed)
+  if (!result.success) throw new TypeError('invalid cursor')
+  return result.data
 }
+
+const agentStatusSchema = z.enum(['running', 'idle', 'cold'])
+const agentCursorSchema = z.object({
+  v: z.literal(1),
+  archived: z.boolean(),
+  status: agentStatusSchema,
+  updatedAt: z.number(),
+  sessionId: z.string(),
+})
+const checkoutCursorSchema = z.object({
+  v: z.literal(1),
+  archived: z.boolean(),
+  createdAt: z.number(),
+  checkoutId: z.string(),
+})
 
 export function normalizeLimit(value: number | undefined, fallback: number, max: number): number {
   if (value === undefined) return fallback
@@ -93,10 +81,10 @@ export function normalizeLimit(value: number | undefined, fallback: number, max:
   return value
 }
 
-export function titleOfEvents(events: readonly SessionEvent[]): string | undefined {
+export function titleOfEvents(events: readonly SessionEvent[]): string | null {
   const event = events.findLast(candidate => candidate.type === 'session/title')
-  if (event === undefined || event.type !== 'session/title') return undefined
-  return event.data.title.length === 0 ? undefined : event.data.title
+  if (event === undefined || event.type !== 'session/title') return null
+  return event.data.title.length === 0 ? null : event.data.title
 }
 
 export function lastEventTime(events: readonly SessionEvent[]): number | undefined {
@@ -301,38 +289,6 @@ export function projectAdapterList(views: readonly AdapterView[]): { readonly ad
   }
 }
 
-export function projectSessionOutput(snapshot: SessionSnapshot): SessionOutput {
-  return {
-    sessionId: snapshot.sessionId,
-    ...snapshot.title === undefined ? {} : { title: snapshot.title },
-    adapterId: snapshot.adapterId,
-    checkoutId: snapshot.checkoutId,
-    cwd: snapshot.cwd,
-    status: snapshot.status,
-    archived: snapshot.archived,
-    ...snapshot.createdBy === undefined ? {} : { createdBy: snapshot.createdBy },
-    createdAt: snapshot.createdAt,
-    updatedAt: snapshot.updatedAt,
-    config: snapshot.config,
-  }
-}
-
-function agentOutput(snapshot: AgentSnapshot): AgentOutput {
-  return {
-    sessionId: snapshot.sessionId,
-    ...snapshot.title === undefined ? {} : { title: snapshot.title },
-    adapterId: snapshot.adapterId,
-    status: snapshot.status,
-    checkoutId: snapshot.checkoutId,
-    cwd: snapshot.cwd,
-    ...snapshot.model === undefined ? {} : { model: snapshot.model },
-    ...snapshot.createdBy === undefined ? {} : { createdBy: snapshot.createdBy },
-    createdAt: snapshot.createdAt,
-    updatedAt: snapshot.updatedAt,
-    archived: snapshot.archived,
-  }
-}
-
 export interface AgentPageCursor {
   readonly archived: boolean
   readonly statusRank: number
@@ -352,7 +308,7 @@ function agentStatusRank(status: AgentSnapshot['status']): number {
   throw new TypeError('unknown agent status ' + JSON.stringify(status))
 }
 
-function agentSortKey(output: AgentOutput): AgentPageCursor {
+function agentSortKey(output: AgentSnapshot): AgentPageCursor {
   return {
     archived: output.archived,
     statusRank: agentStatusRank(output.status),
@@ -368,7 +324,7 @@ function compareAgentSortKeys(left: AgentPageCursor, right: AgentPageCursor): nu
   return left.sessionId.localeCompare(right.sessionId)
 }
 
-function encodeAgentCursor(output: AgentOutput): string {
+function encodeAgentCursor(output: AgentSnapshot): string {
   return encodeCursor({
     v: 1,
     archived: output.archived,
@@ -379,29 +335,17 @@ function encodeAgentCursor(output: AgentOutput): string {
 }
 
 function decodeAgentCursor(value: string): AgentPageCursor {
-  const parsed = decodeCursorJson(value)
-  if (!isRecord(parsed)
-    || parsed['v'] !== 1
-    || typeof parsed['archived'] !== 'boolean'
-    || !isHubAgentStatus(parsed['status'])
-    || typeof parsed['updatedAt'] !== 'number'
-    || typeof parsed['sessionId'] !== 'string') {
-    throw new TypeError('invalid cursor')
-  }
+  const parsed = decodeCursorPayload(value, agentCursorSchema)
   return {
-    archived: parsed['archived'],
-    statusRank: agentStatusRank(parsed['status']),
-    updatedAt: parsed['updatedAt'],
-    sessionId: parsed['sessionId'],
+    archived: parsed.archived,
+    statusRank: agentStatusRank(parsed.status),
+    updatedAt: parsed.updatedAt,
+    sessionId: parsed.sessionId,
   }
-}
-
-function isHubAgentStatus(value: unknown): value is AgentSnapshot['status'] {
-  return value === 'running' || value === 'idle' || value === 'cold'
 }
 
 export function isAgentStatus(value: unknown): value is AgentSnapshot['status'] {
-  return isHubAgentStatus(value)
+  return agentStatusSchema.safeParse(value).success
 }
 
 /** 在读取会话存储前完成 limit 与 cursor 校验，非法参数立刻抛出 TypeError。 */
@@ -415,9 +359,8 @@ export function prepareAgentListPage(options: { readonly limit?: number; readonl
 export function projectAgentList(
   snapshots: readonly AgentSnapshot[],
   page: AgentListPage,
-): { readonly agents: readonly AgentOutput[]; readonly nextCursor?: string } {
-  const outputs = snapshots.map(agentOutput)
-  let filtered = outputs.toSorted((left, right) => compareAgentSortKeys(agentSortKey(left), agentSortKey(right)))
+): { readonly agents: readonly AgentSnapshot[]; readonly nextCursor?: string } {
+  let filtered = snapshots.toSorted((left, right) => compareAgentSortKeys(agentSortKey(left), agentSortKey(right)))
   const cursorKey = page.cursorKey
   if (cursorKey !== undefined) {
     filtered = filtered.filter(output => compareAgentSortKeys(agentSortKey(output), cursorKey) > 0)
@@ -459,21 +402,14 @@ function encodeCheckoutCursor(output: CheckoutOutput): string {
 }
 
 function decodeCheckoutCursor(value: string): CheckoutPageCursor {
-  const parsed = decodeCursorJson(value)
-  if (!isRecord(parsed)
-    || parsed['v'] !== 1
-    || typeof parsed['archived'] !== 'boolean'
-    || typeof parsed['createdAt'] !== 'number'
-    || typeof parsed['checkoutId'] !== 'string') {
-    throw new TypeError('invalid cursor')
-  }
-  return { archived: parsed['archived'], createdAt: parsed['createdAt'], checkoutId: parsed['checkoutId'] }
+  const parsed = decodeCursorPayload(value, checkoutCursorSchema)
+  return { archived: parsed.archived, createdAt: parsed.createdAt, checkoutId: parsed.checkoutId }
 }
 
 function checkoutOutput(record: CheckoutRecord): CheckoutOutput {
   return {
     checkoutId: record.id,
-    ...record.title === null ? {} : { title: record.title },
+    title: record.title,
     path: record.path,
     kind: record.kind,
     workspaceId: record.workspaceId,

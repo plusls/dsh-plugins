@@ -26,34 +26,43 @@ const checkoutRecordFields = {
   createdAt: z.number(),
 } as const
 
-/** title 为 null 表示跟随首个创建 Session 的标题；空字符串是合法显式标题。 */
+/** title 为 null 表示未自定义标题，自动跟随首会话标题；firstSessionId 是创建时绑定的首成员，永久不变。 */
 export const checkoutRecordSchema = z.strictObject({
   ...checkoutRecordFields,
-  title: z.string().nullable(),
+  title: nonEmptyStringSchema.nullable(),
+  firstSessionId: nonEmptyStringSchema,
 })
 export type CheckoutRecord = z.infer<typeof checkoutRecordSchema>
 
-/** v4 存储记录仍可能带旧的 worktree 分支副本；读取时忽略，v5 迁移把新结构写回磁盘。 */
-const legacyBranchCheckoutRecordSchema = z.strictObject({
+/** 存储兼容读取 v7 记录：旧记录没有 firstSessionId，由 v8 迁移为非空组补齐。 */
+export interface StoredCheckoutRecord extends Omit<CheckoutRecord, 'firstSessionId'> {
+  readonly firstSessionId?: string | undefined
+}
+
+const rawCheckoutRecordSchema = z.strictObject({
   ...checkoutRecordFields,
-  branch: z.string().optional(),
-  baseBranch: z.string().optional(),
   title: z.string().nullable(),
+  firstSessionId: nonEmptyStringSchema.optional(),
 })
 
-/** SQLite domain 存储 schema 兼容读取 v4 记录；迁移完成后只写当前结构。 */
-export const storedCheckoutRecordSchema: z.ZodType<CheckoutRecord> = z.union([
-  checkoutRecordSchema,
-  legacyBranchCheckoutRecordSchema.transform((record): CheckoutRecord => ({
+/** 旧版 SQLite 记录可能把空标题存成空字符串；读取时统一视为未自定义标题。 */
+function normalizeStoredCheckoutRecord(record: z.infer<typeof rawCheckoutRecordSchema>): StoredCheckoutRecord {
+  const title = record.title === null || record.title.trim().length === 0 ? null : record.title
+  return {
     id: record.id,
     workspaceId: record.workspaceId,
     path: record.path,
     kind: record.kind,
     archived: record.archived,
     createdAt: record.createdAt,
-    title: record.title,
-  })),
-])
+    title,
+    ...record.firstSessionId === undefined ? {} : { firstSessionId: record.firstSessionId },
+  }
+}
+
+/** SQLite domain 存储 schema 兼容读取 v7 记录；迁移完成后只写当前结构。 */
+export const storedCheckoutRecordSchema: z.ZodType<StoredCheckoutRecord> =
+  rawCheckoutRecordSchema.transform(normalizeStoredCheckoutRecord)
 
 /** Checkout 归档时连带归档的成员 Session 批次；取消归档只恢复这一批。 */
 export const checkoutArchiveBatchSchema = z.strictObject({
@@ -118,7 +127,8 @@ export const storedSessionAdapterConfigSchema = z.strictObject({
 export type StoredSessionAdapterConfig = z.infer<typeof storedSessionAdapterConfigSchema>
 
 export interface SessionAdapterConfig {
-  readonly mode?: string
+  /** mode 为 null 表示使用 adapter 默认模式。 */
+  readonly mode: string | null
   readonly providerOptions: z.infer<typeof providerOptionsSchema>
 }
 

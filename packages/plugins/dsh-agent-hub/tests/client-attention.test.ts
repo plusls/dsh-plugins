@@ -75,7 +75,7 @@ const hub = hubStateSchema.parse({
   checkouts: [
     {
       id: 'checkout', path: '/workspace', title: 'Checkout', kind: 'local',
-      archived: false, createdAt: 1, workspaceId: 'workspace', sessionIds: ['waiting', 'running', 'idle', 'blank'],
+      archived: false, createdAt: 1, workspaceId: 'workspace', firstSessionId: 'waiting', sessionIds: ['waiting', 'running', 'idle', 'blank'],
     },
   ],
 })
@@ -135,20 +135,24 @@ describe('sessionEntries', () => {
         capabilities: {
           steer: false, modelSwitch: false, resume: false, fork: false, revertConversation: false,
           streaming: false, timeline: false, externalTools: false, commands: false, skills: false, listSessions: false,
-          history: false, configure: false, archive: false, outputSchema: false, describeCatalog: false,
+          history: false, configure: false, archive: false, describeCatalog: false,
           inputs: [],
         },
       }],
-      agents: [{ sessionId: 'hub-fake-live', adapterId: 'fake', checkoutId: 'checkout', status: 'idle' }],
+      agents: [{
+        sessionId: 'hub-fake-live', adapterId: 'fake', checkoutId: 'checkout', status: 'idle',
+        title: null, model: null, cwd: '/workspace', createdBy: null,
+      }],
       sessionAdapters: [
         { sessionId: 'hub-fake-live', adapterType: 'fake-type', adapterId: 'fake' },
         { sessionId: 'hub-fake-cold', adapterType: 'fake-type', adapterId: 'fake' },
+        { sessionId: 'custom-adapter-id', adapterType: 'fake-type', adapterId: 'fake' },
       ],
       relations: { births: [], dependencies: [] },
       workspaces: [{ id: 'workspace', path: '/workspace', title: 'Workspace', sessionIds: [] }],
       checkouts: [{
         id: 'checkout', path: '/workspace', title: 'Checkout', kind: 'local',
-        archived: false, createdAt: 1, workspaceId: 'workspace', sessionIds: ['hub-fake-live', 'hub-fake-cold'],
+        archived: false, createdAt: 1, workspaceId: 'workspace', firstSessionId: 'hub-fake-live', sessionIds: ['hub-fake-live', 'hub-fake-cold'],
       }],
     })
     const sessions = list(row('hub-fake-live'), row('hub-fake-cold'), row('native'))
@@ -164,6 +168,9 @@ describe('sessionEntries', () => {
     expect(entries.find(entry => entry.id === 'native')).toMatchObject({ cold: false })
     expect(entries.find(entry => entry.id === 'native')).not.toHaveProperty('adapterLabel')
     expect(hubSessionAdapter(hubWithAdapter, 'hub-fake-cold')).toEqual({
+      adapterType: 'fake-type', adapterId: 'fake', adapterLabel: 'Fake Harness',
+    })
+    expect(hubSessionAdapter(hubWithAdapter, 'custom-adapter-id')).toEqual({
       adapterType: 'fake-type', adapterId: 'fake', adapterLabel: 'Fake Harness',
     })
     expect(hubSessionAdapter(hubWithAdapter, 'hub-fake-unknown')).toBeUndefined()
@@ -193,6 +200,17 @@ describe('attentionSessions', () => {
     expect(attention.waiting[0]).toMatchObject({ checkoutTitle: 'Checkout', pendingInteraction: 'question' })
     expect(attention.running.map(entry => entry.id)).toEqual(['running'])
   })
+
+  it('returns discriminated waiting and running attention entries without empty interaction sentinels', () => {
+    const sessions = list(row('waiting', { running: true }), row('running', { running: true }))
+    const statuses: SessionStatusSnapshot = new Map([
+      [sid('waiting'), status({ running: true, pendingInteraction: pending(sid('waiting'), 'approval') })],
+    ])
+    const attention = attentionSessions(hub, sessions, new Set(), statuses)
+    expect(attention.waiting[0]).toMatchObject({ id: 'waiting', state: 'waiting', pendingInteraction: 'approval' })
+    expect(attention.running[0]).toMatchObject({ id: 'running', state: 'running' })
+    expect(attention.running[0]).not.toHaveProperty('pendingInteraction')
+  })
 })
 
 describe('buildSidebarTree aggregation', () => {
@@ -217,21 +235,17 @@ describe('checkoutDisplayTitle', () => {
     row('second', { title: 'Second session title' }),
   )
 
-  it('prefers explicit titles including the empty string', () => {
-    expect(checkoutDisplayTitle({ title: '', path: '/work/project', sessionIds: ['first'] }, titled))
-      .toBe('')
-    expect(checkoutDisplayTitle({ title: 'Manual', path: '/work/project', sessionIds: ['first'] }, titled))
+  it('prefers explicit titles', () => {
+    expect(checkoutDisplayTitle({ title: 'Manual', path: '/work/project', firstSessionId: 'first' }, titled))
       .toBe('Manual')
   })
 
   it('follows the first created session title and falls back to the path basename', () => {
-    expect(checkoutDisplayTitle({ title: null, path: '/work/project', sessionIds: ['first', 'second'] }, titled))
+    expect(checkoutDisplayTitle({ title: null, path: '/work/project', firstSessionId: 'first' }, titled))
       .toBe('First session title')
-    expect(checkoutDisplayTitle({ title: null, path: '/work/project', sessionIds: ['missing'] }, titled))
+    expect(checkoutDisplayTitle({ title: null, path: '/work/project', firstSessionId: 'missing' }, titled))
       .toBe('project')
-    expect(checkoutDisplayTitle({ title: null, path: '/work/project', sessionIds: [] }, titled))
-      .toBe('project')
-    expect(checkoutDisplayTitle({ title: null, path: '/work/project', sessionIds: ['first'] }))
+    expect(checkoutDisplayTitle({ title: null, path: '/work/project', firstSessionId: 'first' }))
       .toBe('project')
   })
 
@@ -241,6 +255,7 @@ describe('checkoutDisplayTitle', () => {
       checkouts: [{
         ...hub.checkouts[0],
         title: null,
+        firstSessionId: 'running',
         sessionIds: ['running'],
       }],
     })

@@ -7,6 +7,7 @@ import { parseSchema } from '../shared/schema/common.ts'
 import type { HubSessionAdapter } from '../shared/schema/hub.ts'
 import {
   birthRecordSchema,
+  checkoutRecordSchema,
   checkoutArchiveBatchSchema,
   dependencyRecordSchema,
   migrationRecordSchema,
@@ -22,12 +23,15 @@ import {
   type MigrationRecord,
   type SessionAdapterConfig,
   type SessionOrigin,
+  type StoredCheckoutRecord,
   type StoredSessionAdapterConfig,
   type StoredSessionAdapterResumeHandle,
   type StoredSessionRecord,
   type SessionRevertPoint,
 } from '../shared/schema/storage.ts'
 import { HUB_MIGRATIONS } from './migrations.ts'
+import { sessionRuntimeOfRecord } from './session-runtime.ts'
+import { isEarlyStageHubAdapterSessionId } from './session-identity.ts'
 
 export type {
   BirthRecord,
@@ -38,17 +42,18 @@ export type {
   SessionAdapterConfig,
   SessionOrigin,
   StoredSessionRecord,
+  StoredCheckoutRecord,
 }
 
 export const hubDomainSpec = defineDomain({
   name: 'agent_hub',
-  version: 7,
-  // 启动迁移需要打开历史版本（以及仍保留迁移路径的 v4/v5）结构。
-  compatibleVersions: [4, 5, 6],
+  version: 8,
+  // 只兼容从上一版 v7 升级；更早版本由离线迁移整理后再启动。
+  compatibleVersions: [7],
   tables: {
     births: domainTable<string, BirthRecord>(birthRecordSchema),
     dependencies: domainTable<string, DependencyRecord>(dependencyRecordSchema),
-    checkouts: domainTable<string, CheckoutRecord>(storedCheckoutRecordSchema),
+    checkouts: domainTable<string, StoredCheckoutRecord>(storedCheckoutRecordSchema),
     migrations: domainTable<string, MigrationRecord>(migrationRecordSchema),
     checkout_archive_batches: domainTable<string, CheckoutArchiveBatch>(checkoutArchiveBatchSchema),
     sessions: domainTable<string, StoredSessionRecord>(storedSessionRecordSchema),
@@ -79,13 +84,14 @@ export class HubRelations {
   private readonly domain: HubDomain
   private readonly births: KvTable<string, BirthRecord>
   private readonly dependencies: KvTable<string, DependencyRecord>
-  private readonly checkouts: KvTable<string, CheckoutRecord>
+  private readonly checkouts: KvTable<string, StoredCheckoutRecord>
   private readonly migrations: KvTable<string, MigrationRecord>
   private readonly checkoutArchiveBatches: KvTable<string, CheckoutArchiveBatch>
   private readonly sessions: KvTable<string, StoredSessionRecord>
   private readonly sessionAdapterConfigs: KvTable<string, StoredSessionAdapterConfig>
   private readonly sessionAdapterResumeHandles: KvTable<string, StoredSessionAdapterResumeHandle>
   private readonly sessionRevertPoints: KvTable<string, SessionRevertPoint>
+  private membershipTail: Promise<unknown> = Promise.resolve()
 
   constructor(domain: HubDomain) {
     this.domain = domain
@@ -154,10 +160,12 @@ export class HubRelations {
 
   /** 列出所有 adapter 会话的身份，包含冷会话；普通原生 DSH 会话不在其中。 */
   listAdapterSessions(): HubSessionAdapter[] {
-    return [...this.sessions.entries()].flatMap(([sessionId, record]) =>
-      record.adapter_type === null || record.adapter_id === null
-        ? []
-        : [{ sessionId, adapterType: record.adapter_type, adapterId: record.adapter_id }])
+    return [...this.sessions.entries()].flatMap(([sessionId, record]) => {
+      const runtime = sessionRuntimeOfRecord(record)
+      return runtime.kind === 'adapter'
+        ? [{ sessionId, adapterType: runtime.adapterType, adapterId: runtime.adapterId }]
+        : []
+    })
       .toSorted((left, right) => left.sessionId.localeCompare(right.sessionId))
   }
 
@@ -171,28 +179,39 @@ export class HubRelations {
       readonly createdAt: number
     },
   ): Promise<void> {
-    const record = parseSchema(storedSessionRecordSchema, {
-      checkout_id: input.checkoutId,
-      adapter_type: input.adapterType,
-      adapter_id: input.adapterId,
-      origin: input.origin,
-      created_at: input.createdAt,
-    }, 'adapter session record')
-    await this.sessions.put(sessionId, record)
+    await this.serializeMembership(async () => {
+      const existing = this.sessions.get(sessionId)
+      if (existing !== undefined) throw new Error('session ' + sessionId + ' already belongs to checkout ' + existing.checkout_id)
+      const record = parseSchema(storedSessionRecordSchema, {
+        checkout_id: input.checkoutId,
+        adapter_type: input.adapterType,
+        adapter_id: input.adapterId,
+        origin: input.origin,
+        created_at: input.createdAt,
+      }, 'adapter session record')
+      await this.sessions.put(sessionId, record)
+    })
+  }
+
+  /** 成员写入串行化：检查与插入在同一临界区，避免并发提交互相覆盖。 */
+  private serializeMembership<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.membershipTail.then(task, task)
+    this.membershipTail = next.then(() => undefined, () => undefined)
+    return next
   }
 
   adapterConfigOf(sessionId: string): SessionAdapterConfig {
     const record = this.sessionAdapterConfigs.get(sessionId)
-    if (record === undefined) return { providerOptions: {} }
+    if (record === undefined) return { mode: null, providerOptions: {} }
     return {
-      ...record.permission_mode === null ? {} : { mode: record.permission_mode },
+      mode: record.permission_mode,
       providerOptions: record.options_json,
     }
   }
 
   async writeAdapterConfig(sessionId: string, config: SessionAdapterConfig): Promise<void> {
     const record = parseSchema(storedSessionAdapterConfigSchema, {
-      permission_mode: config.mode ?? null,
+      permission_mode: config.mode,
       options_json: config.providerOptions,
     }, 'session adapter config')
     await this.sessionAdapterConfigs.put(sessionId, record)
@@ -247,51 +266,55 @@ export class HubRelations {
     }
   }
 
-  sessionStateSnapshot(sessionId: string): SessionStateSnapshot | undefined {
-    const session = this.sessions.get(sessionId)
-    if (session === undefined) return undefined
-    const config = this.sessionAdapterConfigs.get(sessionId)
-    const resumeHandle = this.sessionAdapterResumeHandles.get(sessionId)
-    return {
-      session,
-      ...config === undefined ? {} : { config },
-      ...resumeHandle === undefined ? {} : { resumeHandle },
+  /** 仅清理尚未提交成员关系的会话附属数据；已提交成员关系不可删除。 */
+  async deleteUncommittedSessionArtifacts(sessionId: string): Promise<void> {
+    if (this.sessions.get(sessionId) !== undefined) {
+      throw new Error('cannot clean artifacts of committed session ' + sessionId)
     }
-  }
-
-  async restoreSessionState(sessionId: string, snapshot: SessionStateSnapshot): Promise<void> {
-    await this.sessions.put(sessionId, snapshot.session)
-    if (snapshot.config !== undefined) await this.sessionAdapterConfigs.put(sessionId, snapshot.config)
-    if (snapshot.resumeHandle !== undefined) await this.sessionAdapterResumeHandles.put(sessionId, snapshot.resumeHandle)
-  }
-
-  private async deleteSessionState(sessionId: string): Promise<void> {
-    await this.sessions.delete(sessionId)
     await this.sessionAdapterConfigs.delete(sessionId)
     await this.sessionAdapterResumeHandles.delete(sessionId)
     await this.deleteRevertPoints(sessionId)
   }
 
+  /** 启动清理：删除没有主成员记录的孤立配置、恢复句柄、回退点与归档批次。 */
+  async cleanupOrphanArtifacts(): Promise<void> {
+    const members = new Set([...this.sessions.entries()].map(([sessionId]) => sessionId))
+    for (const [sessionId] of this.sessionAdapterConfigs.entries()) {
+      if (!members.has(sessionId)) await this.sessionAdapterConfigs.delete(sessionId)
+    }
+    for (const [sessionId] of this.sessionAdapterResumeHandles.entries()) {
+      if (!members.has(sessionId)) await this.sessionAdapterResumeHandles.delete(sessionId)
+    }
+    for (const [key, point] of this.sessionRevertPoints.entries()) {
+      if (!members.has(point.sessionId)) await this.sessionRevertPoints.delete(key)
+    }
+    for (const [checkoutId] of this.checkoutArchiveBatches.entries()) {
+      if (this.checkouts.get(checkoutId) === undefined) await this.checkoutArchiveBatches.delete(checkoutId)
+    }
+  }
+
   async bindSessionCheckout(sessionId: string, checkoutId: string, createdAt: number): Promise<void> {
     if (this.checkouts.get(checkoutId) === undefined) throw new Error('unknown checkout ' + checkoutId)
-    const existing = this.sessions.get(sessionId)
-    if (existing !== undefined) {
-      if (existing.checkout_id === checkoutId) return
-      throw new Error('session ' + sessionId + ' already belongs to checkout ' + existing.checkout_id)
-    }
-    const record = parseSchema(storedSessionRecordSchema, {
-      checkout_id: checkoutId,
-      adapter_type: null,
-      adapter_id: null,
-      origin: null,
-      created_at: createdAt,
-    }, 'session record')
-    await this.sessions.put(sessionId, record)
+    await this.serializeMembership(async () => {
+      const existing = this.sessions.get(sessionId)
+      if (existing !== undefined) throw new Error('session ' + sessionId + ' already belongs to checkout ' + existing.checkout_id)
+      if (isEarlyStageHubAdapterSessionId(sessionId)) {
+        throw new Error('cannot bind a Hub adapter session through native checkout binding: ' + sessionId)
+      }
+      const record = parseSchema(storedSessionRecordSchema, {
+        checkout_id: checkoutId,
+        adapter_type: null,
+        adapter_id: null,
+        origin: null,
+        created_at: createdAt,
+      }, 'session record')
+      await this.sessions.put(sessionId, record)
+    })
   }
 
   checkoutOfSession(sessionId: string): CheckoutRecord | undefined {
     const record = this.sessions.get(sessionId)
-    return record === undefined ? undefined : this.checkouts.get(record.checkout_id)
+    return record === undefined ? undefined : this.checkout(record.checkout_id)
   }
 
   sessionIdsOfCheckout(checkoutId: string): string[] {
@@ -301,31 +324,32 @@ export class HubRelations {
       .map(([sessionId]) => sessionId)
   }
 
-  async unbindSessionCheckout(sessionId: string): Promise<void> {
-    await this.deleteSessionState(sessionId)
-  }
-
   listCheckouts(): CheckoutRecord[] {
     return [...this.checkouts.entries()]
-      .map(([, record]) => record)
+      .map(([, record]) => parseSchema(checkoutRecordSchema, record, 'checkout record'))
       .toSorted((left, right) => left.createdAt - right.createdAt)
   }
 
   checkout(id: string): CheckoutRecord | undefined {
-    return this.checkouts.get(id)
+    const record = this.checkouts.get(id)
+    return record === undefined ? undefined : parseSchema(checkoutRecordSchema, record, 'checkout record')
+  }
+
+  storedCheckouts(): [string, StoredCheckoutRecord][] {
+    return [...this.checkouts.entries()]
   }
 
   async putCheckout(record: CheckoutRecord): Promise<void> {
-    await this.checkouts.put(record.id, record)
+    await this.checkouts.put(record.id, parseSchema(checkoutRecordSchema, record, 'checkout record'))
   }
 
-  async removeCheckout(id: string): Promise<void> {
-    const bound = [...this.sessions.entries()]
-      .filter(([, record]) => record.checkout_id === id)
-      .map(([sessionId]) => sessionId)
-    for (const sessionId of bound) await this.deleteSessionState(sessionId)
-    await this.checkouts.delete(id)
-    await this.checkoutArchiveBatches.delete(id)
+  /** 只删除确认没有任何成员的 Checkout；不级联删除会话数据。 */
+  async deleteEmptyCheckout(id: string): Promise<boolean> {
+    return await this.serializeMembership(async () => {
+      if ([...this.sessions.entries()].some(([, record]) => record.checkout_id === id)) return false
+      await this.checkoutArchiveBatches.delete(id)
+      return await this.checkouts.delete(id)
+    })
   }
 
   archiveBatchOf(checkoutId: string): CheckoutArchiveBatch | undefined {

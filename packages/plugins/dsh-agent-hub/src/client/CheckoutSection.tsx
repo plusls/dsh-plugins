@@ -4,7 +4,7 @@ import { useEffect, useId, useState, type ReactNode } from 'react'
 import type { InjectFace, PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionPanelSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import { HoverCardGroup, IconBranchOutlineRegular, IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { createHubCheckoutSession } from './api.ts'
+import { beginHubDraftSession } from './api.ts'
 import { CheckoutSessionRow } from './CheckoutSessionRow.tsx'
 import { checkoutMenuTarget, type ContextMenuOpenerHooks } from './context-menu-targets.ts'
 import { ErrorBanner } from './ErrorBanner.tsx'
@@ -83,7 +83,7 @@ function CheckoutSectionBody(props: AgentHubCheckoutSectionProps): ReactNode {
     setBusy(true)
     setError(undefined)
     try {
-      const created = await createHubCheckoutSession(checkout.id)
+      const created = await beginHubDraftSession({ kind: 'existing-checkout', checkoutId: checkout.id })
       openSession(created.sessionId)
     } catch (caught: unknown) {
       setError(t('createSessionFailed') + ': ' + (caught instanceof Error ? caught.message : String(caught)))

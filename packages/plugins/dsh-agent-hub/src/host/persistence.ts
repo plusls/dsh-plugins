@@ -3,14 +3,15 @@
 import type { HarnessPersistence, HarnessPersistenceStore } from '../shared/contract.ts'
 
 export interface HubPersistenceHost {
-  read: () => Promise<HarnessPersistence | undefined>
+  /** 返回 null 表示当前会话尚未保存过外部恢复句柄。 */
+  read: () => Promise<HarnessPersistence | null>
   write: (state: HarnessPersistence) => Promise<void>
 }
 
 export class HubPersistence implements HarnessPersistenceStore {
   constructor(private readonly host: HubPersistenceHost) {}
 
-  read(): Promise<HarnessPersistence | undefined> {
+  read(): Promise<HarnessPersistence | null> {
     return this.host.read()
   }
 

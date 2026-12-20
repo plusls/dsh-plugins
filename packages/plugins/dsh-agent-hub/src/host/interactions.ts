@@ -9,7 +9,6 @@ import { ApprovalRequestId, type ApprovalOutcome } from '@deepseek-ai/dsh-user-a
 import type {
   HarnessInteractionRequest,
   HarnessInteractionResponse,
-  HarnessPermissionAction,
   HarnessPermissionResponse,
 } from '../shared/contract.ts'
 import { parseSchema } from '../shared/schema/common.ts'
@@ -43,17 +42,8 @@ function uiOptions(options: readonly { label: string; description?: string | und
 
 type PermissionRequest = Extract<HarnessInteractionRequest, { kind: 'permission' }>
 
-function permissionResponse(
-  decision: HarnessPermissionResponse['decision'],
-  extra: { actionId?: string; updatedInput?: HarnessPermissionAction['input']; reason?: string | undefined } = {},
-): HarnessPermissionResponse {
-  return {
-    kind: 'permission',
-    decision,
-    ...extra.actionId === undefined ? {} : { actionId: extra.actionId },
-    ...extra.updatedInput === undefined ? {} : { updatedInput: extra.updatedInput },
-    ...extra.reason === undefined ? {} : { reason: extra.reason },
-  }
+function reasonOf(custom: string | undefined): string | null {
+  return custom === undefined || custom.length === 0 ? null : custom
 }
 
 export class HubInteractions {
@@ -106,11 +96,10 @@ export class HubInteractions {
           }],
         }), combined)
         const item = answer.answers.find(entry => entry.id === 'plan')
-        return {
-          kind: 'plan',
-          approved: item?.selected.includes('Approve') === true,
-          ...item?.custom === undefined ? {} : { feedback: item.custom },
-        }
+        const approved = item?.selected.includes('Approve') === true
+        return approved
+          ? { kind: 'plan', approved: true }
+          : { kind: 'plan', approved: false, feedback: reasonOf(item?.custom) }
       }
       case 'form': {
         if (combined.aborted) throw abortReason(combined)
@@ -162,7 +151,7 @@ export class HubInteractions {
       return response
     }
     try {
-      if (signal.aborted) return decide('cancelled', permissionResponse('cancelled'))
+      if (signal.aborted) return decide('cancelled', { kind: 'permission', decision: 'cancelled' })
       const allow = request.actions.filter(action => action.behavior === 'allow')
       const deny = request.actions.filter(action => action.behavior === 'deny')
       const intent = request.actions.length === 2 && allow.length === 1 && deny.length === 1
@@ -181,28 +170,27 @@ export class HubInteractions {
             ...intent === undefined ? {} : { intent },
           }],
         }), signal)
-      } catch (error: unknown) {
-        if (signal.aborted) return decide('cancelled', permissionResponse('cancelled'))
-        return decide('unavailable', permissionResponse('unavailable', {
-          reason: error instanceof Error ? error.message : String(error),
-        }))
+      } catch {
+        if (signal.aborted) return decide('cancelled', { kind: 'permission', decision: 'cancelled' })
+        return decide('unavailable', { kind: 'permission', decision: 'unavailable' })
       }
-      if (signal.aborted) return decide('cancelled', permissionResponse('cancelled'))
+      if (signal.aborted) return decide('cancelled', { kind: 'permission', decision: 'cancelled' })
       const item = answer.answers.find(entry => entry.id === 'permission')
       const selectedLabel = item?.selected[0]
       const action = selectedLabel === undefined ? undefined : request.actions.find(candidate => candidate.label === selectedLabel)
-      const reason = item?.custom
+      const reason = reasonOf(item?.custom)
       if (action === undefined) {
-        return decide('rejected', permissionResponse('rejected', { reason }))
+        return decide('rejected', { kind: 'permission', decision: 'rejected', actionId: null, reason })
       }
-      return decide(action.behavior === 'allow' ? 'allowed-once' : 'rejected', permissionResponse(
-        action.behavior === 'allow' ? 'allowed-once' : 'rejected',
-        {
+      if (action.behavior === 'allow') {
+        return decide('allowed-once', {
+          kind: 'permission',
+          decision: 'allowed-once',
           actionId: action.id,
-          updatedInput: action.input,
-          reason,
-        },
-      ))
+          updatedInput: action.input ?? null,
+        })
+      }
+      return decide('rejected', { kind: 'permission', decision: 'rejected', actionId: action.id, reason })
     } catch (error: unknown) {
       if (!decided) session.append('approval/decided', { id, outcome: 'unavailable' })
       throw error

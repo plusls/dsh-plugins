@@ -9,8 +9,8 @@ export type { JsonValue }
 export const jsonValueSchema: z.ZodType<JsonValue> = z.json()
 
 /** 非 null 的 JSON 值，用于不能用 null 表示缺失的恢复 token。 */
-export const nonNullJsonValueSchema: z.ZodType<JsonValue> = z.custom<JsonValue>(
-  value => value !== null && isJsonValue(value),
+export const nonNullJsonValueSchema: z.ZodType<JsonValue> = jsonValueSchema.refine(
+  value => value !== null,
   { message: 'expected a non-null JSON value' },
 )
 
@@ -20,14 +20,6 @@ export const timestampSchema = z.number().int().nonnegative()
 
 export function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-export function isJsonValue(value: unknown): value is JsonValue {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true
-  if (typeof value === 'number') return Number.isFinite(value)
-  if (Array.isArray(value)) return value.every(isJsonValue)
-  if (typeof value !== 'object') return false
-  return Object.values(value).every(isJsonValue)
 }
 
 function hasString(record: Readonly<Record<string, unknown>>, key: string, allowEmpty = false): boolean {

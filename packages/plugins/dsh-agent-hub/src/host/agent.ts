@@ -31,7 +31,6 @@ import {
   validateCatalogInfo,
   validateConfigChanges,
   validateConfigAgainstCatalog,
-  validateLaunchConfig,
   selectModel,
   type RegisteredAdapterInfo,
 } from './models.ts'
@@ -69,7 +68,7 @@ export { TOOL_CLAIM_TIMEOUT_MS } from './tool-claims.ts'
 
 export type HubCheckoutBinding =
   | { readonly kind: 'checkout'; readonly checkoutId: string }
-  | { readonly kind: 'pending' }
+  | { readonly kind: 'draft' }
 
 export interface HubRuntimeChangeRequest {
   readonly modelChange?: {
@@ -79,13 +78,13 @@ export interface HubRuntimeChangeRequest {
   readonly configChanges?: HarnessConfigChanges
 }
 
-interface PendingHubAgentState {
+interface DraftHubAgentState {
   readonly adapterType: string
   readonly adapterId: string
   readonly origin: SessionOrigin
   readonly createdAt: number
   config: SessionAdapterConfig
-  resumeHandle: HarnessPersistence | undefined
+  resumeHandle: HarnessPersistence | null
 }
 
 interface LaunchPrompt {
@@ -108,6 +107,12 @@ export interface HubAgentInit {
   readonly sessionOrigin?: SessionOrigin
   readonly initialConfig?: SessionAdapterConfig
   readonly initialPersistence?: HarnessPersistence
+  /** fork/revert 时只供握手读取的父句柄，不写入子会话的恢复句柄。 */
+  readonly handshakePersistence?: HarnessPersistence
+  /** 主记录提交前的回调：回退点等附属数据必须在 Checkout 与配置写入后、sessions 主记录前完成。 */
+  readonly beforeCommit?: () => Promise<void>
+  /** 与整组归档共享的写临界区。 */
+  readonly serializeCheckoutWrite?: <T>(task: () => Promise<T>) => Promise<T>
   readonly providerId: string
   readonly tools: HarnessToolServer
   readonly attachments: HarnessAttachments
@@ -130,13 +135,17 @@ export class HubAgent implements Agent {
   private readonly persistence: HubPersistence
   private readonly relations: HubRelations
   private binding: HubCheckoutBinding
-  private pendingState: PendingHubAgentState | undefined
+  private draftState: DraftHubAgentState | undefined
   private readonly ensureCheckout: (sessionId: string, session: Session) => Promise<void>
   private stateTail: Promise<void> = Promise.resolve()
   private readonly sessionOrigin: SessionOrigin | undefined
   private readonly origin: HarnessLaunchOrigin
   private readonly initialConfig: SessionAdapterConfig | undefined
   private readonly initialPersistence: HarnessPersistence | undefined
+  private readonly handshakePersistence: HarnessPersistence | undefined
+  private handshakePersistenceReadable = true
+  private readonly beforeCommit: (() => Promise<void>) | undefined
+  private readonly serializeCheckoutWrite: <T>(task: () => Promise<T>) => Promise<T>
   private sessionConfig: HarnessConfigState | undefined
   private sessionCatalog: HarnessCatalog | undefined
   private appliedSelection: ModelSelection | undefined
@@ -146,7 +155,6 @@ export class HubAgent implements Agent {
   private readonly lifetime = new AbortController()
   private lastRestoreToken: JsonValue | undefined
   private revertPointTail: Promise<void> = Promise.resolve()
-  private revertPointFailure: unknown
   private revertPointQueued = 0
   private revertPointChanged = false
   readonly tools: HarnessToolServer
@@ -174,6 +182,9 @@ export class HubAgent implements Agent {
     this.origin = init.origin
     this.initialConfig = init.initialConfig
     this.initialPersistence = init.initialPersistence
+    this.handshakePersistence = init.handshakePersistence
+    this.beforeCommit = init.beforeCommit
+    this.serializeCheckoutWrite = init.serializeCheckoutWrite ?? (async task => await task())
     this.requestedSelection = init.requestedSelection
     this.providerId = init.providerId
     this.dispatch = agentEvents(init.loopCtx, this)
@@ -242,6 +253,8 @@ export class HubAgent implements Agent {
       recordAssistantRevertPoint: (messageId, restoreToken) => { this.recordAssistantRevertPoint(messageId, restoreToken) },
       recordUserRevertPoint: messageId => { this.recordUserRevertPoint(messageId) },
       applyHarnessWorkingDirectory: async cwd => { await this.applyHarnessWorkingDirectory(cwd) },
+      currentWorkingDirectory: () => this.currentWorkingDirectory(),
+      ensureDraftSession: async () => { await this.ensureDraftSession() },
       prepareFirstTurnHarness: async signal => await this.prepareFirstTurnHarness(signal),
       takeCommandInput: messages => this.takeCommandInput(messages),
       refreshCommands: async () => { await this.refreshCommands() },
@@ -286,8 +299,8 @@ export class HubAgent implements Agent {
     return this.adapterInfo.capabilities
   }
 
-  isPendingCheckout(): boolean {
-    return this.binding.kind === 'pending'
+  isDraftSession(): boolean {
+    return this.binding.kind === 'draft'
   }
 
   private serializeState<T>(task: () => Promise<T>): Promise<T> {
@@ -297,80 +310,113 @@ export class HubAgent implements Agent {
   }
 
   private adapterConfig(): SessionAdapterConfig {
-    if (this.binding.kind === 'pending') return this.pendingState?.config ?? { providerOptions: {} }
+    if (this.draftState !== undefined) return this.draftState.config
+    if (this.binding.kind === 'draft') return { mode: null, providerOptions: {} }
     return this.relations.adapterConfigOf(String(this.id))
   }
 
   private async writeAdapterConfig(config: SessionAdapterConfig): Promise<void> {
     await this.serializeState(async () => {
-      if (this.binding.kind === 'pending') {
-        if (this.pendingState === undefined) throw new Error('pending Hub Session has no in-memory state: ' + String(this.id))
-        this.pendingState.config = config
+      if (this.draftState !== undefined) {
+        this.draftState.config = config
         return
       }
+      if (this.binding.kind === 'draft') throw new Error('draft Hub Session has no in-memory state: ' + String(this.id))
       await this.relations.writeAdapterConfig(String(this.id), config)
     })
   }
 
-  private async readResumeHandle(): Promise<HarnessPersistence | undefined> {
-    if (this.binding.kind === 'pending') return this.pendingState?.resumeHandle
-    return this.relations.resumeHandleOf(String(this.id))
+  private async readResumeHandle(): Promise<HarnessPersistence | null> {
+    if (this.draftState !== undefined) {
+      return this.draftState.resumeHandle
+        ?? (this.handshakePersistenceReadable ? this.handshakePersistence ?? null : null)
+    }
+    if (this.binding.kind === 'draft') return this.initialPersistence ?? null
+    return this.relations.resumeHandleOf(String(this.id)) ?? null
   }
 
   private async writeResumeHandle(state: HarnessPersistence): Promise<void> {
     await this.serializeState(async () => {
-      if (this.binding.kind === 'pending') {
-        if (this.pendingState === undefined) throw new Error('pending Hub Session has no in-memory state: ' + String(this.id))
-        this.pendingState.resumeHandle = state
+      if (this.draftState !== undefined) {
+        this.draftState.resumeHandle = state
+        this.handshakePersistenceReadable = false
         return
       }
+      if (this.binding.kind === 'draft') throw new Error('draft Hub Session has no in-memory state: ' + String(this.id))
       await this.relations.writeResumeHandle(String(this.id), state)
     })
   }
 
   private async clearResumeHandle(): Promise<void> {
     await this.serializeState(async () => {
-      if (this.binding.kind === 'pending') {
-        if (this.pendingState !== undefined) this.pendingState.resumeHandle = undefined
+      if (this.draftState !== undefined) {
+        this.draftState.resumeHandle = null
+        this.handshakePersistenceReadable = false
         return
       }
+      if (this.binding.kind === 'draft') return
       await this.relations.deleteResumeHandle(String(this.id))
     })
   }
 
   async initializeSessionRecord(): Promise<void> {
+    await this.serializeState(async () => {
     if (this.sessionOrigin !== undefined) {
-      const config = this.initialConfig ?? { providerOptions: {} }
-      if (this.binding.kind === 'checkout') {
-        await this.relations.writeAdapterSession(String(this.id), {
-          checkoutId: this.binding.checkoutId,
-          adapterType: this.adapter.type,
-          adapterId: this.adapter.id,
-          origin: this.sessionOrigin,
-          createdAt: this.session.header.createdAt,
-        })
-        await this.relations.writeAdapterConfig(String(this.id), config)
-      } else {
-        this.pendingState = {
-          adapterType: this.adapter.type,
-          adapterId: this.adapter.id,
-          origin: this.sessionOrigin,
-          createdAt: this.session.header.createdAt,
-          config,
-          resumeHandle: this.initialPersistence,
-        }
+      const config = this.initialConfig ?? { mode: null, providerOptions: {} }
+      this.draftState = {
+        adapterType: this.adapter.type,
+        adapterId: this.adapter.id,
+        origin: this.sessionOrigin,
+        createdAt: this.session.header.createdAt,
+        config,
+        resumeHandle: this.initialPersistence ?? null,
       }
     }
-    validateLaunchConfig(this.adapterConfig())
-    if (this.initialPersistence !== undefined && this.binding.kind === 'checkout') {
-      await this.relations.writeResumeHandle(String(this.id), this.initialPersistence)
-    }
+    })
   }
 
-  /** 首条消息进入首轮后完成建组入库；目录变化时释放旧空壳，让后续 ensure 以 create 语义重新打开。 */
+  /** 已绑定已有 Checkout 的 adapter 会话在握手成功后提交：配置、恢复句柄、最后写主记录。 */
+  async commitSessionRecord(): Promise<void> {
+    await this.serializeState(async () => {
+      if (this.binding.kind !== 'checkout') return
+      const state = this.draftState
+      if (state === undefined) return
+      if (this.relations.sessionRecord(String(this.id)) !== undefined) {
+        throw new Error('session ' + String(this.id) + ' already belongs to checkout ' + this.binding.checkoutId)
+      }
+      const checkoutId = this.binding.checkoutId
+      await this.serializeCheckoutWrite(async () => {
+        const checkout = this.relations.checkout(checkoutId)
+        if (checkout === undefined || checkout.archived) throw new Error('checkout is unavailable: ' + checkoutId)
+        const openedDirectory = this.connection.openedDirectory()
+        const dropResumeHandle = openedDirectory !== undefined && openedDirectory !== this.currentCwd()
+        if (dropResumeHandle) state.resumeHandle = null
+        await this.relations.writeAdapterConfig(String(this.id), state.config)
+        if (!dropResumeHandle && state.resumeHandle !== null) {
+          await this.relations.writeResumeHandle(String(this.id), state.resumeHandle)
+        }
+        await this.beforeCommit?.()
+        await this.relations.writeAdapterSession(String(this.id), {
+          checkoutId,
+          adapterType: state.adapterType,
+          adapterId: state.adapterId,
+          origin: state.origin,
+          createdAt: state.createdAt,
+        })
+        this.draftState = undefined
+      })
+    })
+  }
+
+  /** 草稿会话在首轮开始前按目标完成成员提交；成功后 binding 变为 checkout，重复调用为空操作。 */
+  async ensureDraftSession(): Promise<void> {
+    if (this.binding.kind === 'draft') await this.ensureCheckout(String(this.id), this.session)
+  }
+
+  /** 首轮提交前完成建组入库；目录变化时释放旧空壳，让后续 ensure 以 create 语义重新打开。 */
   async prepareFirstTurnHarness(signal: AbortSignal): Promise<boolean> {
     signal.throwIfAborted()
-    if (this.binding.kind === 'pending') await this.ensureCheckout(String(this.id), this.session)
+    await this.ensureDraftSession()
     const openedDirectory = this.connection.openedDirectory()
     if (openedDirectory === undefined || openedDirectory === this.currentCwd()) return false
     await this.connection.reopenForReconnect()
@@ -379,54 +425,47 @@ export class HubAgent implements Agent {
     return true
   }
 
-  /** 将内存待建会话连同配置与初始句柄一次性写入 SQLite；必须已有真实 Checkout。 */
+  /** 将草稿会话连同配置与初始句柄一次性写入 SQLite；必须已有真实 Checkout。 */
   async bindCheckout(checkoutId: string): Promise<void> {
     await this.serializeState(async () => {
       if (this.binding.kind === 'checkout') {
-        if (this.binding.checkoutId === checkoutId) return
+        if (this.binding.checkoutId === checkoutId && this.draftState === undefined) return
         throw new Error('session ' + String(this.id) + ' already belongs to checkout ' + this.binding.checkoutId)
       }
-      const state = this.pendingState
-      if (state === undefined) throw new Error('pending Hub Session has no in-memory state: ' + String(this.id))
-      const openedDirectory = this.connection.openedDirectory()
-      const dropResumeHandle = openedDirectory !== undefined && openedDirectory !== this.currentCwd()
-      const snapshot: PendingHubAgentState = {
-        ...state,
-        config: { ...state.config, providerOptions: { ...state.config.providerOptions } },
-        resumeHandle: state.resumeHandle,
-      }
-      if (dropResumeHandle) state.resumeHandle = undefined
-      try {
-        await this.relations.writeAdapterSession(String(this.id), {
-          checkoutId,
-          adapterType: state.adapterType,
-          adapterId: state.adapterId,
-          origin: state.origin,
-          createdAt: state.createdAt,
-        })
-        await this.relations.writeAdapterConfig(String(this.id), state.config)
-        if (!dropResumeHandle && state.resumeHandle !== undefined) {
-          await this.relations.writeResumeHandle(String(this.id), state.resumeHandle)
-        }
-        this.binding = { kind: 'checkout', checkoutId }
-        this.pendingState = undefined
-      } catch (error: unknown) {
-        let cleanupError: unknown
+      const state = this.draftState
+      if (state === undefined) throw new Error('draft Hub Session has no in-memory state: ' + String(this.id))
+      await this.serializeCheckoutWrite(async () => {
+        const checkout = this.relations.checkout(checkoutId)
+        if (checkout === undefined || checkout.archived) throw new Error('checkout is unavailable: ' + checkoutId)
+        const openedDirectory = this.connection.openedDirectory()
+        const dropResumeHandle = openedDirectory !== undefined && openedDirectory !== this.currentCwd()
+        if (dropResumeHandle) state.resumeHandle = null
         try {
-          await this.relations.unbindSessionCheckout(String(this.id))
-        } catch (caught: unknown) {
-          cleanupError = caught
+          await this.relations.writeAdapterConfig(String(this.id), state.config)
+          if (!dropResumeHandle && state.resumeHandle !== null) {
+            await this.relations.writeResumeHandle(String(this.id), state.resumeHandle)
+          }
+          await this.beforeCommit?.()
+          await this.relations.writeAdapterSession(String(this.id), {
+            checkoutId,
+            adapterType: state.adapterType,
+            adapterId: state.adapterId,
+            origin: state.origin,
+            createdAt: state.createdAt,
+          })
+          this.binding = { kind: 'checkout', checkoutId }
+          this.draftState = undefined
+        } catch (error: unknown) {
+          if (this.relations.sessionRecord(String(this.id)) === undefined) {
+            try {
+              await this.relations.deleteUncommittedSessionArtifacts(String(this.id))
+            } catch (caught: unknown) {
+              throw new AggregateError([error, caught], 'failed to bind checkout and clean partial session state', { cause: caught })
+            }
+          }
+          throw error
         }
-        this.pendingState = snapshot
-        if (cleanupError !== undefined) {
-          throw new AggregateError(
-            [error, cleanupError],
-            'failed to bind checkout and clean partial session state',
-            { cause: error },
-          )
-        }
-        throw error
-      }
+      })
     })
   }
 
@@ -455,13 +494,9 @@ export class HubAgent implements Agent {
           ? {} : { reasoningEffort: brandString<ReasoningEffortId>(requested.reasoningEffort) },
       }
     }
-    if (!this.adapterInfo.capabilities.describeCatalog) return undefined
-    if (this.adapter.describeCatalog === undefined) {
-      throw new Error('harness adapter does not implement describeCatalog')
-    }
     const record = this.adapterConfig()
     const config: HarnessLaunchConfig = {
-      ...record.mode === undefined ? {} : { mode: record.mode },
+      ...record.mode === null ? {} : { mode: record.mode },
       ...Object.keys(record.providerOptions).length === 0 ? {} : { providerOptions: record.providerOptions },
     }
     const info = validateCatalogInfo(await this.adapter.describeCatalog({
@@ -472,7 +507,7 @@ export class HubAgent implements Agent {
     return {
       provider: this.providerId,
       model: info.config.model,
-      ...info.config.reasoningEffort === undefined
+      ...info.config.reasoningEffort === null
         ? {} : { reasoningEffort: brandString<ReasoningEffortId>(info.config.reasoningEffort) },
     }
   }
@@ -508,7 +543,7 @@ export class HubAgent implements Agent {
       if (requested?.model !== undefined && config.model !== requested.model) {
         throw new Error('session config model does not match the requested model')
       }
-      if (requested?.reasoningEffort !== undefined && config.reasoningEffort !== undefined
+      if (requested?.reasoningEffort !== undefined && config.reasoningEffort !== null
         && config.reasoningEffort !== requested.reasoningEffort) {
         throw new Error('session config reasoning effort does not match the requested effort')
       }
@@ -567,7 +602,7 @@ export class HubAgent implements Agent {
     if (config.model !== selection.model) {
       throw new Error('session config model does not match the active model selection')
     }
-    if (selection.reasoningEffort !== undefined && config.reasoningEffort !== undefined
+    if (selection.reasoningEffort !== undefined && config.reasoningEffort !== null
       && config.reasoningEffort !== selection.reasoningEffort) {
       throw new Error('session config reasoning effort does not match the active selection')
     }
@@ -595,12 +630,9 @@ export class HubAgent implements Agent {
     this.revertPointQueued += 1
     this.revertPointTail = this.revertPointTail.then(async () => {
       try {
-        if (this.revertPointFailure === undefined) {
-          await task()
-          this.revertPointChanged = true
-        }
+        await task()
+        this.revertPointChanged = true
       } catch (error: unknown) {
-        this.revertPointFailure = error
         this.ctx.logger.error(`agent ${String(this.id)}: failed to persist session revert point`, error)
       } finally {
         this.revertPointQueued -= 1
@@ -627,12 +659,9 @@ export class HubAgent implements Agent {
     })
   }
 
-  /** 等待已排队的恢复点写入完成；写入失败时抛出首个错误。 */
+  /** 等待当前已排队的恢复点写入完成；单条写入失败已记录日志，不影响读取已落库的恢复点。 */
   async flushRevertPoints(): Promise<void> {
     await this.revertPointTail
-    if (this.revertPointFailure !== undefined) {
-      throw new Error('session revert point persistence failed: ' + errorText(this.revertPointFailure), { cause: this.revertPointFailure })
-    }
   }
 
   /** 子会话复制恢复点后从当前日志重新定位最近可恢复 token。 */
@@ -651,7 +680,7 @@ export class HubAgent implements Agent {
       const targetModel = request.modelChange.model ?? before.config.model
       const targetEffort = request.modelChange.reasoningEffort !== undefined
         ? request.modelChange.reasoningEffort
-        : request.modelChange.model === undefined ? before.config.reasoningEffort : undefined
+        : request.modelChange.model === undefined ? before.config.reasoningEffort ?? undefined : undefined
       nextSelection = {
         provider: this.providerId,
         model: targetModel,
@@ -683,8 +712,8 @@ export class HubAgent implements Agent {
     this.sessionCatalog = info.catalog
     this.appliedSelection = this.selectionFromConfig(info.config)
     const next: SessionAdapterConfig = {
+      mode: info.config.mode,
       providerOptions: info.config.providerOptions,
-      ...info.config.mode === undefined ? {} : { mode: info.config.mode },
     }
     const current = this.adapterConfig()
     if (current.mode === next.mode
@@ -696,7 +725,7 @@ export class HubAgent implements Agent {
     return {
       provider: this.providerId,
       model: config.model,
-      ...config.reasoningEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(config.reasoningEffort) },
+      ...config.reasoningEffort === null ? {} : { reasoningEffort: brandString<ReasoningEffortId>(config.reasoningEffort) },
     }
   }
 

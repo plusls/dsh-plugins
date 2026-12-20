@@ -26,12 +26,11 @@ afterEach(() => {
 })
 
 function sessionState(sessionId: string, status: HubSessionState['status']): HubSessionState {
-  return {
+  const base = {
     sessionId,
     adapterId: 'fake',
-    status,
-    selection: { model: 'fake-model' },
-    config: { model: 'fake-model', providerOptions: {} },
+    selection: { model: 'fake-model', reasoningEffort: null },
+    config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: {} },
     capabilities: {
       steer: true,
       modelSwitch: true,
@@ -47,11 +46,17 @@ function sessionState(sessionId: string, status: HubSessionState['status']): Hub
       history: true,
       configure: true,
       archive: true,
-      outputSchema: false,
       describeCatalog: true,
-      inputs: ['text', 'image', 'file'],
+      inputs: ['text' as const, 'image' as const, 'file' as const],
     },
     revertableMessageIds: [],
+  }
+  if (status === 'cold') return { ...base, status: 'cold', checkoutId: 'checkout', catalog: null }
+  return {
+    ...base,
+    status,
+    checkoutId: 'checkout',
+    catalog: { models: [], modes: [], controls: [] },
   }
 }
 
@@ -109,6 +114,27 @@ describe('hub session shared store', () => {
     unsubscribeAgain()
   })
 
+  it('exposes HTTP error status for session 404 responses', async () => {
+    const sessionId = 'hub-fake-store-404'
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      error: 'session has no Agent Hub record: ' + sessionId,
+    }), {
+      status: 404,
+      headers: { 'content-type': 'application/json' },
+    })))
+    const unsubscribe = subscribeHubSessionState(sessionId, () => {})
+    try {
+      await waitFor(() => !getHubSessionStateSnapshot(sessionId).loading, '404 session state')
+      expect(getHubSessionStateSnapshot(sessionId)).toMatchObject({
+        session: undefined,
+        error: 'session has no Agent Hub record: ' + sessionId,
+        errorStatus: 404,
+      })
+    } finally {
+      unsubscribe()
+    }
+  })
+
   it('writes configure and model results into the shared store without another fetch', async () => {
     const sessionId = 'hub-fake-store-3'
     let current = sessionState(sessionId, 'idle')
@@ -128,7 +154,7 @@ describe('hub session shared store', () => {
       listenerB.mockClear()
       current = {
         ...sessionState(sessionId, 'idle'),
-        config: { model: 'fake-model', mode: 'plan', providerOptions: {} },
+        config: { model: 'fake-model', reasoningEffort: null, mode: 'plan', providerOptions: {} },
       }
       await configureHubSession(sessionId, { mode: 'plan' })
       expect(fetchMock).toHaveBeenCalledTimes(2)

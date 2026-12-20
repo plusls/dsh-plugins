@@ -82,7 +82,7 @@ function NativeSessionImport(props: NativeSessionImportProps): ReactNode {
       await importHubSession({
         adapterId: adapter.id,
         persistence: summary.persistence,
-        ...target,
+        ...target === null ? {} : { target },
         ...summary.title === undefined ? {} : { title: summary.title },
       })
       setSessions(undefined)
@@ -137,7 +137,7 @@ function NativeSessionImport(props: NativeSessionImportProps): ReactNode {
                     onChange={setSelection} />
                   <div>
                     <Button variant='outline' size='sm'
-                      disabled={busy || blockedReason !== undefined || selected === undefined || target === undefined}
+                      disabled={busy || blockedReason !== undefined || selected === undefined || target === null}
                       onClick={() => { void importSelected() }}>
                       {busy ? t('importing') : t('importSession')}
                     </Button>
@@ -164,7 +164,7 @@ function CheckoutRow({ checkout, title, busy, t, onToggleArchive }: CheckoutRowP
       <div className='ahb-pageRowLine'>
         <span className='ahb-pageRowMain'>
           <span className='ahb-pageRowTitle'>
-            {title === '' ? t('untitled') : title}
+            {title}
             {checkout.archived ? <Tag>{t('archived')}</Tag> : null}
           </span>
           <span className='ahb-pageRowMeta ahb-wrap'>{checkout.path}</span>

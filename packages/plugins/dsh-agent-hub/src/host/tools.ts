@@ -3,15 +3,16 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { HarnessLaunchConfig, HarnessProviderOptions } from '../shared/contract.ts'
-import { parseSchema } from '../shared/schema/common.ts'
+import { nonEmptyStringSchema, parseSchema } from '../shared/schema/common.ts'
 import { launchConfigSchema, persistenceSchema, providerOptionsSchema } from '../shared/schema/adapter.ts'
+import { hubTargetLocationSchema, type HubTargetLocation } from '../shared/schema/hub.ts'
+import { sessionRuntimeTargetSchema } from '../shared/schema/session-runtime.ts'
 import type { AgentHubService } from './service.ts'
 import {
   projectAdapterCatalog,
   projectAdapterList,
   projectAgentList,
   projectCheckoutList,
-  projectSessionOutput,
   prepareAgentListPage,
   prepareCheckoutListPage,
 } from './tool-views.ts'
@@ -25,6 +26,19 @@ function parseProviderOptions(json: string | undefined, name: string): HarnessPr
     throw new TypeError(name + ' must be JSON', { cause: error })
   }
   return parseSchema(providerOptionsSchema, parsed, name)
+}
+
+function targetLocation(checkoutId: string | undefined, cwd: string | undefined): HubTargetLocation | undefined {
+  if (checkoutId !== undefined && cwd !== undefined) {
+    throw new TypeError('checkoutId and cwd cannot be used together')
+  }
+  if (checkoutId !== undefined) {
+    return parseSchema(hubTargetLocationSchema, { kind: 'checkout', checkoutId }, 'target')
+  }
+  if (cwd !== undefined) {
+    return parseSchema(hubTargetLocationSchema, { kind: 'directory', cwd }, 'target')
+  }
+  return undefined
 }
 
 function launchConfig(mode: string | undefined, optionsJson: string | undefined): HarnessLaunchConfig | undefined {
@@ -78,10 +92,10 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     },
     output: stringOutput(),
     async execute(args, exec) {
+      const target = targetLocation(args.checkoutId, args.cwd)
       const info = await hub.describeCatalog({
         adapterId: args.adapterId,
-        ...args.checkoutId === undefined ? {} : { checkoutId: args.checkoutId },
-        ...args.cwd === undefined ? {} : { cwd: args.cwd },
+        ...target === undefined ? {} : { target },
         config: {},
         ...exec.agent === undefined ? {} : { callerSessionId: String(exec.agent.id) },
         signal: exec.signal,
@@ -91,38 +105,72 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   }))
   ctx.tools.register(defineTool({
     name: 'hub_start_agent',
-    description: 'Start a new peer agent with an initial message. It can run in the caller checkout, an existing checkout, or a new checkout for an existing directory. fork=true asks the same adapter to fork its native context from the calling Hub Session; forked agents are independent peers.',
+    description: 'Start a new peer agent with an initial message. It can run in the caller checkout, an existing checkout, or a new checkout for an existing directory. Choose runtime kind dsh for a native DSH session, or kind adapter with adapterId for a registered harness adapter. fork=true is adapter-only and asks the same adapter to fork its native context from the calling Hub Session.',
     parameters: {
-      adapterId: { type: 'string', required: true, description: 'Registered harness adapter id.' },
+      runtime: {
+        required: true,
+        description: 'Session runtime: { kind: "dsh" } for native DSH, or { kind: "adapter", adapterId } for a registered harness adapter.',
+        oneOf: [
+          {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              kind: { type: 'string', const: 'dsh', required: true, description: 'Native DSH runtime.' },
+            },
+          },
+          {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              kind: { type: 'string', const: 'adapter', required: true, description: 'External harness adapter runtime.' },
+              adapterId: { type: 'string', required: true, description: 'Registered harness adapter id.' },
+            },
+          },
+        ],
+      },
       message: { type: 'string', required: true, description: 'Initial user message that starts the new agent.' },
       title: { type: 'string', description: 'Optional session title shown immediately in listings.' },
-      fork: { type: 'boolean', description: 'Fork native context from a completed turn of the calling Hub Session; requires adapter fork support.' },
+      fork: { type: 'boolean', description: 'Fork native context from a completed turn of the calling Hub Session; adapter runtime only.' },
       checkoutId: { type: 'string', description: 'Existing checkout id; defaults to the calling Hub Session checkout.' },
       cwd: { type: 'string', description: 'Create a new checkout at this working directory instead of using an existing checkout.' },
-      model: { type: 'string', description: 'Harness-native model id; adapters may supply a default.' },
-      reasoningEffort: { type: 'string', description: 'Harness reasoning effort id.' },
+      model: { type: 'string', description: 'Adapter model id, or for dsh runtime a <provider>/<model> route or model id within the default provider.' },
+      reasoningEffort: { type: 'string', description: 'Model reasoning effort id.' },
       agentPreset: { type: 'string', description: 'DSH agent preset id; defaults to the configured default.' },
-      mode: { type: 'string', description: 'Initial harness mode id.' },
-      providerOptions: { type: 'string', description: 'JSON object of initial provider option values.' },
+      mode: { type: 'string', description: 'Initial adapter mode id, or DSH permission preset name for dsh runtime.' },
+      providerOptions: { type: 'string', description: 'JSON object of initial adapter provider option values; rejected for dsh runtime.' },
     },
     output: stringOutput(),
     async execute(args, exec) {
+      const runtime = parseSchema(sessionRuntimeTargetSchema, args.runtime, 'runtime')
+      const target = targetLocation(args.checkoutId, args.cwd)
+      const common = {
+        message: args.message,
+        ...args.title === undefined ? {} : { title: args.title },
+        ...target === undefined ? {} : { target },
+        ...args.model === undefined ? {} : { model: args.model },
+        ...args.reasoningEffort === undefined ? {} : { reasoningEffort: args.reasoningEffort },
+        ...args.agentPreset === undefined ? {} : { agentPreset: args.agentPreset },
+        ...exec.agent === undefined ? {} : { createdBy: String(exec.agent.id), callerSessionId: String(exec.agent.id) },
+        signal: exec.signal,
+      }
+      if (runtime.kind === 'dsh') {
+        if (args.providerOptions !== undefined) {
+          throw new TypeError('providerOptions is only supported for adapter sessions')
+        }
+        if (args.fork === true) throw new TypeError('fork is not supported for dsh runtime')
+        return JSON.stringify(await hub.startAgent({
+          runtime: { kind: 'dsh' },
+          ...common,
+          ...args.mode === undefined ? {} : { mode: parseSchema(nonEmptyStringSchema, args.mode, 'mode') },
+        }))
+      }
       const config = launchConfig(args.mode, args.providerOptions)
       try {
         return JSON.stringify(await hub.startAgent({
-          adapterId: args.adapterId,
-          message: args.message,
-          ...args.title === undefined ? {} : { title: args.title },
+          runtime,
+          ...common,
           ...args.fork === undefined ? {} : { fork: args.fork },
-          ...args.checkoutId === undefined ? {} : { checkoutId: args.checkoutId },
-          ...args.cwd === undefined ? {} : { cwd: args.cwd },
-          ...args.model === undefined ? {} : { model: args.model },
-          ...args.reasoningEffort === undefined ? {} : { reasoningEffort: args.reasoningEffort },
-          ...args.agentPreset === undefined ? {} : { agentPreset: args.agentPreset },
           ...config === undefined ? {} : { config },
-          ...exec.agent === undefined ? {} : { createdBy: String(exec.agent.id) },
-          ...exec.agent === undefined ? {} : { callerSessionId: String(exec.agent.id) },
-          signal: exec.signal,
         }))
       } catch (error: unknown) {
         throw configHintError(error, args)
@@ -167,7 +215,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     },
     output: stringOutput(),
     async execute(args) {
-      return JSON.stringify(projectSessionOutput(await hub.getSessionDetails(args.sessionId)))
+      return JSON.stringify(await hub.getSessionDetails(args.sessionId))
     },
   }))
   ctx.tools.register(defineTool({
@@ -200,14 +248,14 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     output: stringOutput(),
     async execute(args) {
       const providerOptions = parseProviderOptions(args.providerOptions, 'providerOptions')
-      return JSON.stringify(projectSessionOutput(await hub.configureSession({
+      return JSON.stringify(await hub.configureSession({
         sessionId: args.sessionId,
         ...args.title === undefined ? {} : { title: args.title },
         ...args.model === undefined ? {} : { model: args.model },
         ...args.reasoningEffort === undefined ? {} : { reasoningEffort: args.reasoningEffort },
         ...args.mode === undefined ? {} : { mode: args.mode },
         ...providerOptions === undefined ? {} : { providerOptions },
-      })))
+      }))
     },
   }))
   ctx.tools.register(defineTool({
@@ -293,11 +341,11 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
       }
       const persistence = parseSchema(persistenceSchema, persistenceValue, 'persistence')
       const config = launchConfig(args.mode, args.providerOptions)
+      const target = targetLocation(args.checkoutId, args.cwd)
       return JSON.stringify(await hub.importSession({
         adapterId: args.adapterId,
         persistence,
-        ...args.checkoutId === undefined ? {} : { checkoutId: args.checkoutId },
-        ...args.cwd === undefined ? {} : { cwd: args.cwd },
+        ...target === undefined ? {} : { target },
         ...args.title === undefined ? {} : { title: args.title },
         ...args.model === undefined ? {} : { model: args.model },
         ...args.reasoningEffort === undefined ? {} : { reasoningEffort: args.reasoningEffort },

@@ -2,9 +2,28 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { timelineOf } from '../src/host/records.ts'
-import { withCtx, DSH_SHARED_SKILL_NAME, FakeAdapter, FakeSession, HARNESS_MCP_SERVER_NAME, HARNESS_MCP_TOOL_PREFIX, TIMELINE_RECORD, TOOL_CLAIM_TIMEOUT_MS, askActivity, brandString, cleanupRoots, completeTurn, createUserMessage, eventText, expandAssistantStream, harnessMcpToolName, inputText, join, lastTurnEnd, liveAgent, messageContent, mount, negotiateCapabilities, nextTick, hubTableRecords, pluginRecords, readFile, recordEvents, registerEchoTool, rejectionOf, startHangingNativeAgent, storedEvents, timelineRecordEvents, userMessage, validateInput, waitFor, workspaceDir, type AskUserQuestionRequest, type FakeSentInput, type HarnessInteractionResponse, type HarnessPersistence, type HarnessToolResult, type SessionId, type AdapterCustomTimelineEntry, type ExternalToolCall, type ExternalToolResult, type ToolCallId, type WorkspaceRegistryLike } from './support/hub-harness.ts'
+import { withCtx, DatabaseSync, DSH_SHARED_SKILL_NAME, FakeAdapter, FakeSession, HARNESS_MCP_SERVER_NAME, HARNESS_MCP_TOOL_PREFIX, TIMELINE_RECORD, TOOL_CLAIM_TIMEOUT_MS, askActivity, brandString, cleanupRoots, completeTurn, createUserMessage, defineTool, eventText, expandAssistantStream, harnessMcpToolName, inputText, join, lastTurnEnd, liveAgent, messageContent, mount, negotiateCapabilities, nextTick, hubTableRecords, pluginRecords, readFile, recordEvents, registerEchoTool, rejectionOf, storedEvents, testWorkspaceRegistry, timelineRecordEvents, userMessage, validateInput, waitFor, workspaceDir, type AskUserQuestionRequest, type FakeSentInput, type HarnessInteractionResponse, type HarnessPersistence, type HarnessToolResult, type SessionId, type AdapterCustomTimelineEntry, type ExternalToolCall, type ExternalToolResult, type ToolCallId } from './support/hub-harness.ts'
+import { createCheckoutFixture } from './support/hub-harness.ts'
 
 afterEach(cleanupRoots)
+
+async function withEchoHarness(
+  root: string,
+  adapter: FakeAdapter,
+  run: (
+    ctx: Awaited<ReturnType<typeof mount>>['ctx'],
+    events: ReturnType<typeof recordEvents>,
+  ) => Promise<void>,
+): Promise<void> {
+  const { ctx } = await mount(root, adapter)
+  registerEchoTool(ctx)
+  const events = recordEvents(ctx)
+  try {
+    await run(ctx, events)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+}
 
 describe('agent hub: agent hub 运行时与交互', () => {
   it('runs an external agent as an ordinary session with a durable turn log', async () => {
@@ -17,7 +36,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'hello', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'hello', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       expect(summary.status).toBe('running')
       expect(summary.model).toBe('fake-model')
       expect(ctx.agentHub.listAgents()).toEqual([expect.objectContaining({ sessionId: summary.sessionId, adapterId: 'fake' })])
@@ -62,7 +81,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     if (catalog) {
       adapter.capabilities = { ...adapter.capabilities, describeCatalog: true }
       adapter.describeCatalogImpl = async () => ({
-        config: { model: 'fake-model', providerOptions: {} },
+        config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: {} },
         catalog: { models: adapter.models, modes: [], controls: [] },
         commands: [],
         skills: [],
@@ -70,7 +89,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
     await withCtx(await mount(root, adapter, { personaPrefix: 'Running on {{model}}.' }), async (ctx) => {
       const summary = await ctx.agentHub.startAgent({
-        message: 'hello', adapterId: 'fake', cwd: root, ...catalog ? {} : { model: 'fake-model' },
+        message: 'hello', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root }, ...catalog ? {} : { model: 'fake-model' },
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(adapter.launches[0]?.systemPrompt).toContain('Running on fake-model.')
@@ -107,7 +126,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       turn.end('completed')
     }
     try {
-      const summary = await ctx.agentHub.startAgent({ message: 'use tool', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'use tool', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(result?.isError).toBe(false)
       expect(result?.content).toEqual([{ type: 'text', text: 'hub' }])
@@ -150,7 +169,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       turn.end('completed')
     }
     try {
-      const summary = await ctx.agentHub.startAgent({ message: 'use tool', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'use tool', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const failed = await Promise.all(rejections)
       expect(failed).toHaveLength(2)
@@ -174,199 +193,174 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
   })
 
-  it('waits for a tool declaration through a step change', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    const { ctx } = await mount(root, adapter)
-    registerEchoTool(ctx)
-    const events = recordEvents(ctx)
-    const argumentsJson = JSON.stringify({ value: 'step2' })
-    const prepareEntered = Promise.withResolvers<void>()
-    const releasePrepare = Promise.withResolvers<void>()
-    let assemblies = 0
-    ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
-      assemblies += 1
-      if (assemblies === 3) {
-        prepareEntered.resolve()
-        await releasePrepare.promise
-      }
-      return await next()
-    })
-    let settledDuringGate = false
-    let result: HarnessToolResult | undefined
-    adapter.behavior = async (session, _input, _mode, context) => {
-      const turn = session.turn(context.turnId)
-      turn.assistant([{ type: 'text', text: 'first' }])
-      turn.assistant([{ type: 'tool-call', id: brandString<ToolCallId>('call-step2'), name: 'echo_value', arguments: argumentsJson }])
-      await prepareEntered.promise
-      let settled = false
-      const pending = session.launch.tools.callTool({
-        callId: 'call-step2',
-        name: 'echo_value',
-        arguments: argumentsJson,
-        signal: session.launch.signal,
-      }).finally(() => { settled = true })
-      await nextTick()
-      settledDuringGate = settled
-      releasePrepare.resolve()
-      result = await pending
-      turn.end('completed')
-    }
-    try {
-      const summary = await ctx.agentHub.startAgent({ message: 'two steps', adapterId: 'fake', cwd: root })
-      await liveAgent(ctx, summary.sessionId).whenIdle()
-      expect(settledDuringGate).toBe(false)
-      expect(result?.isError).toBe(false)
-      expect(result?.content).toEqual([{ type: 'text', text: 'step2' }])
-      const calls = events.filter(event => event.type === 'tool/call')
-      expect(calls).toHaveLength(1)
-      const call = calls[0]
-      if (call?.type !== 'tool/call') throw new Error('missing tool/call')
-      expect(call.data).toMatchObject({ turn: 1, step: 2, callId: 'call-step2' })
-      expect(events.filter(event => event.type === 'step/start')).toHaveLength(2)
-    } finally {
-      await ctx.fiber.dispose()
-    }
-  })
 
-  it('waits for a tool declaration when the request arrives before the turn starts', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    const { ctx } = await mount(root, adapter)
-    registerEchoTool(ctx)
-    const argumentsJson = JSON.stringify({ value: 'early' })
-    const toolResult = Promise.withResolvers<HarnessToolResult>()
-    let startedBeforeTurn = false
-    ctx.on('agent/created', () => {
-      const launch = adapter.launches.at(-1)
-      if (launch === undefined) {
-        toolResult.reject(new Error('missing launch'))
-        return
-      }
-      startedBeforeTurn = true
-      void launch.tools.callTool({
-        callId: 'call-early',
-        name: 'echo_value',
-        arguments: argumentsJson,
-        signal: launch.signal,
-      }).then(toolResult.resolve, toolResult.reject)
-    }, { prepend: true })
-    let result: HarnessToolResult | undefined
-    adapter.behavior = async (session, _input, _mode, context) => {
-      const turn = session.turn(context.turnId)
-      turn.assistant([{ type: 'tool-call', id: brandString<ToolCallId>('call-early'), name: 'echo_value', arguments: argumentsJson }])
-      result = await toolResult.promise
-      turn.end('completed')
-    }
-    try {
-      const summary = await ctx.agentHub.startAgent({ message: 'early', adapterId: 'fake', cwd: root })
-      await liveAgent(ctx, summary.sessionId).whenIdle()
-      expect(startedBeforeTurn).toBe(true)
-      expect(result?.isError).toBe(false)
-      expect(result?.content).toEqual([{ type: 'text', text: 'early' }])
-    } finally {
-      await ctx.fiber.dispose()
-    }
-  })
 
-  it('keeps waiting for a tool declaration across turn boundaries', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    const { ctx } = await mount(root, adapter)
-    registerEchoTool(ctx)
-    const argumentsJson = JSON.stringify({ value: 'next-turn' })
-    const toolResult = Promise.withResolvers<HarnessToolResult>()
-    adapter.behavior = async (session, input, _mode, context) => {
-      if (inputText(input) === 'first') {
-        completeTurn(session, context, 'first done')
-        return
-      }
-      const turn = session.turn(context.turnId)
-      turn.assistant([{ type: 'tool-call', id: brandString<ToolCallId>('call-next'), name: 'echo_value', arguments: argumentsJson }])
-      const result = await toolResult.promise
-      if (result.isError) throw new Error('tool failed')
-      turn.end('completed')
-    }
-    try {
-      const summary = await ctx.agentHub.startAgent({ message: 'first', adapterId: 'fake', cwd: root })
-      const agent = liveAgent(ctx, summary.sessionId)
-      await agent.whenIdle()
-      const launch = adapter.launches[0]
-      if (launch === undefined) throw new Error('missing launch')
-      const pending = launch.tools.callTool({
-        callId: 'call-next',
-        name: 'echo_value',
-        arguments: argumentsJson,
-        signal: launch.signal,
+
+
+
+  it('waits for a tool declaration across step, pre-turn and turn-boundary timing', async () => {
+    {
+      const root = await workspaceDir()
+      const adapter = new FakeAdapter()
+      const argumentsJson = JSON.stringify({ value: 'step2' })
+      await withEchoHarness(root, adapter, async (ctx, events) => {
+        const prepareEntered = Promise.withResolvers<void>()
+        const releasePrepare = Promise.withResolvers<void>()
+        let assemblies = 0
+        ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+          assemblies += 1
+          if (assemblies === 3) {
+            prepareEntered.resolve()
+            await releasePrepare.promise
+          }
+          return await next()
+        })
+        let settledDuringGate = false
+        let result: HarnessToolResult | undefined
+        adapter.behavior = async (session, _input, _mode, context) => {
+          const turn = session.turn(context.turnId)
+          turn.assistant([{ type: 'text', text: 'first' }])
+          turn.assistant([{ type: 'tool-call', id: brandString<ToolCallId>('call-step2'), name: 'echo_value', arguments: argumentsJson }])
+          await prepareEntered.promise
+          let settled = false
+          const pending = session.launch.tools.callTool({
+            callId: 'call-step2', name: 'echo_value', arguments: argumentsJson, signal: session.launch.signal,
+          }).finally(() => { settled = true })
+          await nextTick()
+          settledDuringGate = settled
+          releasePrepare.resolve()
+          result = await pending
+          turn.end('completed')
+        }
+        const summary = await ctx.agentHub.startAgent({ message: 'two steps', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+        await liveAgent(ctx, summary.sessionId).whenIdle()
+        expect(settledDuringGate).toBe(false)
+        expect(result?.isError).toBe(false)
+        expect(result?.content).toEqual([{ type: 'text', text: 'step2' }])
+        const calls = events.filter(event => event.type === 'tool/call')
+        expect(calls).toHaveLength(1)
+        const call = calls[0]
+        if (call?.type !== 'tool/call') throw new Error('missing tool/call')
+        expect(call.data).toMatchObject({ turn: 1, step: 2, callId: 'call-step2' })
+        expect(events.filter(event => event.type === 'step/start')).toHaveLength(2)
       })
-      pending.then(toolResult.resolve, toolResult.reject)
-      await nextTick()
-      agent.followup(userMessage('second'))
-      await agent.whenIdle()
-      const result = await toolResult.promise
-      expect(result.isError).toBe(false)
-      expect(result.content).toEqual([{ type: 'text', text: 'next-turn' }])
-    } finally {
-      await ctx.fiber.dispose()
+    }
+    {
+      const root = await workspaceDir()
+      const adapter = new FakeAdapter()
+      const argumentsJson = JSON.stringify({ value: 'early' })
+      await withEchoHarness(root, adapter, async (ctx) => {
+        const toolResult = Promise.withResolvers<HarnessToolResult>()
+        let startedBeforeTurn = false
+        ctx.on('agent/created', () => {
+          const launch = adapter.launches.at(-1)
+          if (launch === undefined) {
+            toolResult.reject(new Error('missing launch'))
+            return
+          }
+          startedBeforeTurn = true
+          void launch.tools.callTool({
+            callId: 'call-early', name: 'echo_value', arguments: argumentsJson, signal: launch.signal,
+          }).then(toolResult.resolve, toolResult.reject)
+        }, { prepend: true })
+        let result: HarnessToolResult | undefined
+        adapter.behavior = async (session, _input, _mode, context) => {
+          const turn = session.turn(context.turnId)
+          turn.assistant([{ type: 'tool-call', id: brandString<ToolCallId>('call-early'), name: 'echo_value', arguments: argumentsJson }])
+          result = await toolResult.promise
+          turn.end('completed')
+        }
+        const summary = await ctx.agentHub.startAgent({ message: 'early', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+        await liveAgent(ctx, summary.sessionId).whenIdle()
+        expect(startedBeforeTurn).toBe(true)
+        expect(result?.isError).toBe(false)
+        expect(result?.content).toEqual([{ type: 'text', text: 'early' }])
+      })
+    }
+    {
+      const root = await workspaceDir()
+      const adapter = new FakeAdapter()
+      const argumentsJson = JSON.stringify({ value: 'next-turn' })
+      await withEchoHarness(root, adapter, async (ctx) => {
+        const toolResult = Promise.withResolvers<HarnessToolResult>()
+        adapter.behavior = async (session, input, _mode, context) => {
+          if (inputText(input) === 'first') {
+            completeTurn(session, context, 'first done')
+            return
+          }
+          const turn = session.turn(context.turnId)
+          turn.assistant([{ type: 'tool-call', id: brandString<ToolCallId>('call-next'), name: 'echo_value', arguments: argumentsJson }])
+          const result = await toolResult.promise
+          if (result.isError) throw new Error('tool failed')
+          turn.end('completed')
+        }
+        const summary = await ctx.agentHub.startAgent({ message: 'first', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+        const agent = liveAgent(ctx, summary.sessionId)
+        await agent.whenIdle()
+        const launch = adapter.launches[0]
+        if (launch === undefined) throw new Error('missing launch')
+        const pending = launch.tools.callTool({
+          callId: 'call-next', name: 'echo_value', arguments: argumentsJson, signal: launch.signal,
+        })
+        pending.then(toolResult.resolve, toolResult.reject)
+        await nextTick()
+        agent.followup(userMessage('second'))
+        await agent.whenIdle()
+        const result = await toolResult.promise
+        expect(result.isError).toBe(false)
+        expect(result.content).toEqual([{ type: 'text', text: 'next-turn' }])
+      })
     }
   })
 
-  it('aborts and times out pending tool claims', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'done') }
-    const { ctx } = await mount(root, adapter)
-    registerEchoTool(ctx)
-    try {
-      const summary = await ctx.agentHub.startAgent({ message: 'idle', adapterId: 'fake', cwd: root })
-      await liveAgent(ctx, summary.sessionId).whenIdle()
-      const launch = adapter.launches[0]
-      if (launch === undefined) throw new Error('missing launch')
-      const controller = new AbortController()
-      const aborted = rejectionOf(launch.tools.callTool({
-        callId: 'call-aborted',
-        name: 'echo_value',
-        arguments: '{}',
-        signal: controller.signal,
-      }))
-      controller.abort(new Error('cancelled by adapter'))
-      expect(await aborted).toMatchObject({ message: 'cancelled by adapter' })
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      try {
-        const timedOut = rejectionOf(launch.tools.callTool({
-          callId: 'call-timeout',
-          name: 'echo_value',
-          arguments: '{}',
-          signal: launch.signal,
+  it('aborts, times out and rejects pending tool claims on disposal', async () => {
+    {
+      const root = await workspaceDir()
+      const adapter = new FakeAdapter()
+      adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'done') }
+      await withEchoHarness(root, adapter, async (ctx) => {
+        const summary = await ctx.agentHub.startAgent({ message: 'idle', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+        await liveAgent(ctx, summary.sessionId).whenIdle()
+        const launch = adapter.launches[0]
+        if (launch === undefined) throw new Error('missing launch')
+        const controller = new AbortController()
+        const aborted = rejectionOf(launch.tools.callTool({
+          callId: 'call-aborted', name: 'echo_value', arguments: '{}', signal: controller.signal,
         }))
-        await vi.advanceTimersByTimeAsync(TOOL_CLAIM_TIMEOUT_MS)
-        expect(await timedOut).toMatchObject({ message: expect.stringMatching(/timed out/) })
-      } finally {
-        vi.useRealTimers()
-      }
-    } finally {
-      await ctx.fiber.dispose()
+        controller.abort(new Error('cancelled by adapter'))
+        expect(await aborted).toMatchObject({ message: 'cancelled by adapter' })
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          const timedOut = rejectionOf(launch.tools.callTool({
+            callId: 'call-timeout', name: 'echo_value', arguments: '{}', signal: launch.signal,
+          }))
+          await vi.advanceTimersByTimeAsync(TOOL_CLAIM_TIMEOUT_MS)
+          expect(await timedOut).toMatchObject({ message: expect.stringMatching(/timed out/) })
+        } finally {
+          vi.useRealTimers()
+        }
+      })
     }
-  })
-
-  it('rejects pending tool claims when the agent is disposed', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'done') }
-    const { ctx } = await mount(root, adapter)
-    registerEchoTool(ctx)
-    const summary = await ctx.agentHub.startAgent({ message: 'idle', adapterId: 'fake', cwd: root })
-    await liveAgent(ctx, summary.sessionId).whenIdle()
-    const launch = adapter.launches[0]
-    if (launch === undefined) throw new Error('missing launch')
-    const pending = rejectionOf(launch.tools.callTool({
-      callId: 'call-disposed',
-      name: 'echo_value',
-      arguments: '{}',
-      signal: launch.signal,
-    }))
-    await ctx.fiber.dispose()
-    expect(await pending).toMatchObject({ message: expect.stringMatching(/disposed|aborted/) })
+    {
+      const root = await workspaceDir()
+      const adapter = new FakeAdapter()
+      adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'done') }
+      const { ctx } = await mount(root, adapter)
+      try {
+        registerEchoTool(ctx)
+        const summary = await ctx.agentHub.startAgent({ message: 'idle', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+        await liveAgent(ctx, summary.sessionId).whenIdle()
+        const launch = adapter.launches[0]
+        if (launch === undefined) throw new Error('missing launch')
+        const pending = rejectionOf(launch.tools.callTool({
+          callId: 'call-disposed', name: 'echo_value', arguments: '{}', signal: launch.signal,
+        }))
+        await ctx.fiber.dispose()
+        expect(await pending).toMatchObject({ message: expect.stringMatching(/disposed|aborted/) })
+      } finally {
+        await ctx.fiber.dispose()
+      }
+    }
   })
 
   it('fails the turn and writes a TOOL_NOT_STARTED repair when the adapter ends it with unanswered DSH tool calls', async () => {
@@ -380,7 +374,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       turn.end('completed')
     }
     try {
-      const summary = await ctx.agentHub.startAgent({ message: 'use tool', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'use tool', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(lastTurnEnd(events).data.reason).toMatchObject({
         kind: 'error',
@@ -429,7 +423,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       turn.end('completed')
     }
     try {
-      const summary = await ctx.agentHub.startAgent({ message: 'use tool', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'use tool', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(lastTurnEnd(events).data.reason).toEqual({ kind: 'completed' })
       expect(events.filter(event => event.type === 'step/start')).toHaveLength(2)
@@ -461,7 +455,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       firstAdapter.behavior = (session, _input, _mode, context) => {
         completeTurn(session, context, 'persisted')
       }
-      const summary = await first.ctx.agentHub.startAgent({ message: 'prompt', adapterId: 'fake', cwd })
+      const summary = await first.ctx.agentHub.startAgent({ message: 'prompt', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd } })
       sessionId = summary.sessionId
       await liveAgent(first.ctx, sessionId).whenIdle()
     } finally {
@@ -492,7 +486,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       await native.dispose()
       await expect(ctx.agents.create({ sessionId: brandString<SessionId>('hub-fake-x') }))
         .rejects.toThrow(/must be started through the agent hub service/)
-      const summary = await ctx.agentHub.startAgent({ message: 'hello', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'hello', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       const live = liveAgent(ctx, summary.sessionId)
       await expect(ctx.agents.resume({ resumeSessionId: brandString<SessionId>(summary.sessionId) }))
         .rejects.toThrow(/already running/)
@@ -507,9 +501,9 @@ describe('agent hub: agent hub 运行时与交互', () => {
     let parentId = ''
     let childId = ''
     try {
-      const parent = await first.ctx.agentHub.startAgent({ message: 'start', adapterId: 'fake', cwd })
+      const parent = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd } })
       parentId = parent.sessionId
-      const child = await first.ctx.agentHub.startAgent({ message: 'start', adapterId: 'fake', cwd, createdBy: parentId })
+      const child = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd }, createdBy: parentId })
       childId = child.sessionId
       expect(child.createdBy).toBe(parentId)
       expect(first.ctx.agentHub.listAgents().find(agent => agent.sessionId === childId)?.createdBy).toBe(parentId)
@@ -548,7 +542,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       completeTurn(session, context, 'ok')
     }
     try {
-      const summary = await ctx.agentHub.startAgent({ message: 'ptc', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'ptc', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(captured).toBeDefined()
       expect(captured?.names).toEqual(['run_code'])
@@ -562,11 +556,11 @@ describe('agent hub: agent hub 运行时与交互', () => {
   it('rejects operations an adapter did not declare', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
-    adapter.capabilities = { steer: false, modelSwitch: false, resume: false, streaming: true, timeline: true }
+    adapter.capabilities = { steer: false, modelSwitch: false, resume: false, streaming: true, timeline: true, describeCatalog: true }
     const { ctx } = await mount(root, adapter)
     let sessionId = ''
     try {
-      const summary = await ctx.agentHub.startAgent({ message: 'start', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       sessionId = summary.sessionId
       const agent = liveAgent(ctx, sessionId)
       expect(() => { agent.steer(userMessage('steer')) }).toThrow(/does not support steer/)
@@ -578,7 +572,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       await ctx.fiber.dispose()
     }
     const secondAdapter = new FakeAdapter()
-    secondAdapter.capabilities = { steer: true, modelSwitch: true, resume: false, streaming: true, timeline: true }
+    secondAdapter.capabilities = { steer: true, modelSwitch: true, resume: false, streaming: true, timeline: true, describeCatalog: true }
     const second = await mount(root, secondAdapter)
     try {
       await expect(second.ctx.agents.resume({ resumeSessionId: brandString<SessionId>(sessionId) }))
@@ -603,7 +597,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const events = recordEvents(ctx)
       const frames: string[] = []
       ctx.on('agent/assistant-stream', ({ frame }) => { frames.push(frame.type) })
-      const summary = await ctx.agentHub.startAgent({ message: 'stream', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'stream', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(frames).toEqual(['start', 'chunk', 'chunk', 'chunk', 'end'])
       const assistant = events.find(event => event.type === 'assistant/message')
@@ -631,7 +625,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const { ctx } = await mount(root, adapter)
       try {
         const events = recordEvents(ctx)
-        const summary = await ctx.agentHub.startAgent({ message: 'bad', adapterId: 'fake', cwd: root })
+        const summary = await ctx.agentHub.startAgent({ message: 'bad', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
         await liveAgent(ctx, summary.sessionId).whenIdle()
         expect(lastTurnEnd(events).data.reason).toMatchObject({
           kind: 'error',
@@ -661,7 +655,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const notifications: unknown[] = []
       ctx.on('agent-hub/timeline', event => { notifications.push(event) })
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'timeline', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'timeline', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const raw = timelineRecordEvents(events)
       expect(raw).toHaveLength(2)
@@ -691,34 +685,6 @@ describe('agent hub: agent hub 运行时与交互', () => {
     })
   })
 
-  it('rejects revertToken on timeline events', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    adapter.behavior = (session, _input, _mode, context) => {
-      const entry: AdapterCustomTimelineEntry = {
-        type: 'adapter_custom', id: 'legacy', kind: 'legacy', kindVersion: 1, data: null,
-      }
-      const event = {
-        type: 'timeline' as const,
-        turnId: context.turnId,
-        entry,
-        revertToken: 'legacy-token',
-      }
-      session.push(event)
-      session.turn(context.turnId).end('completed')
-    }
-    await withCtx(await mount(root, adapter), async (ctx) => {
-      const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'timeline', adapterId: 'fake', cwd: root })
-      await liveAgent(ctx, summary.sessionId).whenIdle()
-      expect(lastTurnEnd(events).data.reason).toMatchObject({
-        kind: 'error',
-        error: { code: 'HUB_EVENT_ERROR' },
-      })
-      expect(pluginRecords(await storedEvents(ctx, summary.sessionId), TIMELINE_RECORD)).toHaveLength(0)
-      expect([...hubTableRecords(root, 'session_revert_points').values()]).toEqual([])
-    })
-  })
 
   it('tracks external harness tool calls as one terminal lifecycle without DSH tool events', async () => {
     const root = await workspaceDir()
@@ -755,7 +721,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'tools', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'tools', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(events.some(event => event.type === 'tool/call')).toBe(false)
       expect(events.some(event => event.type === 'tool/result')).toBe(false)
@@ -832,7 +798,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'timeline', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'timeline', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(lastTurnEnd(events).data.reason).toMatchObject({
         kind: 'error',
@@ -868,7 +834,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       turn.end('completed')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const summary = await ctx.agentHub.startAgent({ message: 'start', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       expect(adapter.launches).toHaveLength(1)
       const agent = liveAgent(ctx, summary.sessionId)
       await agent.whenIdle()
@@ -889,7 +855,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       adapter.sessions[0]?.push({ type: 'catalog' })
       await waitFor(() => ctx.commands.list(agent).some(command => command.name === 'new-command'), 'catalog refresh')
       expect(ctx.commands.list(agent).map(command => command.name)).toEqual(['deep-plan', 'new-command'])
-      const capabilities = negotiateCapabilities({ streaming: true })
+      const capabilities = negotiateCapabilities({ streaming: true, describeCatalog: true })
       expect(() => validateInput(
         {
           type: 'command',
@@ -931,11 +897,11 @@ describe('agent hub: agent hub 运行时与交互', () => {
       return { answers: [{ id: first?.id ?? 'choice', selected: ['B'] }] }
     })
     try {
-      const summary = await ctx.agentHub.startAgent({ message: 'interact', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'interact', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(responses).toEqual([
         { kind: 'questions', answers: [{ id: 'choice', selected: ['B'] }] },
-        { kind: 'plan', approved: true, feedback: 'looks good' },
+        { kind: 'plan', approved: true },
         { kind: 'form', values: { name: 'demo' } },
       ])
       expect(seen[0]?.questions[0]).toMatchObject({
@@ -983,7 +949,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     })
     try {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'deploy', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'deploy', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(permissionQuestion?.questions[0]).toMatchObject({
         id: 'permission',
@@ -996,7 +962,6 @@ describe('agent hub: agent hub 运行时与交互', () => {
         decision: 'allowed-once',
         actionId: 'allow-staging',
         updatedInput: { target: 'staging' },
-        reason: 'double checked',
       }])
       const asked = events.find(event => event.type === 'approval/asked')
       const decided = events.find(event => event.type === 'approval/decided')
@@ -1008,6 +973,50 @@ describe('agent hub: agent hub 运行时与交互', () => {
       expect(decided.data.outcome).toBe('allowed-once')
       expect(events.filter(event => event.type === 'approval/asked')).toHaveLength(1)
       expect(events.filter(event => event.type === 'approval/decided')).toHaveLength(1)
+    } finally {
+      offQuestions()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('reports declined plans and direct or action rejections with explicit nulls', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    const responses: HarnessInteractionResponse[] = []
+    adapter.behavior = async (session, _input, _mode, context) => {
+      const signal = session.launch.signal
+      responses.push(await session.launch.interactions.request({ kind: 'plan', plan: '# Plan' }, signal))
+      responses.push(await session.launch.interactions.request({
+        kind: 'permission',
+        title: 'delete',
+        actions: [
+          { id: 'allow', label: 'Allow', behavior: 'allow' },
+          { id: 'deny', label: 'Deny', behavior: 'deny' },
+        ],
+      }, signal))
+      responses.push(await session.launch.interactions.request({
+        kind: 'permission',
+        title: 'unanswered',
+        actions: [{ id: 'allow', label: 'Allow', behavior: 'allow' }],
+      }, signal))
+      completeTurn(session, context, 'done')
+    }
+    const { ctx } = await mount(root, adapter)
+    let call = 0
+    const offQuestions = ctx.on('user-questions/request', async () => {
+      call += 1
+      if (call === 1) return { answers: [{ id: 'plan', selected: ['Decline'] }] }
+      if (call === 2) return { answers: [{ id: 'permission', selected: ['Deny'] }] }
+      return { answers: [{ id: 'permission', selected: [] }] }
+    })
+    try {
+      const summary = await ctx.agentHub.startAgent({ message: 'interact', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      await liveAgent(ctx, summary.sessionId).whenIdle()
+      expect(responses).toEqual([
+        { kind: 'plan', approved: false, feedback: null },
+        { kind: 'permission', decision: 'rejected', actionId: 'deny', reason: null },
+        { kind: 'permission', decision: 'rejected', actionId: null, reason: null },
+      ])
     } finally {
       offQuestions()
       await ctx.fiber.dispose()
@@ -1032,13 +1041,12 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'first', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'first', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       const agent = liveAgent(ctx, summary.sessionId)
       await agent.whenIdle()
       expect(responses[0]).toEqual({
         kind: 'permission',
         decision: 'unavailable',
-        reason: expect.stringContaining('no user-questions answerer accepted the request'),
       })
       title = 'broken'
       const offQuestions = ctx.on('user-questions/request', () => {
@@ -1053,7 +1061,6 @@ describe('agent hub: agent hub 运行时与交互', () => {
       expect(responses[1]).toEqual({
         kind: 'permission',
         decision: 'unavailable',
-        reason: expect.stringContaining('answerer broke'),
       })
       const asked = events.filter(event => event.type === 'approval/asked')
       const decided = events.filter(event => event.type === 'approval/decided')
@@ -1088,7 +1095,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     })
     try {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'wait', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'wait', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       const agent = liveAgent(ctx, summary.sessionId)
       await answererEntered.promise
       agent.cancel({ kind: 'user' })
@@ -1127,13 +1134,14 @@ describe('agent hub: agent hub 运行时与交互', () => {
     })
     try {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'write', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'write', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(askedCount).toBe(1)
       expect(responses).toEqual([{
         kind: 'permission',
         decision: 'allowed-once',
         actionId: 'allow',
+        updatedInput: null,
       }])
       const decided = events.find(event => event.type === 'approval/decided')
       if (decided?.type !== 'approval/decided') throw new Error('missing approval/decided')
@@ -1160,7 +1168,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       return { answers: [{ id: 'permission', selected: ['Allow'] }] }
     })
     try {
-      const summary = await ctx.agentHub.startAgent({ message: 'idle', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'idle', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       if (saved === undefined) throw new Error('missing fake session')
       const response = await saved.launch.interactions.request({
@@ -1172,7 +1180,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
         ],
       }, new AbortController().signal)
       expect(askedCount).toBe(1)
-      expect(response).toEqual({ kind: 'permission', decision: 'allowed-once', actionId: 'allow' })
+      expect(response).toEqual({ kind: 'permission', decision: 'allowed-once', actionId: 'allow', updatedInput: null })
     } finally {
       offQuestions()
       await ctx.fiber.dispose()
@@ -1199,7 +1207,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       },
     })
     try {
-      const summary = await ctx.agentHub.startAgent({ message: 'hi', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'hi', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(announced).toEqual({
         preset: 'danger-full-access',
@@ -1226,7 +1234,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     let sessionId = ''
     try {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'work', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'work', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       sessionId = summary.sessionId
       const agent = liveAgent(ctx, sessionId)
       await waitFor(() => events.some(event => event.type === 'assistant/message'), 'assistant message')
@@ -1256,51 +1264,29 @@ describe('agent hub: agent hub 运行时与交互', () => {
     const cwd = await workspaceDir()
     const adapter = new FakeAdapter()
     adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
-    const archived = new Set<SessionId>()
-    const archiveCalls: { readonly id: string; readonly stop: boolean }[] = []
-    const unarchiveCalls: string[] = []
-    const workspaceRegistry: WorkspaceRegistryLike = {
-      get archivedSessionIds() { return [...archived] },
-      archiveSession: async (sessionId, options) => {
-        archiveCalls.push({ id: String(sessionId), stop: options?.stopActivity === true })
-        archived.add(sessionId)
-      },
-      unarchiveSession: async (sessionId) => {
-        unarchiveCalls.push(String(sessionId))
-        archived.delete(sessionId)
-      },
-      list: () => [],
-      resolveByPath: async () => undefined,
-      create: async path => ({
-        id: 'workspace-' + path,
-        path,
-        title: path,
-        sessionIds: [],
-        attachSession: async () => {},
-      }),
-    }
+    const workspaceRegistry = testWorkspaceRegistry()
     await withCtx(await mount(root, adapter, { workspaceRegistry }), async (ctx) => {
-      const checkout = await ctx.agentHub.registerCheckout({ path: cwd })
-      const first = await ctx.agentHub.startAgent({ adapterId: 'fake', checkoutId: checkout.id, message: 'one' })
+      const first = await ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd }, message: 'one' })
+      const checkout = ctx.agentHub.listCheckouts().find(record => record.id === first.checkoutId)!
       await liveAgent(ctx, first.sessionId).whenIdle()
-      const second = await ctx.agentHub.startAgent({ adapterId: 'fake', checkoutId: checkout.id, message: 'two' })
+      const second = await ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'checkout', checkoutId: checkout.id }, message: 'two' })
       await liveAgent(ctx, second.sessionId).whenIdle()
       // 第一个成员单独归档，不属于 Checkout 归档批次。
-      archived.add(brandString<SessionId>(first.sessionId))
+      workspaceRegistry.archived.add(brandString<SessionId>(first.sessionId))
 
       const preview = await ctx.agentHub.previewCheckoutArchive(checkout.id)
       expect(preview).toEqual({ checkoutId: checkout.id, sessionIds: [second.sessionId], active: [] })
 
       const archivedCheckout = await ctx.agentHub.setCheckoutArchived(checkout.id, true)
       expect(archivedCheckout.archived).toBe(true)
-      expect(archiveCalls.map(call => call.id)).toEqual([second.sessionId])
-      expect(archived.has(brandString<SessionId>(second.sessionId))).toBe(true)
+      expect(workspaceRegistry.archiveCalls.map(call => call.id)).toEqual([second.sessionId])
+      expect(workspaceRegistry.archived.has(brandString<SessionId>(second.sessionId))).toBe(true)
 
       const unarchivedCheckout = await ctx.agentHub.setCheckoutArchived(checkout.id, false)
       expect(unarchivedCheckout.archived).toBe(false)
-      expect(unarchiveCalls).toEqual([second.sessionId])
-      expect(archived.has(brandString<SessionId>(first.sessionId))).toBe(true)
-      expect(archived.has(brandString<SessionId>(second.sessionId))).toBe(false)
+      expect(workspaceRegistry.unarchiveCalls).toEqual([second.sessionId])
+      expect(workspaceRegistry.archived.has(brandString<SessionId>(first.sessionId))).toBe(true)
+      expect(workspaceRegistry.archived.has(brandString<SessionId>(second.sessionId))).toBe(false)
     })
   })
 
@@ -1312,37 +1298,16 @@ describe('agent hub: agent hub 运行时与交互', () => {
     adapter.behavior = (session, _input, _mode, context) => {
       session.turn(context.turnId).assistant([{ type: 'text', text: 'working' }])
     }
-    const archived = new Set<SessionId>()
-    const archiveCalls: { readonly id: string; readonly stop: boolean }[] = []
-    const unarchiveCalls: string[] = []
     let failArchiveFor: string | undefined
     let failUnarchiveFor: string | undefined
-    const workspaceRegistry: WorkspaceRegistryLike = {
-      get archivedSessionIds() { return [...archived] },
-      archiveSession: async (sessionId, options) => {
-        if (String(sessionId) === failArchiveFor) throw new Error('archive refused')
-        archiveCalls.push({ id: String(sessionId), stop: options?.stopActivity === true })
-        archived.add(sessionId)
-      },
-      unarchiveSession: async (sessionId) => {
-        if (String(sessionId) === failUnarchiveFor) throw new Error('unarchive refused')
-        unarchiveCalls.push(String(sessionId))
-        archived.delete(sessionId)
-      },
-      list: () => [],
-      resolveByPath: async () => undefined,
-      create: async path => ({
-        id: 'workspace-' + path,
-        path,
-        title: path,
-        sessionIds: [],
-        attachSession: async () => {},
-      }),
-    }
+    const workspaceRegistry = testWorkspaceRegistry({
+      archiveError: sessionId => String(sessionId) === failArchiveFor ? new Error('archive refused') : undefined,
+      unarchiveError: sessionId => String(sessionId) === failUnarchiveFor ? new Error('unarchive refused') : undefined,
+    })
     await withCtx(await mount(root, adapter, { workspaceRegistry }), async (ctx) => {
-      const checkout = await ctx.agentHub.registerCheckout({ path: cwd })
-      const first = await ctx.agentHub.startAgent({ adapterId: 'fake', checkoutId: checkout.id, message: 'one' })
-      const second = await ctx.agentHub.startAgent({ adapterId: 'fake', checkoutId: checkout.id, message: 'two' })
+      const first = await ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd }, message: 'one' })
+      const checkout = ctx.agentHub.listCheckouts().find(record => record.id === first.checkoutId)!
+      const second = await ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'checkout', checkoutId: checkout.id }, message: 'two' })
       await waitFor(() => adapter.sessions.length === 2 && adapter.sessions.every(item => item.sent.length > 0), 'running sessions')
 
       const preview = await ctx.agentHub.previewCheckoutArchive(checkout.id)
@@ -1352,34 +1317,34 @@ describe('agent hub: agent hub 运行时与交互', () => {
 
       await expect(ctx.agentHub.setCheckoutArchived(checkout.id, true))
         .rejects.toThrow(/active sessions/)
-      expect(archiveCalls).toEqual([])
+      expect(workspaceRegistry.archiveCalls).toEqual([])
 
       failArchiveFor = first.sessionId
       await expect(ctx.agentHub.setCheckoutArchived(checkout.id, true, { stopActivity: true }))
         .rejects.toThrow(/archive refused/)
-      expect(archiveCalls).toEqual([{ id: second.sessionId, stop: true }])
-      expect(unarchiveCalls).toEqual([second.sessionId])
-      expect(archived.size).toBe(0)
+      expect(workspaceRegistry.archiveCalls).toEqual([{ id: second.sessionId, stop: true }])
+      expect(workspaceRegistry.unarchiveCalls).toEqual([second.sessionId])
+      expect(workspaceRegistry.archived.size).toBe(0)
       expect(ctx.agentHub.listCheckouts().find(record => record.id === checkout.id)?.archived).toBe(false)
 
       failArchiveFor = undefined
       const archivedCheckout = await ctx.agentHub.setCheckoutArchived(checkout.id, true, { stopActivity: true })
       expect(archivedCheckout.archived).toBe(true)
-      expect(archiveCalls.map(call => call.id)).toEqual([second.sessionId, second.sessionId, first.sessionId])
-      expect(archived.size).toBe(2)
+      expect(workspaceRegistry.archiveCalls.map(call => call.id)).toEqual([second.sessionId, second.sessionId, first.sessionId])
+      expect(workspaceRegistry.archived.size).toBe(2)
 
       failUnarchiveFor = first.sessionId
       await expect(ctx.agentHub.setCheckoutArchived(checkout.id, false))
         .rejects.toThrow(/failed to unarchive checkout sessions/)
-      expect(archived.has(brandString<SessionId>(first.sessionId))).toBe(true)
-      expect(archived.has(brandString<SessionId>(second.sessionId))).toBe(false)
+      expect(workspaceRegistry.archived.has(brandString<SessionId>(first.sessionId))).toBe(true)
+      expect(workspaceRegistry.archived.has(brandString<SessionId>(second.sessionId))).toBe(false)
       expect(ctx.agentHub.listCheckouts().find(record => record.id === checkout.id)?.archived).toBe(false)
 
       failUnarchiveFor = undefined
       await ctx.agentHub.setCheckoutArchived(checkout.id, false)
-      expect(archived.size).toBe(0)
-      expect(unarchiveCalls.filter(id => id === second.sessionId)).toHaveLength(2)
-      expect(unarchiveCalls.filter(id => id === first.sessionId)).toHaveLength(1)
+      expect(workspaceRegistry.archived.size).toBe(0)
+      expect(workspaceRegistry.unarchiveCalls.filter(id => id === second.sessionId)).toHaveLength(2)
+      expect(workspaceRegistry.unarchiveCalls.filter(id => id === first.sessionId)).toHaveLength(1)
     })
   })
 
@@ -1393,7 +1358,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     const first = await mount(root, adapter)
     let sessionId = ''
     try {
-      const summary = await first.ctx.agentHub.startAgent({ message: 'open', adapterId: 'fake', cwd: root })
+      const summary = await first.ctx.agentHub.startAgent({ message: 'open', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       sessionId = summary.sessionId
       const agent = liveAgent(first.ctx, sessionId)
       await agent.whenIdle()
@@ -1407,15 +1372,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
   it('binds agents to explicit checkout ids and rolls back failed creation', async () => {
     const root = await workspaceDir()
     const cwd = await workspaceDir()
-    const archived = new Set<string>()
-    const workspaceRegistry: WorkspaceRegistryLike = {
-      get archivedSessionIds() { return [...archived].map(id => brandString<SessionId>(id)) },
-      archiveSession: async (sessionId) => { archived.add(String(sessionId)) },
-      unarchiveSession: async (sessionId) => { archived.delete(String(sessionId)) },
-      list: () => [],
-      resolveByPath: async () => undefined,
-      create: async path => ({ id: 'workspace-' + path, path, title: path, sessionIds: [], attachSession: async () => {} }),
-    }
+    const workspaceRegistry = testWorkspaceRegistry({ createId: path => 'workspace-' + path })
     const adapter = new FakeAdapter()
     adapter.capabilities = { ...adapter.capabilities, fork: true }
     adapter.behavior = (session, _input, _mode, context) => {
@@ -1425,29 +1382,29 @@ describe('agent hub: agent hub 运行时与交互', () => {
     let freshCwd = ''
     let failedSessionId = ''
     try {
-      const one = await first.ctx.agentHub.registerCheckout({ path: cwd, title: 'one', kind: 'worktree' })
-      const two = await first.ctx.agentHub.registerCheckout({ path: cwd, title: 'two' })
+      const one = await createCheckoutFixture(first.ctx, { path: cwd, title: 'one', kind: 'worktree' })
+      const two = await createCheckoutFixture(first.ctx, { path: cwd, title: 'two' })
       expect(two.id).not.toBe(one.id)
-      const parent = await first.ctx.agentHub.startAgent({ adapterId: 'fake', checkoutId: one.id, message: 'hello' })
+      const parent = await first.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'checkout', checkoutId: one.id }, message: 'hello' })
       await liveAgent(first.ctx, parent.sessionId).whenIdle()
       expect(parent.checkoutId).toBe(one.id)
       expect(first.ctx.agentHub.listAgents()[0]).toMatchObject({ checkoutId: one.id, cwd })
-      const child = await first.ctx.agentHub.startAgent({ adapterId: 'fake', message: 'child', callerSessionId: parent.sessionId })
+      const child = await first.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'child', callerSessionId: parent.sessionId })
       await liveAgent(first.ctx, child.sessionId).whenIdle()
       expect(child.checkoutId).toBe(one.id)
       const forked = await first.ctx.agentHub.startAgent({
-        adapterId: 'fake', checkoutId: two.id, fork: true, callerSessionId: parent.sessionId, message: 'fork',
+        runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'checkout', checkoutId: two.id }, fork: true, callerSessionId: parent.sessionId, message: 'fork',
       })
       await liveAgent(first.ctx, forked.sessionId).whenIdle()
       expect(forked.checkoutId).toBe(two.id)
-      const created = await first.ctx.agentHub.startAgent({ adapterId: 'fake', cwd, message: 'new' })
+      const created = await first.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd }, message: 'new' })
       await liveAgent(first.ctx, created.sessionId).whenIdle()
       expect(created.checkoutId).not.toBe(one.id)
       expect(created.checkoutId).not.toBe(two.id)
       const beforeFailure = first.ctx.agentHub.listCheckouts().length
       adapter.models = [{ id: 'same' }, { id: 'same' }]
       freshCwd = await workspaceDir()
-      await expect(first.ctx.agentHub.startAgent({ adapterId: 'fake', cwd: freshCwd, message: 'bad' }))
+      await expect(first.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: freshCwd }, message: 'bad' }))
         .rejects.toThrow(/duplicate model id/)
       expect(first.ctx.agentHub.listCheckouts()).toHaveLength(beforeFailure)
       const snapshots = await first.ctx.sessionPersistence.list()
@@ -1457,9 +1414,9 @@ describe('agent hub: agent hub 运行时与交互', () => {
       failedSessionId = String(failedSessions[0]?.header.id)
       await expect(first.ctx.agentHub.getSessionState(failedSessionId)).rejects.toThrow(/no Agent Hub record/)
       await first.ctx.agentHub.setCheckoutArchived(one.id, true)
-      await expect(first.ctx.agentHub.startAgent({ adapterId: 'fake', checkoutId: one.id, message: 'archived' }))
+      await expect(first.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'checkout', checkoutId: one.id }, message: 'archived' }))
         .rejects.toThrow(/archived/)
-      await expect(first.ctx.agentHub.startAgent({ adapterId: 'fake', message: '  ' }))
+      await expect(first.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: '  ' }))
         .rejects.toThrow(/message must not be empty/)
       const afterFailure = await first.ctx.agentHub.describe()
       expect(afterFailure.checkouts).toHaveLength(beforeFailure)
@@ -1494,10 +1451,10 @@ describe('agent hub: agent hub 运行时与交互', () => {
     const first = await mount(root, adapter)
     let sessionId = ''
     try {
-      const summary = await first.ctx.agentHub.startAgent({ message: 'persist', adapterId: 'fake', cwd: root })
+      const summary = await first.ctx.agentHub.startAgent({ message: 'persist', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       sessionId = summary.sessionId
       await liveAgent(first.ctx, sessionId).whenIdle()
-      expect(adapter.persistenceReads).toEqual([undefined])
+      expect(adapter.persistenceReads).toEqual([null])
       expect(await adapter.launches[0]?.persistence.read()).toEqual(handle)
       await expect(adapter.launches[0]!.persistence.write({ version: 1, data: Number.NaN }))
         .rejects.toThrow(/adapter resume handle/)
@@ -1545,7 +1502,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'start', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       const agent = liveAgent(ctx, summary.sessionId)
       await waitFor(() => events.some(event => event.type === 'assistant/message'), 'first assistant')
       agent.steer(userMessage('steer prompt'))
@@ -1573,7 +1530,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'first', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'first', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       const agent = liveAgent(ctx, summary.sessionId)
       const session = adapter.sessions[0]
       if (session === undefined) throw new Error('missing fake session')
@@ -1617,36 +1574,6 @@ describe('agent hub: agent hub 运行时与交互', () => {
     })
   })
 
-  it('cancelAgent rejects unbound native sessions while cancelling running Hub agents', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    adapter.behavior = (session, input, _mode, context) => {
-      if (inputText(input) === 'hold') return
-      completeTurn(session, context, 'ok')
-    }
-    const { ctx } = await mount(root, adapter)
-    try {
-      const nativeId = brandString<SessionId>('native-running-service')
-      const native = await startHangingNativeAgent(ctx, root, nativeId)
-      try {
-        await native.started
-        expect(native.handle.agent.status).toBe('running')
-        expect(() => ctx.agentHub.cancelAgent(String(nativeId))).toThrow(/no checkout binding/)
-        expect(native.handle.agent.status).toBe('running')
-      } finally {
-        await native.handle.dispose()
-      }
-      const summary = await ctx.agentHub.startAgent({ message: 'hold', adapterId: 'fake', cwd: root })
-      const agent = liveAgent(ctx, summary.sessionId)
-      await waitFor(() => agent.status === 'running', 'hub running')
-      ctx.agentHub.cancelAgent(summary.sessionId)
-      await agent.whenIdle()
-      expect(agent.status).toBe('idle')
-      expect(() => ctx.agentHub.cancelAgent('missing-session')).toThrow(/no checkout binding/)
-    } finally {
-      await ctx.fiber.dispose()
-    }
-  })
 
   it('ignores late events from a previous turn without closing the current one', async () => {
     const root = await workspaceDir()
@@ -1667,7 +1594,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const events = recordEvents(ctx)
       const frames: string[] = []
       ctx.on('agent/assistant-stream', ({ frame }) => { frames.push(frame.type) })
-      const summary = await ctx.agentHub.startAgent({ message: 'first', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'first', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       const agent = liveAgent(ctx, summary.sessionId)
       await agent.whenIdle()
       const session = adapter.sessions[0]
@@ -1697,6 +1624,41 @@ describe('agent hub: agent hub 运行时与交互', () => {
     })
   })
 
+  it('ignores a late send rejection from the previous turn while the next turn runs', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    let rejectFirst: ((error: Error) => void) | undefined
+    let sends = 0
+    adapter.behavior = async (session, _input, _mode, context): Promise<void> => {
+      sends += 1
+      if (sends === 1) {
+        const turn = session.turn(context.turnId)
+        turn.assistant([{ type: 'text', text: 'first answer' }])
+        turn.end('completed')
+        await new Promise<void>((_resolve, reject) => { rejectFirst = reject })
+        return
+      }
+      completeTurn(session, context, 'second answer')
+    }
+    const { ctx } = await mount(root, adapter)
+    try {
+      const events = recordEvents(ctx)
+      const summary = await ctx.agentHub.startAgent({ message: 'first', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const agent = liveAgent(ctx, summary.sessionId)
+      await waitFor(() => agent.status === 'idle' && rejectFirst !== undefined, 'first turn end')
+      agent.followup(userMessage('second'))
+      await waitFor(() => events.filter(event => event.type === 'turn/start').length === 2, 'second turn start')
+      rejectFirst!(new Error('late first send rejection'))
+      await waitFor(() => agent.status === 'idle' && events.some(event => event.type === 'assistant/message'
+        && eventText(event) === 'second answer'), 'second turn complete')
+      const stored = await storedEvents(ctx, summary.sessionId)
+      expect(lastTurnEnd(stored).data.reason).toEqual({ kind: 'completed' })
+      expect(stored.some(event => event.type === 'assistant/message' && eventText(event) === 'second answer')).toBe(true)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('fails the turn when the adapter interrupt rejects and keeps the harness alive', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
@@ -1710,7 +1672,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'first', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'first', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       const agent = liveAgent(ctx, summary.sessionId)
       const session = adapter.sessions[0]
       if (session === undefined) throw new Error('missing fake session')
@@ -1739,7 +1701,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'first', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'first', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(lastTurnEnd(events).data.reason).toMatchObject({
         kind: 'error',
@@ -1749,85 +1711,52 @@ describe('agent hub: agent hub 运行时与交互', () => {
     })
   })
 
-  it('delivers runtime context as inject input and follows context changes', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    adapter.behavior = (session, _input, _mode, context) => {
-      completeTurn(session, context, 'ok')
-    }
-    let fact = 'context one'
-    const { ctx } = await mount(root, adapter)
-    ctx.systemPrompt.context({ name: 'hub-test', order: 0, text: () => fact })
-    try {
-      const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'first', adapterId: 'fake', cwd: root })
-      const agent = liveAgent(ctx, summary.sessionId)
-      await agent.whenIdle()
-      const launch = adapter.launches[0]!
-      expect(launch.systemPrompt).not.toContain('context one')
-      const inputs = adapter.sessions[0]!.sent
-      expect(inputs.map(item => item.mode)).toEqual(['inject', 'followup'])
-      expect(messageContent(inputs[0]!.input)).toEqual([{ type: 'text', text: expect.stringContaining('context one') }])
-      const firstInput = inputs[0]!.input
-      expect(firstInput.type).toBe('message')
-      if (firstInput.type !== 'message') throw new Error('expected message input')
-      expect(firstInput.messages[0]?.source).toMatchObject({
-        kind: 'agent-hub-context',
-        form: 'snapshot',
-        sections: expect.arrayContaining([{ name: 'hub-test', text: 'context one' }]),
-      })
-      expect(inputs[0]?.context.turnId).toBe(inputs[1]?.context.turnId)
-      expect(events.some(event => event.type === 'user/message' && event.data.source.kind === 'agent-hub-context')).toBe(true)
-      fact = 'context two'
-      agent.followup(userMessage('second'))
-      await agent.whenIdle()
-      expect(inputs.map(item => item.mode)).toEqual(['inject', 'followup', 'inject', 'followup'])
-      expect(messageContent(inputs[2]!.input)).toEqual([{ type: 'text', text: expect.stringContaining('context two') }])
-      expect(inputs[2]?.context.turnId).toBe(inputs[3]?.context.turnId)
-      expect(inputs[2]?.context.turnId).not.toBe(inputs[1]?.context.turnId)
-      expect(adapter.launches).toHaveLength(1)
-    } finally {
-      await ctx.fiber.dispose()
-    }
-  })
 
-  it('injects changed runtime context without re-injecting full system prompt changes', async () => {
+
+  it('delivers runtime context as inject input, follows context changes and ignores prompt section changes', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
-    adapter.behavior = (session, _input, _mode, context) => {
-      completeTurn(session, context, 'ok')
-    }
+    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
     let sectionText = 'SECTION ONE'
     let contextText = 'context one'
     const { ctx } = await mount(root, adapter)
     ctx.systemPrompt.section({ name: 'hub-test-section', order: 9999, text: () => sectionText })
     ctx.systemPrompt.context({ name: 'hub-test-context', order: 0, text: () => contextText })
     try {
-      const summary = await ctx.agentHub.startAgent({ message: 'first', adapterId: 'fake', cwd: root })
+      const events = recordEvents(ctx)
+      const summary = await ctx.agentHub.startAgent({ message: 'first', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       const agent = liveAgent(ctx, summary.sessionId)
       await agent.whenIdle()
       const session = adapter.sessions[0]!
       expect(session.launch.systemPrompt).toContain('SECTION ONE')
-      expect(session.sent.map(item => item.mode)).toEqual(['inject', 'followup'])
-      sectionText = 'SECTION TWO'
-      agent.followup(userMessage('second'))
-      await agent.whenIdle()
-      expect(session.sent.map(item => item.mode)).toEqual(['inject', 'followup', 'followup'])
-      expect(session.sent.some(item => inputText(item.input).includes('SECTION TWO'))).toBe(false)
-      contextText = 'context two'
-      agent.followup(userMessage('third'))
-      await agent.whenIdle()
-      expect(session.sent.map(item => item.mode)).toEqual(['inject', 'followup', 'followup', 'inject', 'followup'])
-      const injected = session.sent.filter(item => item.mode === 'inject').at(-1)!
-      expect(inputText(injected.input)).toContain('context two')
-      expect(inputText(injected.input)).not.toContain('SECTION TWO')
-      expect(injected.input.type).toBe('message')
-      if (injected.input.type !== 'message') throw new Error('expected message input')
-      expect(injected.input.messages[0]?.source).toMatchObject({
+      expect(session.launch.systemPrompt).not.toContain('context one')
+      const inputs = session.sent
+      expect(inputs.map(item => item.mode)).toEqual(['inject', 'followup'])
+      expect(messageContent(inputs[0]!.input)).toEqual([{ type: 'text', text: expect.stringContaining('context one') }])
+      const firstInput = inputs[0]!.input
+      if (firstInput.type !== 'message') throw new Error('expected message input')
+      expect(firstInput.messages[0]?.source).toMatchObject({
         kind: 'agent-hub-context',
         form: 'snapshot',
-        sections: expect.arrayContaining([{ name: 'hub-test-context', text: 'context two' }]),
+        sections: expect.arrayContaining([{ name: 'hub-test-context', text: 'context one' }]),
       })
+      expect(inputs[0]?.context.turnId).toBe(inputs[1]?.context.turnId)
+      expect(events.some(event => event.type === 'user/message' && event.data.source.kind === 'agent-hub-context')).toBe(true)
+
+      contextText = 'context two'
+      agent.followup(userMessage('second'))
+      await agent.whenIdle()
+      expect(inputs.map(item => item.mode)).toEqual(['inject', 'followup', 'inject', 'followup'])
+      expect(messageContent(inputs[2]!.input)).toEqual([{ type: 'text', text: expect.stringContaining('context two') }])
+      expect(inputs[2]?.context.turnId).toBe(inputs[3]?.context.turnId)
+      expect(inputs[2]?.context.turnId).not.toBe(inputs[1]?.context.turnId)
+
+      sectionText = 'SECTION TWO'
+      agent.followup(userMessage('third'))
+      await agent.whenIdle()
+      expect(inputs.map(item => item.mode)).toEqual(['inject', 'followup', 'inject', 'followup', 'followup'])
+      expect(inputs.some(item => inputText(item.input).includes('SECTION TWO'))).toBe(false)
+      expect(adapter.launches).toHaveLength(1)
     } finally {
       await ctx.fiber.dispose()
     }
@@ -1860,7 +1789,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       }
     })
     try {
-      const summary = await ctx.agentHub.startAgent({ message: 'hello', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'hello', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const followup = adapter.sessions[0]!.sent.find(item => item.mode === 'followup')!
       expect(followup.input).toEqual({
@@ -1888,6 +1817,241 @@ describe('agent hub: agent hub 运行时与交互', () => {
       expect(skill.content).toContain('name: dsh')
       expect(skill.content).toContain('mcp__dsh__')
       expect(await readFile(skill.path, 'utf8')).toBe(skill.content)
+    })
+  })
+
+  it('replaces a pending inbox message with a durable cancellation', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const summary = await ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'directory', cwd: root },
+        message: 'seed',
+      })
+      const agent = liveAgent(ctx, summary.sessionId)
+      await agent.whenIdle()
+      const original = userMessage('original')
+      const replacement = userMessage('replacement')
+      const discarded: string[] = []
+      ctx.on('agent/inbox/discarded', ({ message }) => { discarded.push(String(message.id)) })
+      agent.inbox.append('next-turn', original)
+      expect(agent.inbox.replace(original.id, replacement)).toBe(true)
+      expect(agent.inbox.nextTurn).toEqual([replacement])
+      expect(discarded).toEqual([String(original.id)])
+      const stored = await storedEvents(ctx, summary.sessionId)
+      const splice = stored.findLast(event => event.type === 'agent/inbox/spliced')
+      if (splice?.type !== 'agent/inbox/spliced') throw new Error('missing inbox splice')
+      expect(splice.data).toMatchObject({ removedCount: 1, outcome: 'canceled' })
+    })
+  })
+
+  it('emits agents-changed when hub status transitions between running and idle', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const checkout = await createCheckoutFixture(ctx, { path: root })
+      const summary = await ctx.agentHub.startBlankAgent({ adapterId: 'fake', checkoutId: checkout.id })
+      const agent = liveAgent(ctx, summary.sessionId)
+      const transitions: string[] = []
+      ctx.on('agent/status', ({ agent: subject, status }) => {
+        if (subject === agent) transitions.push('status:' + status)
+      })
+      ctx.on('agent-hub/agents-changed', sessionId => {
+        if (sessionId === summary.sessionId) transitions.push('changed')
+      })
+      agent.followup(userMessage('hello'))
+      await agent.whenIdle()
+      expect(transitions).toEqual(['status:running', 'changed', 'status:idle', 'changed'])
+    })
+  })
+
+  it('aborts running local DSH tools when a turn closes through fatal, config or unanswered-tool errors', async () => {
+    const cases = [
+      { mode: 'fatal', code: 'FATAL' },
+      { mode: 'invalid-config', code: 'HUB_CONFIG_INVALID' },
+      { mode: 'unanswered-tool', code: 'HUB_EVENT_ERROR' },
+    ] as const
+    for (const item of cases) {
+      const root = await workspaceDir()
+      const adapter = new FakeAdapter()
+      const { ctx } = await mount(root, adapter)
+      let observed: AbortSignal | undefined
+      const toolSettled = Promise.withResolvers<void>()
+      ctx.tools.register(defineTool({
+        name: 'hang_tool',
+        description: 'Hang until cancelled.',
+        parameters: {},
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        async execute(_args, exec) {
+          observed = exec.signal
+          await new Promise<void>((resolve) => {
+            if (exec.signal.aborted) {
+              resolve()
+              return
+            }
+            exec.signal.addEventListener('abort', () => resolve(), { once: true })
+          })
+          return 'stopped'
+        },
+      }))
+      const events = recordEvents(ctx)
+      adapter.behavior = async (session, _input, _mode, context) => {
+        const turn = session.turn(context.turnId)
+        turn.assistant([{ type: 'tool-call', id: brandString<ToolCallId>('call-hang'), name: 'hang_tool', arguments: '{}' }])
+        const pending = session.launch.tools.callTool({
+          callId: 'call-hang', name: 'hang_tool', arguments: '{}', signal: session.launch.signal,
+        })
+        await waitFor(() => observed !== undefined, 'hanging tool start')
+        if (item.mode === 'fatal') {
+          session.push({ type: 'fatal', error: { message: 'adapter died', code: 'FATAL' } })
+        } else if (item.mode === 'invalid-config') {
+          session.push({
+            type: 'config',
+            config: { model: 'missing', reasoningEffort: null, mode: null, providerOptions: {} },
+            catalog: { models: [{ id: 'fake-model' }], modes: [], controls: [] },
+          })
+        } else {
+          turn.end('completed')
+        }
+        await pending
+        toolSettled.resolve()
+      }
+      try {
+        const summary = await ctx.agentHub.startAgent({
+          runtime: { kind: 'adapter', adapterId: 'fake' },
+          target: { kind: 'directory', cwd: root },
+          message: 'run tool',
+        })
+        const agent = liveAgent(ctx, summary.sessionId)
+        await agent.whenIdle()
+        await waitFor(() => observed?.aborted === true, 'tool signal aborted')
+        await toolSettled.promise
+        expect(lastTurnEnd(events).data.reason).toMatchObject({
+          kind: 'error',
+          error: { code: item.code },
+        })
+      } finally {
+        await ctx.fiber.dispose()
+      }
+    }
+  })
+
+  it('keeps a newly created checkout and member when completeStarted fails after activation', async () => {
+    const root = await workspaceDir()
+    const parentCwd = await workspaceDir()
+    const freshCwd = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const parent = await ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'directory', cwd: parentCwd },
+        message: 'parent',
+      })
+      await liveAgent(ctx, parent.sessionId).whenIdle()
+      const db = new DatabaseSync(join(root, 'agent-hub.sqlite'))
+      try {
+        db.exec("CREATE TRIGGER fail_birth BEFORE INSERT ON u_agent_hub_births BEGIN SELECT RAISE(ABORT, 'birth write failed'); END")
+      } finally {
+        db.close()
+      }
+      let caught: unknown
+      try {
+        await ctx.agentHub.startAgent({
+          runtime: { kind: 'adapter', adapterId: 'fake' },
+          target: { kind: 'directory', cwd: freshCwd },
+          message: 'child',
+          createdBy: parent.sessionId,
+        })
+      } catch (error: unknown) {
+        caught = error
+      }
+      expect(caught instanceof Error ? caught.message : String(caught)).toMatch(/birth write failed/)
+      const checkouts = ctx.agentHub.listCheckouts()
+      expect(checkouts.map(checkout => checkout.path).toSorted()).toEqual([parentCwd, freshCwd].toSorted())
+      const child = checkouts.find(checkout => checkout.path === freshCwd)
+      expect(child?.firstSessionId).toBeDefined()
+      const message = caught instanceof Error ? caught.message : String(caught)
+      expect(message).toContain('sessionId=' + child!.firstSessionId)
+      expect(message).toContain('checkoutId=' + child!.id)
+      const described = await ctx.agentHub.describe()
+      expect(described.checkouts.find(checkout => checkout.path === freshCwd)?.sessionIds).toContain(child!.firstSessionId)
+    })
+  })
+
+  it('cleans an uncommitted new checkout, artifacts and session log when member binding fails', async () => {
+    const root = await workspaceDir()
+    const freshCwd = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const db = new DatabaseSync(join(root, 'agent-hub.sqlite'))
+      try {
+        db.exec("CREATE TRIGGER fail_sessions BEFORE INSERT ON u_agent_hub_sessions BEGIN SELECT RAISE(ABORT, 'session write failed'); END")
+      } finally {
+        db.close()
+      }
+      await expect(ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'directory', cwd: freshCwd },
+        message: 'child',
+      })).rejects.toThrow(/session write failed/)
+      expect(ctx.agentHub.listCheckouts()).toEqual([])
+      expect(hubTableRecords(root, 'checkouts').size).toBe(0)
+      expect(hubTableRecords(root, 'sessions').size).toBe(0)
+      expect(hubTableRecords(root, 'session_adapter_configs').size).toBe(0)
+      expect(hubTableRecords(root, 'session_adapter_resume_handles').size).toBe(0)
+    })
+  })
+
+  it('keeps session state readable and later revert point writes working after a write failure', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.capabilities = { ...adapter.capabilities, revertConversation: true }
+    adapter.behavior = (session, input, _mode, context) => {
+      const turn = session.turn(context.turnId)
+      if (inputText(input) === 'first') {
+        turn.assistant([{ type: 'text', text: 'first answer' }], { revertToken: 'fail-token' })
+      } else {
+        turn.assistant([{ type: 'text', text: 'second answer' }], { revertToken: 'good-token' })
+      }
+      turn.end('completed')
+    }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const db = new DatabaseSync(join(root, 'agent-hub.sqlite'))
+      try {
+        db.exec("CREATE TRIGGER fail_revert BEFORE INSERT ON u_agent_hub_session_revert_points BEGIN SELECT RAISE(ABORT, 'revert point failed'); END")
+        try {
+          const summary = await ctx.agentHub.startAgent({
+            runtime: { kind: 'adapter', adapterId: 'fake' },
+            target: { kind: 'directory', cwd: root },
+            message: 'first',
+          })
+          const agent = liveAgent(ctx, summary.sessionId)
+          await agent.whenIdle()
+          db.exec('DROP TRIGGER fail_revert')
+          agent.followup(userMessage('second'))
+          await agent.whenIdle()
+          const stored = await storedEvents(ctx, summary.sessionId)
+          const assistantIds = stored.flatMap(event => event.type === 'assistant/message'
+            ? [String(event.data.message.id)] : [])
+          expect(assistantIds).toHaveLength(2)
+          expect([...hubTableRecords(root, 'session_revert_points').values()]).toEqual(expect.arrayContaining([
+            { sessionId: summary.sessionId, messageId: assistantIds[1], restoreToken: 'good-token' },
+          ]))
+          const state = await ctx.agentHub.getSessionState(summary.sessionId)
+          expect(state.revertableMessageIds).toContain(assistantIds[1])
+          await expect(ctx.agentHub.revertAgent(summary.sessionId, { messageId: assistantIds[0]! }))
+            .rejects.toThrow(/no revert point/)
+        } finally {
+          db.exec('DROP TRIGGER IF EXISTS fail_revert')
+        }
+      } finally {
+        db.close()
+      }
     })
   })
 })

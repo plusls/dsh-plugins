@@ -6,9 +6,7 @@ import { jsonValueSchema, nonEmptyStringSchema, positiveIntegerSchema, timestamp
 import {
   externalToolCallTimelineRecordSchema,
   externalToolResultTimelineRecordSchema,
-  type ExternalToolCall,
   type ExternalToolCallTimelineRecord,
-  type ExternalToolResult,
   type ExternalToolResultTimelineRecord,
 } from './external-tools.ts'
 
@@ -50,20 +48,4 @@ export const timelineViewSchema = z.array(timelineViewEntrySchema)
 /** 工具调用与结果共享身份；adapter 非工具事件按自身 id 合并。 */
 export function timelineRecordKey(record: TimelineRecord): string {
   return record.type === 'adapter_custom' ? 'adapter:\u0000' + record.id : 'tool:\u0000' + record.id
-}
-
-export function externalToolCallOfTimelineRecord(record: ExternalToolCallTimelineRecord): ExternalToolCall {
-  const { timelineVersion, type, ...call } = record
-  if (timelineVersion !== 1 || type !== 'external-tool-call') {
-    throw new TypeError('invalid external tool call timeline record')
-  }
-  return call
-}
-
-export function externalToolResultOfTimelineRecord(record: ExternalToolResultTimelineRecord): ExternalToolResult {
-  const { timelineVersion, type, ...result } = record
-  if (timelineVersion !== 1 || type !== 'external-tool-result') {
-    throw new TypeError('invalid external tool result timeline record')
-  }
-  return result
 }

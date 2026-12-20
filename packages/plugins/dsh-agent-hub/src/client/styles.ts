@@ -171,6 +171,9 @@ export const CHECKOUT_DIALOG_STYLES = SHARED_STYLES + `
 .ahb-dialogListTitle { min-width: 0; overflow: hidden; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
 .ahb-dialogListDetail { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 17px; overflow-wrap: anywhere; }
 .ahb-dialogForm { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.ahb-runtimeOption { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; box-sizing: border-box; width: 100%; padding: 8px 10px; border: none; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-3); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+@media (hover: hover) { .ahb-runtimeOption:hover { background: var(--dsw-alias-interactive-bg-hover); } }
+.ahb-runtimeOption:focus-visible { box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline: none; }
 `
 
 /** Session Panel Harness section：状态行与配置表单，字段规格对齐原生 ConfigField 与 Checkbox。 */

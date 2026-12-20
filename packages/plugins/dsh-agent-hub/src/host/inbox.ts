@@ -85,6 +85,38 @@ function applyEvent(state: InboxStateFull, event: SessionEvent): InboxStateFull 
   }
 }
 
+export interface PendingInputOptions {
+  /** 忽略 DSH 因目录切换注入的 working-directory 通知，仅保留真实用户或外部输入。 */
+  readonly ignoreWorkingDirectoryNotices?: boolean
+}
+
+function hasPendingMessages(
+  messages: readonly UserMessage[],
+  options: PendingInputOptions,
+): boolean {
+  return messages.some(message =>
+    options.ignoreWorkingDirectoryNotices !== true || message.source.kind !== 'working-directory')
+}
+
+export function inboxMessagesHavePendingInput(
+  messages: readonly UserMessage[],
+  options: PendingInputOptions = {},
+): boolean {
+  return hasPendingMessages(messages, options)
+}
+
+/** 从事件日志折叠会话当前是否还有排队、已认领或中断保留的输入；读取异常由调用方处理。 */
+export function inboxHasPendingInput(
+  events: readonly SessionEvent[],
+  options: PendingInputOptions = {},
+): boolean {
+  const state = events.reduce(applyEvent, emptyState())
+  return hasPendingMessages(state.queues['next-turn'], options)
+    || hasPendingMessages(state.queues['next-step'], options)
+    || hasPendingMessages(state.claim.pending, options)
+    || hasPendingMessages(state.claim.interrupted, options)
+}
+
 /** 外部 Agent 的 Inbox 实现；所有变更都通过 durable splice 事件记录。 */
 export class HubInbox implements Inbox {
   private state: InboxStateFull
@@ -155,7 +187,7 @@ export class HubInbox implements Inbox {
   replace(messageId: MessageId, newMessage: UserMessage): boolean {
     const location = this.locate(messageId)
     if (location === undefined) return false
-    this.mutate(location.target, location.index, 1, [newMessage], false)
+    this.mutate(location.target, location.index, 1, [newMessage], true)
     return true
   }
 

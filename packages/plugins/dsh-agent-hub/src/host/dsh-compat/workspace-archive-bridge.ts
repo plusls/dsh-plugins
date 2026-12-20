@@ -1,8 +1,8 @@
 /** WorkspaceRegistry.archiveSession 包装：把 Checkout 首会话的归档请求重定向为 Checkout 归档语义。 */
 
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { WorkspaceRegistryLike } from './ambient.ts'
-import { methodOf, replaceInstanceMethod } from './prototype-method.ts'
+import type { WorkspaceRegistryLike } from '../ambient.ts'
+import { methodOf, replaceInstanceMethod } from '../../shared/prototype-method.ts'
 
 export interface ArchiveSessionOptionsLike {
   readonly stopActivity?: boolean
@@ -45,21 +45,22 @@ export function installWorkspaceArchiveBridge(
   const original = methodOf(registry, 'archiveSession')
   if (!isArchiveMethod(original)) throw new Error('workspaceRegistry.archiveSession is not a method')
   const originalArchive = original
-  let bypass = 0
+  const activeFirstSessions = new Set<string>()
   const direct = async (sessionId: SessionId, options?: ArchiveSessionOptionsLike): Promise<void> => {
     await originalArchive.call(registry, sessionId, options === undefined ? undefined : { ...options })
   }
   const wrapped: WorkspaceRegistryLike['archiveSession'] = async function (sessionId, options) {
-    if (bypass > 0 || registry.archivedSessionIds.includes(sessionId)) {
+    const key = String(sessionId)
+    if (activeFirstSessions.has(key) || registry.archivedSessionIds.includes(sessionId)) {
       return await direct(sessionId, options)
     }
-    const checkoutId = hooks.firstSessionCheckout(String(sessionId))
+    const checkoutId = hooks.firstSessionCheckout(key)
     if (checkoutId === undefined) return await direct(sessionId, options)
-    bypass += 1
+    activeFirstSessions.add(key)
     try {
       await hooks.archiveFirstSession(sessionId, options ?? {})
     } finally {
-      bypass -= 1
+      activeFirstSessions.delete(key)
     }
   }
   const restore = replaceInstanceMethod(registry, 'archiveSession', wrapped)

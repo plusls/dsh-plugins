@@ -53,9 +53,16 @@ it('exports only the public SDK contract from the built entry and declarations',
     'class SessionLifecycle',
     'class SessionOperations',
     'class LiveAgentPublisher',
-    'class BlankRuntimeSwitcher',
     'class HubRelations',
   ]) {
     expect(dts).not.toContain(internal)
   }
+})
+
+it('builds the browser client without the Zod runtime', () => {
+  const packageRoot = new URL('..', import.meta.url)
+  const source = readFileSync(new URL('lib/client.js', packageRoot), 'utf8')
+  expect(source).not.toMatch(/require\(["']zod["']\)|from\s+["']zod["']/)
+  expect(source).not.toContain('ZodError')
+  expect(source).not.toContain('@deepseek-ai/dsh-util-crypto')
 })

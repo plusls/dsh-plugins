@@ -31,7 +31,8 @@ import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import type { HarnessConnection, HarnessRuntimeFailure } from './harness-connection.ts'
 import type { HubInbox } from './inbox.ts'
 import type { HubModel } from './model.ts'
-import { harnessMessage, validateInput, validateSessionInfo } from './models.ts'
+import { harnessMessage, validateInput } from './models.ts'
+import { hasOpenForgeWorktreeRequest } from './records.ts'
 import type { HubRecords } from './records.ts'
 import type { HubToolClaims } from './tool-claims.ts'
 import type { HubTurnStream } from './turn-stream.ts'
@@ -68,6 +69,7 @@ interface ActiveTurn {
   step: number
   selection: ModelSelection
   toolStep: ToolStep
+  readonly turnAbort: AbortController
   readonly signal: AbortSignal
   stepOpen: boolean
   assistantCommitted: boolean
@@ -128,7 +130,10 @@ export interface HubTurnDriverHost {
   recordAssistantRevertPoint: (messageId: string, restoreToken: JsonValue) => void
   recordUserRevertPoint: (messageId: string) => void
   applyHarnessWorkingDirectory: (cwd: string) => Promise<void>
-  /** 在首轮写入 user/message 后完成建组入库，并在目录变化时准备重连；返回是否重置了外部连接。 */
+  currentWorkingDirectory: () => string
+  /** 草稿会话在首轮绑定前按目标提交成员。 */
+  ensureDraftSession: () => Promise<void>
+  /** 确认已绑定，并在目录变化时准备重连；返回是否重置了外部连接。 */
   prepareFirstTurnHarness: (signal: AbortSignal) => Promise<boolean>
   takeCommandInput: (messages: readonly UserMessage[]) => HarnessInput
   refreshCommands: () => Promise<void>
@@ -272,6 +277,7 @@ export class HubTurnDriver {
     if (status === previous) return
     this.statusValue = status
     this.host.dispatch.emit('agent/status', { status })
+    this.host.emitAgentsChanged()
   }
 
   private wake(): void {
@@ -314,12 +320,30 @@ export class HubTurnDriver {
 
   private async runTurn(signal: AbortSignal): Promise<TurnEndReason | undefined> {
     if (signal.aborted || this.host.isDisposed()) return undefined
+    const session = this.host.session
+    const openForgeBefore = hasOpenForgeWorktreeRequest(session.snapshotEvents())
+    if (!openForgeBefore) {
+      // 无未决 Forge 时先提交草稿会话与成员，再分配回合号和写 turn/start；
+      // 失败时保留消息与草稿状态，不写没有 turn/start 对应的 turn/end。
+      try {
+        await this.host.ensureDraftSession()
+      } catch (error: unknown) {
+        const reason: TurnEndReason = {
+          kind: 'error',
+          error: { message: errorText(error), code: 'HUB_TURN_ERROR' },
+        }
+        this.lastTurnReasonValue = reason
+        this.host.ctx.logger.warn(`agent ${String(this.host.agent.id)}: failed to bind pending checkout: ${errorText(error)}`)
+        this.host.dispatch.emit('agent/error', { turn: this.lastTurn + 1, step: 1, error: reason.error })
+        return reason
+      }
+    }
     const turn = ++this.lastTurn
     let stepOpen = false
     let activeTurn: ActiveTurn | undefined
     let turnClosed = false
     let bareReason: TurnEndReason | undefined
-    const session = this.host.session
+    let claimsHeld = false
     const closeBare = (reason: TurnEndReason): void => {
       bareReason = reason
       if (turnClosed) return
@@ -345,8 +369,10 @@ export class HubTurnDriver {
         closeBare({ kind: 'completed' })
         return bareReason
       }
+      claimsHeld = true
       signal.throwIfAborted()
-      const prepared = await this.prepareStep(signal)
+      let prepared = await this.prepareStep(signal)
+      const preparedDirectory = this.host.currentWorkingDirectory()
       let decision: PreStepDecision
       try {
         decision = await this.host.dispatch.waterfall('agent/pre-step', {
@@ -357,33 +383,67 @@ export class HubTurnDriver {
           modelSelection: prepared.selection,
         }, () => Promise.resolve({ kind: 'enter', messages: [...claimed] }))
       } catch (error: unknown) {
-        this.host.inbox.returnClaims()
+        if (claimsHeld) {
+          this.host.inbox.returnClaims()
+          claimsHeld = false
+        }
         throw error
       }
       if (decision.kind === 'reject') {
-        this.host.inbox.returnClaims()
+        if (claimsHeld) {
+          this.host.inbox.returnClaims()
+          claimsHeld = false
+        }
         closeBare({ kind: 'blocked' })
         return bareReason
       }
       const accepted = decision.messages
       if (accepted.length === 0) {
-        this.host.inbox.returnClaims()
+        if (claimsHeld) {
+          this.host.inbox.returnClaims()
+          claimsHeld = false
+        }
         closeBare({ kind: 'completed' })
         return bareReason
+      }
+      // 未决 Forge 请求只有在 pre-step 之后确认工作树与目录已就绪时才允许绑定并投递。
+      if (hasOpenForgeWorktreeRequest(session.snapshotEvents())) {
+        if (claimsHeld) {
+          this.host.inbox.returnClaims()
+          claimsHeld = false
+        }
+        closeBare({ kind: 'blocked' })
+        return bareReason
+      }
+      try {
+        await this.host.ensureDraftSession()
+        if (this.host.currentWorkingDirectory() !== preparedDirectory) {
+          prepared = await this.prepareStep(signal)
+        }
+      } catch (error: unknown) {
+        // 已认领但尚未进入 step：先把消息归还队列，再由外层写 turn/end 并结束本轮。
+        if (claimsHeld) {
+          this.host.inbox.returnClaims()
+          claimsHeld = false
+        }
+        throw error
       }
       signal.throwIfAborted()
       session.append('step/start', { turn, step: 1 })
       stepOpen = true
       this.openStepRecovery()
       this.host.inbox.noteStepStarted()
+      claimsHeld = false
       const completion = Promise.withResolvers<TurnEndReason>()
+      const turnAbort = new AbortController()
       const active: ActiveTurn = {
         turn,
         turnId: randomUUID(),
         step: 1,
         selection: prepared.selection,
         toolStep: prepared.toolStep,
-        signal,
+        turnAbort,
+        signal: AbortSignal.any([signal, turnAbort.signal]),
         stepOpen: true,
         assistantCommitted: false,
         closed: false,
@@ -431,6 +491,10 @@ export class HubTurnDriver {
         signal.removeEventListener('abort', onAbort)
       }
     } catch (error: unknown) {
+      if (claimsHeld && activeTurn === undefined) {
+        this.host.inbox.returnClaims()
+        claimsHeld = false
+      }
       const reason: TurnEndReason = signal.aborted
         ? { kind: 'aborted', reason: abortCause(signal.reason) }
         : { kind: 'error', error: { message: errorText(error), code: 'HUB_TURN_ERROR' } }
@@ -534,7 +598,7 @@ export class HubTurnDriver {
     const turn = this.currentTurn
     if (event.type === 'config') {
       try {
-        await this.host.acceptSessionInfo(validateSessionInfo({ config: event.config, catalog: event.catalog }))
+        await this.host.acceptSessionInfo({ config: event.config, catalog: event.catalog })
         this.host.emitAgentsChanged()
       } catch (error: unknown) {
         const failure: HarnessRuntimeFailure = { message: errorText(error), code: 'HUB_CONFIG_INVALID' }
@@ -546,7 +610,7 @@ export class HubTurnDriver {
     if (event.type === 'fatal') {
       const failure: HarnessRuntimeFailure = {
         message: event.error.message,
-        ...event.error.code === undefined ? {} : { code: event.error.code },
+        code: event.error.code,
       }
       this.host.connection.setRuntimeFailure(failure)
       this.closeFatal(turn, failure)
@@ -679,10 +743,10 @@ export class HubTurnDriver {
       case 'max-tokens': return { kind: 'max-tokens' }
       case 'refusal': return { kind: 'blocked' }
       case 'error': return { kind: 'error', error: {
-        message: event.error?.message ?? 'harness session failed',
-        code: event.error?.code ?? 'HARNESS_ERROR',
+        message: event.error.message,
+        code: event.error.code ?? 'HARNESS_ERROR',
       } }
-      default: return { kind: 'error', error: { message: 'unknown harness turn reason', code: 'HARNESS_ERROR' } }
+      default: throw new Error('unknown harness turn reason')
     }
   }
 
@@ -702,6 +766,7 @@ export class HubTurnDriver {
   private closeActiveTurn(turn: ActiveTurn, reason: TurnEndReason): void {
     if (turn.closed) return
     turn.closed = true
+    turn.turnAbort.abort()
     this.lastTurnReasonValue = reason
     try {
       this.host.turnStream.settleStream(turn.turn, turn.step, turn.selection, reason)

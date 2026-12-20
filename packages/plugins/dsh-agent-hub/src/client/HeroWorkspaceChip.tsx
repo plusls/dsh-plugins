@@ -1,4 +1,4 @@
-/** Hub 接管 Hero 工作区：待创建 Checkout 与已绑定 Checkout 的会话显示锁定标签，其余会话委托原生选择器。 */
+/** Hub 接管 Hero 工作区：草稿会话与已绑定 Checkout 的会话显示锁定标签，其余会话委托原生选择器。 */
 
 import { useEffect, useLayoutEffect, type ReactNode } from 'react'
 import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -7,8 +7,8 @@ import { IconFolderOpenRegular } from '@deepseek-ai/dsh-client-ui-primitives/cli
 import {
   checkoutDisplayTitle,
   checkoutOfSession,
+  draftOfSession,
   mainViewSessionId,
-  pendingCheckoutOfSession,
   useHubData,
   workspaceTitleOf,
 } from './hub-data.ts'
@@ -39,8 +39,12 @@ export function HubWorkspacePicker(props: HubWorkspacePickerProps): ReactNode {
   const data = useHubData(sessions, workspaces, sessionStatuses)
   const current = mainViewSessionId(sessions)
   const checkout = current === undefined ? undefined : checkoutOfSession(data.hub, current)
-  const pending = current === undefined ? undefined : pendingCheckoutOfSession(data.hub, current)
-  const locked = checkout !== undefined || pending !== undefined
+  const draft = current === undefined ? undefined : draftOfSession(data.hub, current)
+  const locked = checkout !== undefined || draft !== undefined
+  const draftTarget = draft?.target
+  const draftCheckout = draftTarget?.kind === 'existing-checkout'
+    ? data.hub?.checkouts.find(candidate => candidate.id === draftTarget.checkoutId)
+    : undefined
 
   useEffect(() => {
     if (locked && open) onClose()
@@ -66,14 +70,19 @@ export function HubWorkspacePicker(props: HubWorkspacePickerProps): ReactNode {
     return renderFactorySlot('workspace.picker', pickerInput)
   }
 
-  const workspaceId = checkout?.workspaceId ?? pending?.workspaceId
+  const draftWorkspaceId = draft?.target.kind === 'new-checkout' ? draft.target.workspaceId : undefined
+  const workspaceId = checkout?.workspaceId ?? draftCheckout?.workspaceId ?? draftWorkspaceId
   const workspace = workspaceId === undefined
     ? undefined
     : data.hub?.workspaces.find(candidate => candidate.id === workspaceId)
   const workspaceTitle = workspaceTitleOf(data.hub, workspaceId)
-  const tail = checkout !== undefined ? checkoutDisplayTitle(checkout, sessions) : t('newCheckoutLabel')
+  const tail = checkout !== undefined
+    ? checkoutDisplayTitle(checkout, sessions)
+    : draftCheckout !== undefined
+      ? checkoutDisplayTitle(draftCheckout, sessions)
+      : t('newCheckoutLabel')
   const label = workspaceTitle === undefined ? tail : workspaceTitle + ' / ' + tail
-  const tooltip = [checkout?.path ?? workspace?.path, t('workspaceLockedHint')]
+  const tooltip = [checkout?.path ?? draftCheckout?.path ?? workspace?.path, t('workspaceLockedHint')]
     .filter((part): part is string => part !== undefined && part.length > 0)
     .join('\n')
   return (

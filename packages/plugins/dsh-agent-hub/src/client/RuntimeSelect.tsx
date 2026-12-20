@@ -1,117 +1,111 @@
-/** Composer 运行时选择器：首条消息前可在原生与 harness 之间切换，发出后固定。 */
+/** 底部运行时控件：草稿会话可选择运行时，正式会话只展示固定运行时。 */
 
 import { useState, type ReactNode } from 'react'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { InputState } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
-import { flushPendingCheckoutTitleSync, replaceBlankRuntime, type HubAdapterView } from './api.ts'
-import { ComposerSelect } from './ComposerSelect.tsx'
-import { hubSessionAdapter, isHubSessionId, pendingCheckoutOfSession, useHubData } from './hub-data.ts'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { HubAdapterView } from './api.ts'
+import {
+  checkoutOfSession,
+  draftOfSession,
+  hubSessionAdapter,
+  useHubData,
+} from './hub-data.ts'
+import { changeDraftRuntime } from './draft-session.ts'
+import { ComposerSelect, type ComposerSelectOption } from './ComposerSelect.tsx'
 import { COMPOSER_STYLES } from './styles.ts'
-
-const NATIVE_RUNTIME = 'native'
-
-export interface RuntimeSelectInjected {
-  readonly openSession: (sessionId: string) => void
-}
+import { errorText } from '../shared/error-text.ts'
+import type { SessionRuntimeTarget } from '../shared/schema/session-runtime.ts'
 
 export type RuntimeSelectProps =
   & PropsRuntime<'conversation.input.right'>
   & PropsLocale<'agentHub'>
-  & InjectFace<RuntimeSelectInjected>
 
 function adapterLabel(adapter: HubAdapterView): string {
   return adapter.displayName === undefined ? adapter.id : adapter.displayName
 }
 
 export function RuntimeSelect(props: RuntimeSelectProps): ReactNode {
-  const {
-    sessionId, t, openSession, useInput, useSessions, useSessionStatus, useWorkspaces,
-  } = props
-  const input: InputState = useInput(state => state)
+  const { sessionId, t, useSessions, useSessionStatus, useWorkspaces } = props
   const sessions = useSessions(state => state)
   const workspaces = useWorkspaces(state => state)
   const sessionStatuses = useSessionStatus(state => state)
   const data = useHubData(sessions, workspaces, sessionStatuses)
-  const summary = data.sessions.byId[sessionId]
-  const hub = isHubSessionId(sessionId)
-  const checkout = data.hub?.checkouts.find(candidate => candidate.sessionIds.includes(sessionId))
-  const pending = pendingCheckoutOfSession(data.hub, sessionId)
-  const hubAdapterId = hub
-    ? hubSessionAdapter(data.hub, sessionId)?.adapterId
-      ?? data.hub?.agents.find(agent => agent.sessionId === sessionId)?.adapterId
-      ?? data.hub?.adapters.find(adapter => sessionId.startsWith(HUB_SESSION_PREFIX + adapter.id + '-'))?.id
-    : undefined
   const [busy, setBusy] = useState(false)
-  const [pendingValue, setPendingValue] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
-  const available = (data.hub?.adapters ?? []).filter(adapter => adapter.status.available)
-  const currentValue = hub ? (hubAdapterId ?? NATIVE_RUNTIME) : NATIVE_RUNTIME
-  const value = pendingValue ?? currentValue
-  const hubAdapter = available.find(adapter => adapter.id === hubAdapterId)
-  const hubLabel = hubAdapter === undefined ? (hubAdapterId ?? t('runtimeHarness')) : adapterLabel(hubAdapter)
-
+  const summary = data.sessions.byId[sessionId]
   if (summary === undefined || summary.origin === 'subagent' || summary.origin === 'side') return null
-  const blank = summary.blank
-  if (!blank) {
-    if (!hub) return null
+  const adapter = hubSessionAdapter(data.hub, sessionId)
+  const draft = draftOfSession(data.hub, sessionId)
+  const checkout = checkoutOfSession(data.hub, sessionId)
+  // 只对 Hub adapter 会话、草稿会话或 Checkout 成员显示运行时标识。
+  if (adapter === undefined && draft === undefined && checkout === undefined) return null
+  if (draft !== undefined) {
+    const adapters = data.hub?.adapters ?? []
+    const options: readonly ComposerSelectOption[] = [
+      { value: 'dsh', label: t('runtimeNative') },
+      ...adapters.map(candidate => ({
+        value: 'adapter:' + candidate.id,
+        label: adapterLabel(candidate),
+        ...candidate.status.available ? {} : { disabled: true, title: candidate.status.available ? undefined : candidate.status.diagnostic },
+      })),
+    ]
+    const value = draft.runtime.kind === 'adapter' ? 'adapter:' + draft.runtime.adapterId : 'dsh'
+    const optionsWithCurrent = options.some(option => option.value === value)
+      ? options
+      : [
+          ...options,
+          {
+            value,
+            label: draft.runtime.kind === 'adapter' ? draft.runtime.adapterId : t('runtimeNative'),
+            disabled: true,
+          },
+        ]
+    const choose = async (next: string): Promise<void> => {
+      const runtime: SessionRuntimeTarget = next === 'dsh'
+        ? { kind: 'dsh' }
+        : { kind: 'adapter', adapterId: next.slice('adapter:'.length) }
+      setBusy(true)
+      setError(undefined)
+      try {
+        await changeDraftRuntime(sessionId, runtime)
+        data.refresh()
+      } catch (caught: unknown) {
+        setError(errorText(caught))
+      } finally {
+        setBusy(false)
+      }
+    }
     return (
       <div className='ahb-runtimeControl'>
-        <style>{COMPOSER_STYLES}</style>
-        <span className='ahb-runtimeBadge' data-runtime='hub' aria-label={t('runtime')}
-          title={t('runtimeLockedHint', { name: hubLabel })}>
-          <span className='ahb-composerSelectLabel'>{hubLabel}</span>
-        </span>
+        <ComposerSelect
+          ariaLabel={t('runtime')}
+          title={error === undefined ? t('runtime') : error}
+          value={value}
+          disabled={busy}
+          fallbackLabel={t('runtimeNative')}
+          options={optionsWithCurrent}
+          onChange={(next) => { void choose(next) }}
+        />
+        {error === undefined ? null : <span className='ahb-composerError' role='alert' title={error}>{error}</span>}
       </div>
     )
   }
-  if (!hub && checkout === undefined && pending === undefined) return null
-  if (!hub && available.length === 0) return null
-
-  const change = async (next: string): Promise<void> => {
-    if (next === currentValue) return
-    if (input.draft.length > 0 || input.attachmentIds.length > 0) {
-      setError(t('runtimeDraftBlocked'))
-      return
-    }
-    setBusy(true)
-    setPendingValue(next)
-    setError(undefined)
-    try {
-      await flushPendingCheckoutTitleSync(sessionId)
-      const created = await replaceBlankRuntime({
-        sessionId,
-        runtime: next === NATIVE_RUNTIME
-          ? { kind: 'native' }
-          : { kind: 'hub', adapterId: next },
-      })
-      openSession(created.sessionId)
-    } catch (caught: unknown) {
-      setError(t('runtimeSwitchFailed') + ': ' + (caught instanceof Error ? caught.message : String(caught)))
-    } finally {
-      setBusy(false)
-      setPendingValue(undefined)
-    }
-  }
-
-  const missingHubAdapter = hub && hubAdapterId !== undefined && hubAdapter === undefined
+  const adapterView = adapter === undefined
+    ? undefined
+    : data.hub?.adapters.find(candidate => candidate.id === adapter.adapterId)
+  const label = adapter === undefined
+    ? t('runtimeNative')
+    : adapterView === undefined ? adapter.adapterLabel : adapterLabel(adapterView)
+  const available = data.hub?.adapters.some(candidate => candidate.id === adapter?.adapterId && candidate.status.available) ?? false
+  const title = adapter === undefined
+    ? t('runtime')
+    : available ? t('runtimeLockedHint', { name: label }) : t('runtime') + ': ' + label
   return (
     <div className='ahb-runtimeControl'>
-      <ComposerSelect
-        ariaLabel={t('runtime')}
-        title={t('runtimeSelectHint')}
-        value={value}
-        disabled={busy || data.hub === undefined}
-        options={[
-          { value: NATIVE_RUNTIME, label: t('runtimeNative') },
-          ...available.map(adapter => ({ value: adapter.id, label: adapterLabel(adapter) })),
-          ...missingHubAdapter && hubAdapterId !== undefined
-            ? [{ value: hubAdapterId, label: hubLabel, disabled: true }]
-            : [],
-        ]}
-        onChange={(next) => { void change(next) }}
-      />
-      {error === undefined ? null : <span className='ahb-composerError' role='alert' title={error}>{error}</span>}
+      <style>{COMPOSER_STYLES}</style>
+      <span className='ahb-runtimeBadge' data-runtime={adapter === undefined ? 'dsh' : 'adapter'}
+        aria-label={t('runtime')} title={title}>
+        <span className='ahb-composerSelectLabel'>{label}</span>
+      </span>
     </div>
   )
 }

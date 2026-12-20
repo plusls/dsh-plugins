@@ -19,7 +19,6 @@ import type {
 import {
   validateActivities,
   validateEvent,
-  validateLaunchConfig,
   validateSession,
   validateSessionInfo,
   type RegisteredAdapterInfo,
@@ -29,7 +28,8 @@ import { errorText } from '../shared/error-text.ts'
 
 export interface HarnessRuntimeFailure {
   readonly message: string
-  readonly code?: string
+  /** code 为 null 表示外部未提供错误码。 */
+  readonly code: string | null
 }
 
 /** Connection 通过这组窄回调把 harness 行为交回 HubAgent，自身不保存 turn/step 状态。 */
@@ -114,7 +114,10 @@ export class HarnessConnection {
   /** 释放当前会话但不等待事件泵；用于 fatal 事件交给事件泵流程收尾。 */
   disposeCurrent(): void {
     const harness = this.harness
-    if (harness !== undefined) void this.disposeSession(harness)
+    if (harness !== undefined) {
+      this.harness = undefined
+      void this.disposeSession(harness)
+    }
   }
 
   async ensure(
@@ -132,7 +135,6 @@ export class HarnessConnection {
     if (origin.kind === 'fork') this.requireCapability('fork', 'forking from a native session')
     if (origin.kind === 'revert') this.requireCapability('revertConversation', 'conversation revert')
     const recordsConfig = this.host.readConfig()
-    validateLaunchConfig(recordsConfig)
     const opening = (async (): Promise<HarnessSession> => {
       const cwd = this.host.readCwd() ?? process.cwd()
       const harness = await this.host.adapter.openSession({
@@ -141,7 +143,7 @@ export class HarnessConnection {
         ...launchSelection?.model === undefined ? {} : { model: launchSelection.model },
         ...launchSelection?.reasoningEffort === undefined ? {} : { reasoningEffort: launchSelection.reasoningEffort },
         config: {
-          ...recordsConfig.mode === undefined ? {} : { mode: recordsConfig.mode },
+          ...recordsConfig.mode === null ? {} : { mode: recordsConfig.mode },
           ...Object.keys(recordsConfig.providerOptions).length === 0 ? {} : { providerOptions: recordsConfig.providerOptions },
         },
         origin,
@@ -220,9 +222,10 @@ export class HarnessConnection {
         this.host.warn(`agent ${this.host.agentId}: harness event stream failed: ${errorText(error)}`)
       }
     } finally {
-      if (this.harness === harness) this.harness = undefined
+      const wasCurrent = this.harness === harness
+      if (wasCurrent) this.harness = undefined
       await this.disposeSession(harness)
-      this.host.handleSessionEnded()
+      if (wasCurrent && !this.host.isDisposed()) this.host.handleSessionEnded()
     }
   }
 
@@ -245,13 +248,17 @@ export class HarnessConnection {
     if (harness === undefined) return
     await harness.stopActivity()
     await waitIdle()
+    if (this.harness === harness) this.harness = undefined
     await this.disposeSession(harness)
     await this.pump?.catch(() => undefined)
   }
 
   async dispose(): Promise<void> {
     const harness = this.harness
-    if (harness !== undefined) await this.disposeSession(harness)
+    if (harness !== undefined) {
+      this.harness = undefined
+      await this.disposeSession(harness)
+    }
     await this.pump?.catch(() => undefined)
   }
 

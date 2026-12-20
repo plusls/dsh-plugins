@@ -5,7 +5,6 @@ import { HARNESS_PROTOCOL_VERSION } from '../contract.ts'
 import {
   contentBlocksSchema,
   historyContentBlocksSchema,
-  isJsonValue,
   jsonValueSchema,
   nonEmptyStringSchema,
   positiveIntegerSchema,
@@ -30,8 +29,7 @@ const capabilityFlagShape = {
   history: z.boolean().optional(),
   configure: z.boolean().optional(),
   archive: z.boolean().optional(),
-  outputSchema: z.boolean().optional(),
-  describeCatalog: z.boolean().optional(),
+  describeCatalog: z.literal(true, { error: 'harness adapter must declare describeCatalog capability' }),
 }
 
 function uniqueList(values: readonly string[]): boolean {
@@ -63,7 +61,6 @@ export const capabilitiesSchema = z.strictObject({
   history: z.boolean(),
   configure: z.boolean(),
   archive: z.boolean(),
-  outputSchema: z.boolean(),
   describeCatalog: z.boolean(),
   inputs: z.array(inputKindSchema),
 })
@@ -216,8 +213,10 @@ export function providerOptionProblems(
 
 export const configStateSchema = z.strictObject({
   model: nonEmptyStringSchema,
-  reasoningEffort: nonEmptyStringSchema.optional(),
-  mode: nonEmptyStringSchema.optional(),
+  /** reasoningEffort 为 null 表示未启用或使用模型默认推理强度。 */
+  reasoningEffort: nonEmptyStringSchema.nullable(),
+  /** mode 为 null 表示使用 adapter 默认模式。 */
+  mode: nonEmptyStringSchema.nullable(),
   providerOptions: providerOptionsSchema,
 })
 export type HarnessConfigState = z.infer<typeof configStateSchema>
@@ -300,15 +299,14 @@ export type HarnessHistoryMessage = z.infer<typeof historyMessageSchema>
  * DSH UserMessage source 在 Hub 边界保留为 JSON 对象：kind 标识来源，
  * 其余字段由 DSH 或插件按各自来源类型扩展（例如 form、sections、changes）。
  */
-export const messageSourceSchema = z.object({
+export interface HarnessMessageSource {
+  readonly kind: string
+  readonly [key: string]: unknown
+}
+
+export const messageSourceSchema: z.ZodType<HarnessMessageSource> = z.object({
   kind: nonEmptyStringSchema,
-}).catchall(z.unknown()).superRefine((source, context) => {
-  for (const [key, value] of Object.entries(source)) {
-    if (key === 'kind' || isJsonValue(value)) continue
-    context.addIssue({ code: 'custom', path: [key], message: 'message source fields must be JSON values' })
-  }
-})
-export type HarnessMessageSource = z.infer<typeof messageSourceSchema>
+}).catchall(jsonValueSchema).transform((source): HarnessMessageSource => ({ ...source }))
 
 export const harnessMessageSchema = z.strictObject({
   content: contentBlocksSchema().refine(blocks => blocks.length > 0, 'message content must be a non-empty array'),
@@ -320,7 +318,6 @@ export const inputMessageSchema = z.strictObject({
   type: z.literal('message'),
   /** 按进入 turn 的顺序逐条保留 DSH UserMessage 的内容与完整来源，不扁平合并。 */
   messages: z.array(harnessMessageSchema).min(1, 'message input must include at least one message'),
-  outputSchema: z.record(z.string(), z.unknown()).optional(),
 })
 export const inputCommandSchema = z.strictObject({
   type: z.literal('command'),

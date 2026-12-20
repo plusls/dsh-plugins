@@ -1,7 +1,9 @@
 /** 绑定 Checkout 的原生 DSH 会话：事件读取、冷恢复与原生配置写入口。 */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import { installModelSelection, type Agent, type AgentOptions, type AgentSetup, type ModelSelection } from '@deepseek-ai/dsh-agent'
+import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 
 /** DSH 权限预设服务中管理工具使用的部分。 */
@@ -104,6 +106,98 @@ function agentDefaultModelOf(ctx: Context): AgentDefaultModelLike | undefined {
   return isAgentDefaultModelLike(value) ? value : undefined
 }
 
+/** 传入 Agent 构造 options 的默认模型读取器，与 SessionController 的创建/恢复装配一致。 */
+export function nativeAgentOptionsOf(ctx: Context): AgentOptions {
+  const defaults = agentDefaultModelOf(ctx)
+  if (defaults === undefined) return {}
+  return {
+    get provider() { return defaults.currentSelection().provider },
+    get model() { return defaults.currentSelection().model },
+    get reasoningEffort() { return defaults.currentSelection().reasoningEffort },
+  }
+}
+
+/** 预发布 setup：安装模型选择并按已解析的 preset 挂载组合。 */
+export async function composeNativeAgentSetup(
+  ctx: Context,
+  presetId: string | undefined,
+): Promise<{ readonly setup: AgentSetup; readonly resolvedPresetId: string | undefined }> {
+  const presets = ctx.get('agentPresets')
+  if (presets === undefined) {
+    return {
+      setup: (agentCtx) => { installModelSelection(agentCtx) },
+      resolvedPresetId: undefined,
+    }
+  }
+  const resolvedPresetId = (await presets.resolve(presetId)).id
+  return {
+    resolvedPresetId,
+    setup: async (agentCtx) => {
+      installModelSelection(agentCtx)
+      await presets.mount(agentCtx, resolvedPresetId)
+    },
+  }
+}
+
+/** 解析原生会话模型选择并执行与 SessionCommandController.selectModel 一致的目录与配置校验。 */
+export async function resolveNativeModelSelection(
+  ctx: Context,
+  agent: Agent,
+  options: { readonly model?: string | undefined; readonly reasoningEffort?: string | undefined },
+): Promise<ModelSelection | undefined> {
+  return await resolveNativeModelSelectionForCurrent(ctx, agent.model.current(), options)
+}
+
+/** 新建原生会话前尚未有 live Agent 时使用默认模型路由做同样的模型选择校验。 */
+export function nativeDefaultModelSelection(ctx: Context): ModelSelection | undefined {
+  return agentDefaultModelOf(ctx)?.currentSelection()
+}
+
+export async function resolveNativeModelSelectionForCurrent(
+  ctx: Context,
+  current: ModelSelection | undefined,
+  options: { readonly model?: string | undefined; readonly reasoningEffort?: string | undefined },
+): Promise<ModelSelection | undefined> {
+  if (options.model === undefined && options.reasoningEffort === undefined) return undefined
+  let provider: string
+  let model: string
+  if (options.model === undefined) {
+    if (current === undefined) throw new Error('session has no recorded model selection')
+    provider = current.provider
+    model = current.model
+  } else if (options.model.includes('/')) {
+    if (current !== undefined && await ctx.llm.isModelInCatalog(current.provider, options.model)) {
+      provider = current.provider
+      model = options.model
+    } else {
+      const separator = options.model.indexOf('/')
+      provider = options.model.slice(0, separator)
+      model = options.model.slice(separator + 1)
+      if (provider.length === 0 || model.length === 0) {
+        throw new TypeError('model route must have non-empty provider and model')
+      }
+    }
+  } else {
+    if (current === undefined) throw new Error('session has no recorded model selection')
+    provider = current.provider
+    model = options.model
+  }
+  const reasoningEffort = options.reasoningEffort !== undefined
+    ? brandString<ReasoningEffortId>(options.reasoningEffort)
+    : options.model === undefined ? current?.reasoningEffort : undefined
+  const selection: ModelSelection = {
+    provider,
+    model,
+    ...reasoningEffort === undefined ? {} : { reasoningEffort },
+  }
+  if (!await ctx.llm.isModelInCatalog(selection.provider, selection.model)) {
+    throw new Error('model ' + JSON.stringify(selection.model)
+      + ' is unavailable for provider ' + JSON.stringify(selection.provider))
+  }
+  await ctx.llm.resolveCallConfig(selection)
+  return selection
+}
+
 function isAgentDefaultModelLike(value: unknown): value is AgentDefaultModelLike {
   return isRecord(value) && typeof value['currentSelection'] === 'function'
 }
@@ -171,23 +265,8 @@ export async function resolveNativeAgent(
   if (stored.header.origin === 'subagent') {
     throw new Error('session "' + String(sessionId) + '" is owned by subagent routing')
   }
-  const presets = ctx.get('agentPresets')
-  let setup: AgentSetup
-  if (presets === undefined) {
-    setup = (agentCtx) => { installModelSelection(agentCtx) }
-  } else {
-    const resolvedId = (await presets.resolve(savedPresetOf(stored.header, stored.events))).id
-    setup = async (agentCtx) => {
-      installModelSelection(agentCtx)
-      await presets.mount(agentCtx, resolvedId)
-    }
-  }
-  const defaults = agentDefaultModelOf(ctx)
-  const agentOptions: AgentOptions = defaults === undefined ? {} : {
-    get provider() { return defaults.currentSelection().provider },
-    get model() { return defaults.currentSelection().model },
-    get reasoningEffort() { return defaults.currentSelection().reasoningEffort },
-  }
+  const { setup } = await composeNativeAgentSetup(ctx, savedPresetOf(stored.header, stored.events))
+  const agentOptions = nativeAgentOptionsOf(ctx)
   signal?.throwIfAborted()
   const handle = await ctx.agents.resume({
     resumeSessionId: sessionId,

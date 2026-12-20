@@ -2,7 +2,8 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveRevertBoundary } from '../src/host/revert.ts'
-import { withCtx, FakeAdapter, SessionSeq, brandString, cleanupRoots, completeTurn, errorChain, eventText, hubTableRecords, inputText, liveAgent, mount, pluginRecords, recordEvents, storedEvents, userMessage, waitFor, workspaceDir, type HarnessHistoryMessage, type HarnessListSessionsRequest, type HarnessPersistence, type HarnessSessionSummary, type SessionId } from './support/hub-harness.ts'
+import { withCtx, FakeAdapter, SessionSeq, brandString, cleanupRoots, completeTurn, errorChain, eventText, hubTableRecords, inputText, liveAgent, mount, nextTick, pluginRecords, provideSessionController, recordEvents, storedEvents, userMessage, waitFor, workspaceDir, type HarnessHistoryMessage, type HarnessListSessionsRequest, type HarnessPersistence, type HarnessSessionSummary, type SessionId } from './support/hub-harness.ts'
+import { createCheckoutFixture } from './support/hub-harness.ts'
 
 afterEach(cleanupRoots)
 
@@ -14,7 +15,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       completeTurn(session, context, 'ok')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const summary = await ctx.agentHub.startAgent({ message: 'metadata', adapterId: 'fake-id', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'metadata', runtime: { kind: 'adapter', adapterId: 'fake-id' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const state = await ctx.agentHub.describe()
       expect(state.sessionAdapters).toContainEqual({
@@ -46,14 +47,14 @@ describe('agent hub: agent hub 会话生命周期', () => {
       }
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const parent = await ctx.agentHub.startAgent({ message: 'parent prompt', adapterId: 'fake', cwd: root })
+      const parent = await ctx.agentHub.startAgent({ message: 'parent prompt', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       const parentAgent = liveAgent(ctx, parent.sessionId)
       await parentAgent.whenIdle()
       parentAgent.followup(userMessage('second prompt'))
       await parentAgent.whenIdle()
       const parentEvents = await storedEvents(ctx, parent.sessionId)
       const child = await ctx.agentHub.startAgent({
-        adapterId: 'fake',
+        runtime: { kind: 'adapter', adapterId: 'fake' },
         fork: true,
         callerSessionId: parent.sessionId,
         createdBy: parent.sessionId,
@@ -68,7 +69,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       expect(adapter.launches).toHaveLength(2)
       expect(adapter.launches[1]?.origin).toEqual({ kind: 'fork', parentSessionId: parent.sessionId })
       expect(adapter.launches[1]?.model).toBe('other-model')
-      expect(adapter.persistenceReads).toEqual([undefined, parentHandle])
+      expect(adapter.persistenceReads).toEqual([null, parentHandle])
       expect(await adapter.launches[1]?.persistence.read()).toEqual(childHandle)
       const childEvents = await storedEvents(ctx, child.sessionId)
       for (const expected of ['parent prompt', 'parent answer:parent prompt', 'second prompt', 'parent answer:second prompt', 'child prompt', 'child answer']) {
@@ -96,6 +97,35 @@ describe('agent hub: agent hub 会话生命周期', () => {
     })
   })
 
+  it('does not persist the parent resume handle as a forked child handle when the adapter writes none', async () => {
+    const root = await workspaceDir()
+    const parentHandle: HarnessPersistence = { version: 1, data: { native: 'parent-only' } }
+    const adapter = new FakeAdapter()
+    adapter.capabilities = { ...adapter.capabilities, fork: true }
+    adapter.behavior = async (session, _input, _mode, context) => {
+      if (session.launch.origin.kind === 'create') await session.launch.persistence.write(parentHandle)
+      completeTurn(session, context, 'ok')
+    }
+    await withCtx(await mount(root, adapter), async (ctx) => {
+      const parent = await ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'parent', target: { kind: 'directory', cwd: root },
+      })
+      await liveAgent(ctx, parent.sessionId).whenIdle()
+      const child = await ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        fork: true,
+        callerSessionId: parent.sessionId,
+        message: 'child',
+        target: { kind: 'directory', cwd: root },
+      })
+      await liveAgent(ctx, child.sessionId).whenIdle()
+      expect(adapter.persistenceReads).toEqual([null, parentHandle])
+      const handles = hubTableRecords(root, 'session_adapter_resume_handles')
+      expect(handles.has(child.sessionId)).toBe(false)
+      expect(handles.get(parent.sessionId)).toMatchObject({ data_json: parentHandle.data })
+    })
+  })
+
   it('rejects fork without the capability, a calling session, or the source adapter', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
@@ -103,21 +133,21 @@ describe('agent hub: agent hub 会话生命周期', () => {
       completeTurn(session, context, 'ok')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const parent = await ctx.agentHub.startAgent({ message: 'parent', adapterId: 'fake', cwd: root })
+      const parent = await ctx.agentHub.startAgent({ message: 'parent', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, parent.sessionId).whenIdle()
       await expect(ctx.agentHub.startAgent({
-        adapterId: 'fake', fork: true, callerSessionId: parent.sessionId, message: 'fork',
+        runtime: { kind: 'adapter', adapterId: 'fake' }, fork: true, callerSessionId: parent.sessionId, message: 'fork',
       })).rejects.toThrow(/does not support forking from a native session/)
-      await expect(ctx.agentHub.startAgent({ adapterId: 'fake', fork: true, message: 'fork' }))
+      await expect(ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, fork: true, message: 'fork' }))
         .rejects.toThrow(/fork requires a calling Hub Session/)
       await expect(ctx.agentHub.startAgent({
-        adapterId: 'fake', fork: true, callerSessionId: parent.sessionId, message: ' ',
+        runtime: { kind: 'adapter', adapterId: 'fake' }, fork: true, callerSessionId: parent.sessionId, message: ' ',
       })).rejects.toThrow(/message must not be empty/)
       const other = new FakeAdapter('other')
       other.capabilities = { ...other.capabilities, fork: true }
       await ctx.agentHub.registerAdapter(other)
       await expect(ctx.agentHub.startAgent({
-        adapterId: 'other', fork: true, callerSessionId: parent.sessionId, message: 'fork',
+        runtime: { kind: 'adapter', adapterId: 'other' }, fork: true, callerSessionId: parent.sessionId, message: 'fork',
       })).rejects.toThrow(/source harness adapter/)
     })
   })
@@ -132,39 +162,33 @@ describe('agent hub: agent hub 会话生命周期', () => {
     } | undefined
     const { ctx } = await mount(root, undefined, {
       prepare: async (prepareCtx) => {
-        const mock = {
-          create: async (request: { sessionId?: SessionId; cwd?: string; workspaceId?: string }) => {
-            const resolvedCwd = request.workspaceId === undefined ? request.cwd : cwd
-            if (request.sessionId === undefined || resolvedCwd === undefined) {
-              throw new Error('expected explicit id and cwd or workspaceId')
-            }
-            const existing = prepareCtx.agents.get(request.sessionId)
-            if (existing !== undefined) return { sessionId: existing.session.header.id }
-            const handle = await prepareCtx.agents.create({
-              sessionId: request.sessionId,
-              meta: { cwd: resolvedCwd },
-            })
-            return { sessionId: handle.agent.session.header.id }
-          },
-          fork: async (request: { sessionId: SessionId }) => {
+        const mock = provideSessionController(prepareCtx, {
+          workspacePaths: { 'workspace-default': cwd },
+          requireSessionId: true,
+          fork: async (request) => {
             forkCalls += 1
             const source = prepareCtx.sessions.get(request.sessionId)
             if (source === undefined) throw new Error('fork source is missing')
             const childId = brandString<SessionId>('session-forked-' + String(forkCalls))
             const handle = await prepareCtx.agents.create({
               sessionId: childId,
-              meta: { cwd: source.header.cwd ?? root },
+              meta: { cwd: source.header.cwd ?? cwd },
             })
             return { sessionId: handle.agent.session.header.id }
           },
-        }
+        })
         controller = mock
-        prepareCtx.provide('sessionController', mock)
       },
     })
     try {
-      const checkout = await ctx.agentHub.registerCheckout({ path: cwd })
-      const native = await ctx.agentHub.createCheckoutSession(checkout.id)
+      const checkout = await createCheckoutFixture(ctx, { path: cwd })
+      const native = await ctx.agentHub.beginDraftSession(
+        { kind: 'existing-checkout', checkoutId: checkout.id })
+      const nativeAgent = ctx.agents.get(brandString<SessionId>(native.sessionId))
+      if (nativeAgent === undefined) throw new Error('missing native draft')
+      nativeAgent.followup(userMessage('commit draft'))
+      await nativeAgent.whenIdle()
+      await waitFor(() => hubTableRecords(root, 'sessions').has(native.sessionId), 'native draft commit')
       if (controller?.fork === undefined) throw new Error('missing fork bridge')
       const forked = await controller.fork({ sessionId: brandString<SessionId>(native.sessionId) })
       expect(forkCalls).toBe(1)
@@ -189,20 +213,18 @@ describe('agent hub: agent hub 会话生命周期', () => {
     } | undefined
     const { ctx } = await mount(root, adapter, {
       prepare: async (prepareCtx) => {
-        const mock = {
-          create: async () => { throw new Error('not used') },
+        const mock = provideSessionController(prepareCtx, {
           fork: async () => {
             originalForkCalls += 1
             throw new Error('original fork should not be called for hub sessions')
           },
-        }
+        })
         controller = mock
-        prepareCtx.provide('sessionController', mock)
       },
     })
     try {
-      const checkout = await ctx.agentHub.registerCheckout({ path: cwd })
-      const hub = await ctx.agentHub.startAgent({ adapterId: 'fake', checkoutId: checkout.id, message: 'parent' })
+      const checkout = await createCheckoutFixture(ctx, { path: cwd })
+      const hub = await ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'checkout', checkoutId: checkout.id }, message: 'parent' })
       await liveAgent(ctx, hub.sessionId).whenIdle()
       if (controller?.fork === undefined) throw new Error('missing fork bridge')
       await expect(controller.fork({ sessionId: brandString<SessionId>(hub.sessionId) }))
@@ -211,7 +233,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       expect(adapter.launches).toHaveLength(1)
       const sessionIds = (await ctx.agentHub.describe()).checkouts
         .find(record => record.id === checkout.id)?.sessionIds
-      expect(sessionIds).toEqual([hub.sessionId])
+      expect(sessionIds).toEqual([checkout.firstSessionId, hub.sessionId])
     } finally {
       await ctx.fiber.dispose()
     }
@@ -232,17 +254,15 @@ describe('agent hub: agent hub 会话生命周期', () => {
     } | undefined
     const { ctx } = await mount(root, adapter, {
       prepare: async (prepareCtx) => {
-        const mock = {
-          create: async () => { throw new Error('not used') },
+        const mock = provideSessionController(prepareCtx, {
           fork: async () => { throw new Error('hub fork must not call the original fork') },
-        }
+        })
         controller = mock
-        prepareCtx.provide('sessionController', mock)
       },
     })
     try {
-      const checkout = await ctx.agentHub.registerCheckout({ path: cwd })
-      const parent = await ctx.agentHub.startAgent({ adapterId: 'fake', checkoutId: checkout.id, message: 'parent' })
+      const checkout = await createCheckoutFixture(ctx, { path: cwd })
+      const parent = await ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'checkout', checkoutId: checkout.id }, message: 'parent' })
       const parentAgent = liveAgent(ctx, parent.sessionId)
       await parentAgent.whenIdle()
       if (controller?.fork === undefined) throw new Error('missing fork bridge')
@@ -253,7 +273,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       expect(adapter.launches).toHaveLength(2)
       expect(adapter.launches[1]?.sessionId).toBe(childId)
       expect(adapter.launches[1]?.origin).toEqual({ kind: 'fork', parentSessionId: parent.sessionId })
-      expect(adapter.persistenceReads).toEqual([undefined, parentHandle])
+      expect(adapter.persistenceReads).toEqual([null, parentHandle])
       expect(hubTableRecords(root, 'sessions').get(childId)).toMatchObject({
         adapter_type: 'fake',
         adapter_id: 'fake',
@@ -269,13 +289,28 @@ describe('agent hub: agent hub 会话生命周期', () => {
     }
   })
 
-  it('reverts assistant and user messages through SQLite restore points', async () => {
+
+
+
+
+
+
+
+  it('reverts multi-turn and multi-step sessions while preserving boundaries, live/cold ids and inherited config', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
-    adapter.capabilities = { ...adapter.capabilities, revertConversation: true }
+    adapter.capabilities = { ...adapter.capabilities, revertConversation: true, configure: true }
+    adapter.modes = [{ id: 'plan', name: 'Plan' }]
+    adapter.controls = [{ type: 'toggle', key: 'fast', label: 'Fast', defaultValue: false }]
     adapter.behavior = (session, input, _mode, context) => {
+      const textInput = inputText(input)
       const turn = session.turn(context.turnId)
-      if (inputText(input).includes('second message')) {
+      if (textInput.includes('single')) {
+        turn.assistant([{ type: 'text', text: 'single answer' }], { revertToken: 'single-token' })
+      } else if (textInput.includes('multi')) {
+        turn.assistant([{ type: 'text', text: 'first step' }], { revertToken: 'step-token' })
+        turn.assistant([{ type: 'text', text: 'second step' }])
+      } else if (textInput.includes('second message')) {
         turn.assistant([{ type: 'text', text: 'second answer' }], { revertToken: 'second-token' })
       } else {
         turn.timeline({
@@ -285,14 +320,17 @@ describe('agent hub: agent hub 会话生命周期', () => {
       }
       turn.end('completed')
     }
+    let parentSessionId = ''
+    let parentFirstUserId = ''
+    let parentExpectedIds: string[] = []
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const parent = await ctx.agentHub.startAgent({ message: 'revert me', adapterId: 'fake', cwd: root })
+      const parent = await ctx.agentHub.startAgent({ message: 'revert me', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      parentSessionId = parent.sessionId
       const agent = liveAgent(ctx, parent.sessionId)
       await agent.whenIdle()
       agent.followup(userMessage('second message'))
       await agent.whenIdle()
       const events = await storedEvents(ctx, parent.sessionId)
-      const parentEvents = events
       const firstUser = events.find(event => event.type === 'user/message' && eventText(event) === 'revert me')
       const secondUser = events.find(event => event.type === 'user/message' && eventText(event) === 'second message')
       const firstAssistant = events.find(event => event.type === 'assistant/message' && eventText(event) === 'original answer')
@@ -305,6 +343,8 @@ describe('agent hub: agent hub 会话生命周期', () => {
       const secondUserId = String(secondUser.data.id)
       const firstAssistantId = String(firstAssistant.data.message.id)
       const secondAssistantId = String(secondAssistant.data.message.id)
+      parentFirstUserId = firstUserId
+      parentExpectedIds = [firstAssistantId, secondUserId, secondAssistantId]
       expect(pluginRecords(events, 'plugin:agent-hub/checkpoint')).toEqual([])
       const points = [...hubTableRecords(root, 'session_revert_points').values()]
       expect(points).toHaveLength(3)
@@ -320,6 +360,22 @@ describe('agent hub: agent hub 会话生命周期', () => {
       await expect(ctx.agentHub.revertAgent(parent.sessionId, { messageId: 'missing-message' }))
         .rejects.toThrow(/no revert point/)
 
+      const openSpy = vi.spyOn(ctx.sessionData, 'open')
+      const live = await ctx.agentHub.getSessionState(parent.sessionId)
+      expect(openSpy).not.toHaveBeenCalled()
+      openSpy.mockRestore()
+      expect(live.revertableMessageIds).toHaveLength(3)
+      expect(live.revertableMessageIds).toEqual(expect.arrayContaining([firstAssistantId, secondUserId, secondAssistantId]))
+      expect(live.revertableMessageIds).not.toContain(firstUserId)
+
+      await ctx.agentHub.configureSession({
+        sessionId: parent.sessionId,
+        title: '保留标题',
+        mode: 'plan',
+        providerOptions: { fast: true },
+      })
+      const parentAfterConfig = await storedEvents(ctx, parent.sessionId)
+
       const atAssistant = await ctx.agentHub.revertAgent(parent.sessionId, { messageId: firstAssistantId })
       expect(atAssistant.checkoutId).toBe(parent.checkoutId)
       expect(hubTableRecords(root, 'sessions').get(atAssistant.sessionId)).toMatchObject({
@@ -331,11 +387,21 @@ describe('agent hub: agent hub 会话生命周期', () => {
       expect(adapter.launches.at(-1)?.origin).toEqual({
         kind: 'revert', parentSessionId: parent.sessionId, token: 'assistant-token',
       })
+      expect(adapter.launches.at(-1)?.config).toMatchObject({ mode: 'plan', providerOptions: { fast: true } })
+      expect(hubTableRecords(root, 'session_adapter_configs').get(atAssistant.sessionId)).toEqual({
+        permission_mode: 'plan',
+        options_json: { fast: true },
+      })
+      expect((await ctx.agentHub.getSessionState(atAssistant.sessionId)).config).toMatchObject({
+        mode: 'plan', providerOptions: { fast: true },
+      })
       const atAssistantEvents = await storedEvents(ctx, atAssistant.sessionId)
       expect(atAssistantEvents.some(event => eventText(event) === 'revert me')).toBe(true)
       expect(atAssistantEvents.some(event => eventText(event) === 'original answer')).toBe(true)
       expect(atAssistantEvents.some(event => eventText(event) === 'second message')).toBe(false)
       expect(atAssistantEvents.some(event => eventText(event) === 'second answer')).toBe(false)
+      const titleEvent = atAssistantEvents.findLast(event => event.type === 'session/title')
+      expect(titleEvent?.type === 'session/title' ? titleEvent.data.title : undefined).toBe('保留标题')
       expect([...hubTableRecords(root, 'session_revert_points').values()].filter(point =>
         typeof point === 'object' && point !== null
         && Reflect.get(point, 'sessionId') === atAssistant.sessionId)).toEqual([
@@ -362,17 +428,56 @@ describe('agent hub: agent hub 会话生命周期', () => {
       expect(atSecondAssistantEvents.some(event => eventText(event) === 'second answer')).toBe(true)
       expect((await ctx.agentHub.describe()).checkouts.find(checkout => checkout.id === parent.checkoutId)?.sessionIds)
         .toEqual(expect.arrayContaining([parent.sessionId, atAssistant.sessionId, atUser.sessionId, atSecondAssistant.sessionId]))
-      expect(await storedEvents(ctx, parent.sessionId)).toEqual(parentEvents)
+      expect(await storedEvents(ctx, parent.sessionId)).toEqual(parentAfterConfig)
+
+      const single = await ctx.agentHub.startAgent({ message: 'single', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      await liveAgent(ctx, single.sessionId).whenIdle()
+      const singleEvents = await storedEvents(ctx, single.sessionId)
+      const singleAssistant = singleEvents.find(event => event.type === 'assistant/message' && eventText(event) === 'single answer')
+      if (singleAssistant?.type !== 'assistant/message') throw new Error('missing assistant message')
+      const singleChild = await ctx.agentHub.revertAgent(single.sessionId, { messageId: String(singleAssistant.data.message.id) })
+      const singleChildEvents = await storedEvents(ctx, singleChild.sessionId)
+      const turnEnds = singleChildEvents.filter(event => event.type === 'turn/end')
+      expect(turnEnds).toHaveLength(1)
+      expect(turnEnds[0]!.data).toEqual({ turn: 1, reason: { kind: 'completed' } })
+      expect(singleChildEvents.filter(event => event.type === 'step/end')).toHaveLength(1)
+      expect(singleChildEvents.some(event => event.type === 'turn/end' && event.data.reason.kind === 'forked')).toBe(false)
+
+      const multi = await ctx.agentHub.startAgent({ message: 'multi', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      await liveAgent(ctx, multi.sessionId).whenIdle()
+      const multiEvents = await storedEvents(ctx, multi.sessionId)
+      const firstStep = multiEvents.find(event => event.type === 'assistant/message' && eventText(event) === 'first step')
+      if (firstStep?.type !== 'assistant/message') throw new Error('missing first assistant message')
+      const multiChild = await ctx.agentHub.revertAgent(multi.sessionId, { messageId: String(firstStep.data.message.id) })
+      const multiChildEvents = await storedEvents(ctx, multiChild.sessionId)
+      expect(multiChildEvents.some(event => eventText(event) === 'first step')).toBe(true)
+      expect(multiChildEvents.some(event => eventText(event) === 'second step')).toBe(false)
+      const multiEnds = multiChildEvents.filter(event => event.type === 'turn/end')
+      expect(multiEnds).toHaveLength(1)
+      expect(multiEnds[0]!.data.reason).toEqual({ kind: 'forked' })
+      expect(adapter.launches.at(-1)?.origin).toEqual({
+        kind: 'revert', parentSessionId: multi.sessionId, token: 'step-token',
+      })
     })
+    const second = await mount(root, new FakeAdapter())
+    try {
+      const cold = await second.ctx.agentHub.getSessionState(parentSessionId)
+      expect(cold.status).toBe('cold')
+      expect(cold.revertableMessageIds).toHaveLength(3)
+      expect(cold.revertableMessageIds).toEqual(expect.arrayContaining(parentExpectedIds))
+      expect(cold.revertableMessageIds).not.toContain(parentFirstUserId)
+    } finally {
+      await second.ctx.fiber.dispose()
+    }
   })
 
-  it('rejects revert without the capability or a stored revert point', async () => {
+  it('rejects revert without capability or points and ignores mid-turn steer messages', async () => {
     const root = await workspaceDir()
     const firstAdapter = new FakeAdapter()
     firstAdapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
     const first = await mount(root, firstAdapter)
     try {
-      const summary = await first.ctx.agentHub.startAgent({ message: 'start', adapterId: 'fake', cwd: root })
+      const summary = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(first.ctx, summary.sessionId).whenIdle()
       await expect(first.ctx.agentHub.revertAgent(summary.sessionId, { messageId: 'missing' }))
         .rejects.toThrow(/does not support conversation revert/)
@@ -381,59 +486,47 @@ describe('agent hub: agent hub 会话生命周期', () => {
     }
     const adapter = new FakeAdapter()
     adapter.capabilities = { ...adapter.capabilities, revertConversation: true }
-    adapter.behavior = (session, _input, _mode, context) => {
-      completeTurn(session, context, 'no token')
-    }
-    const second = await mount(root, adapter)
-    try {
-      const summary = await second.ctx.agentHub.startAgent({ message: 'no token', adapterId: 'fake', cwd: root })
-      await liveAgent(second.ctx, summary.sessionId).whenIdle()
-      const events = await storedEvents(second.ctx, summary.sessionId)
-      const user = events.find(event => event.type === 'user/message' && eventText(event) === 'no token')
-      const assistant = events.find(event => event.type === 'assistant/message' && eventText(event) === 'no token')
-      if (user?.type !== 'user/message' || assistant?.type !== 'assistant/message') throw new Error('missing messages')
-      expect(hubTableRecords(root, 'session_revert_points').size).toBe(0)
-      await expect(second.ctx.agentHub.revertAgent(summary.sessionId, { messageId: String(user.data.id) }))
-        .rejects.toThrow(/no revert point/)
-      await expect(second.ctx.agentHub.revertAgent(summary.sessionId, { messageId: String(assistant.data.message.id) }))
-        .rejects.toThrow(/no revert point/)
-    } finally {
-      await second.ctx.fiber.dispose()
-    }
-  })
-
-  it('does not bind revert points to mid-turn steer messages', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    adapter.capabilities = { ...adapter.capabilities, revertConversation: true }
     let endTurn: (() => void) | undefined
-    adapter.behavior = (session, _input, mode, context) => {
+    adapter.behavior = (session, input, mode, context) => {
       if (mode === 'steer') return
+      if (inputText(input).includes('no token')) {
+        completeTurn(session, context, 'no token')
+        return
+      }
       const turn = session.turn(context.turnId)
       turn.assistant([{ type: 'text', text: 'partial' }], { revertToken: 'assistant-token' })
       endTurn = () => { turn.end('completed') }
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
+      const noToken = await ctx.agentHub.startAgent({ message: 'no token', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      await liveAgent(ctx, noToken.sessionId).whenIdle()
+      const noTokenEvents = await storedEvents(ctx, noToken.sessionId)
+      const user = noTokenEvents.find(event => event.type === 'user/message' && eventText(event) === 'no token')
+      const assistant = noTokenEvents.find(event => event.type === 'assistant/message' && eventText(event) === 'no token')
+      if (user?.type !== 'user/message' || assistant?.type !== 'assistant/message') throw new Error('missing messages')
+      expect(hubTableRecords(root, 'session_revert_points').size).toBe(0)
+      await expect(ctx.agentHub.revertAgent(noToken.sessionId, { messageId: String(user.data.id) }))
+        .rejects.toThrow(/no revert point/)
+      await expect(ctx.agentHub.revertAgent(noToken.sessionId, { messageId: String(assistant.data.message.id) }))
+        .rejects.toThrow(/no revert point/)
+
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'run', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'run', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       const agent = liveAgent(ctx, summary.sessionId)
       await waitFor(() => events.some(event => event.type === 'assistant/message' && eventText(event) === 'partial'), 'assistant message')
       agent.steer(userMessage('mid steer'))
-      await waitFor(() => adapter.sessions[0]!.sent.some(sent => sent.mode === 'steer' && inputText(sent.input).includes('mid steer')), 'steer delivery')
+      await waitFor(() => adapter.sessions.at(-1)!.sent.some(sent => sent.mode === 'steer' && inputText(sent.input).includes('mid steer')), 'steer delivery')
       await waitFor(() => events.some(event => event.type === 'user/message' && eventText(event) === 'mid steer'), 'steer append')
       await ctx.agentHub.getSessionState(summary.sessionId)
       const beforeEnd = await storedEvents(ctx, summary.sessionId)
-      const assistant = beforeEnd.find(event => event.type === 'assistant/message' && eventText(event) === 'partial')
+      const partial = beforeEnd.find(event => event.type === 'assistant/message' && eventText(event) === 'partial')
       const steer = beforeEnd.find(event => event.type === 'user/message' && eventText(event) === 'mid steer')
-      if (assistant?.type !== 'assistant/message' || steer?.type !== 'user/message') throw new Error('missing test messages')
-      const assistantId = String(assistant.data.message.id)
+      if (partial?.type !== 'assistant/message' || steer?.type !== 'user/message') throw new Error('missing test messages')
+      const assistantId = String(partial.data.message.id)
       const steerId = String(steer.data.id)
-      const points = [...hubTableRecords(root, 'session_revert_points').values()]
-      expect(points).toEqual([{
-        sessionId: summary.sessionId,
-        messageId: assistantId,
-        restoreToken: 'assistant-token',
-      }])
+      const points = [...hubTableRecords(root, 'session_revert_points').values()].filter(point =>
+        typeof point === 'object' && point !== null && Reflect.get(point, 'sessionId') === summary.sessionId)
+      expect(points).toEqual([{ sessionId: summary.sessionId, messageId: assistantId, restoreToken: 'assistant-token' }])
       expect(points.some(point => typeof point === 'object' && point !== null
         && Reflect.get(point, 'messageId') === steerId)).toBe(false)
       expect(() => resolveRevertBoundary(beforeEnd, steerId)).toThrow(/not in the first step/)
@@ -444,173 +537,13 @@ describe('agent hub: agent hub 会话生命周期', () => {
     })
   })
 
-  it('keeps completed turn closers when reverting at the final assistant message', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    adapter.capabilities = { ...adapter.capabilities, revertConversation: true }
-    adapter.behavior = (session, _input, _mode, context) => {
-      const turn = session.turn(context.turnId)
-      turn.assistant([{ type: 'text', text: 'single answer' }], { revertToken: 'single-token' })
-      turn.end('completed')
-    }
-    await withCtx(await mount(root, adapter), async (ctx) => {
-      const summary = await ctx.agentHub.startAgent({ message: 'single', adapterId: 'fake', cwd: root })
-      await liveAgent(ctx, summary.sessionId).whenIdle()
-      const events = await storedEvents(ctx, summary.sessionId)
-      const assistant = events.find(event => event.type === 'assistant/message' && eventText(event) === 'single answer')
-      if (assistant?.type !== 'assistant/message') throw new Error('missing assistant message')
-      const child = await ctx.agentHub.revertAgent(summary.sessionId, { messageId: String(assistant.data.message.id) })
-      const childEvents = await storedEvents(ctx, child.sessionId)
-      const turnEnds = childEvents.filter(event => event.type === 'turn/end')
-      expect(turnEnds).toHaveLength(1)
-      expect(turnEnds[0]!.data).toEqual({ turn: 1, reason: { kind: 'completed' } })
-      expect(childEvents.filter(event => event.type === 'step/end')).toHaveLength(1)
-      expect(childEvents.some(event => event.type === 'turn/end' && event.data.reason.kind === 'forked')).toBe(false)
-    })
-  })
-
-  it('cuts a multi-step turn at an intermediate assistant message', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    adapter.capabilities = { ...adapter.capabilities, revertConversation: true }
-    adapter.behavior = (session, _input, _mode, context) => {
-      const turn = session.turn(context.turnId)
-      turn.assistant([{ type: 'text', text: 'first step' }], { revertToken: 'step-token' })
-      turn.assistant([{ type: 'text', text: 'second step' }])
-      turn.end('completed')
-    }
-    await withCtx(await mount(root, adapter), async (ctx) => {
-      const summary = await ctx.agentHub.startAgent({ message: 'multi', adapterId: 'fake', cwd: root })
-      await liveAgent(ctx, summary.sessionId).whenIdle()
-      const events = await storedEvents(ctx, summary.sessionId)
-      const first = events.find(event => event.type === 'assistant/message' && eventText(event) === 'first step')
-      if (first?.type !== 'assistant/message') throw new Error('missing first assistant message')
-      const child = await ctx.agentHub.revertAgent(summary.sessionId, { messageId: String(first.data.message.id) })
-      const childEvents = await storedEvents(ctx, child.sessionId)
-      expect(childEvents.some(event => eventText(event) === 'first step')).toBe(true)
-      expect(childEvents.some(event => eventText(event) === 'second step')).toBe(false)
-      const turnEnds = childEvents.filter(event => event.type === 'turn/end')
-      expect(turnEnds).toHaveLength(1)
-      expect(turnEnds[0]!.data.reason).toEqual({ kind: 'forked' })
-      expect(adapter.launches.at(-1)?.origin).toEqual({
-        kind: 'revert', parentSessionId: summary.sessionId, token: 'step-token',
-      })
-    })
-  })
-
-  it('inherits source session config and title in the reverted child', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    adapter.capabilities = { ...adapter.capabilities, revertConversation: true, configure: true }
-    adapter.modes = [{ id: 'plan', name: 'Plan' }]
-    adapter.controls = [{ type: 'toggle', key: 'fast', label: 'Fast', defaultValue: false }]
-    adapter.behavior = (session, _input, _mode, context) => {
-      const turn = session.turn(context.turnId)
-      turn.assistant([{ type: 'text', text: 'answer' }], { revertToken: 'answer-token' })
-      turn.end('completed')
-    }
-    await withCtx(await mount(root, adapter), async (ctx) => {
-      const summary = await ctx.agentHub.startAgent({ message: 'configured', adapterId: 'fake', cwd: root })
-      await liveAgent(ctx, summary.sessionId).whenIdle()
-      const events = await storedEvents(ctx, summary.sessionId)
-      const assistant = events.find(event => event.type === 'assistant/message' && eventText(event) === 'answer')
-      if (assistant?.type !== 'assistant/message') throw new Error('missing assistant message')
-      await ctx.agentHub.configureSession({
-        sessionId: summary.sessionId,
-        title: '保留标题',
-        mode: 'plan',
-        providerOptions: { fast: true },
-      })
-      const child = await ctx.agentHub.revertAgent(summary.sessionId, {
-        messageId: String(assistant.data.message.id),
-      })
-      expect(hubTableRecords(root, 'session_adapter_configs').get(child.sessionId)).toEqual({
-        permission_mode: 'plan',
-        options_json: { fast: true },
-      })
-      expect(adapter.launches.at(-1)?.config).toMatchObject({ mode: 'plan', providerOptions: { fast: true } })
-      const childEvents = await storedEvents(ctx, child.sessionId)
-      const titleEvent = childEvents.findLast(event => event.type === 'session/title')
-      expect(titleEvent?.type === 'session/title' ? titleEvent.data.title : undefined).toBe('保留标题')
-      expect((await ctx.agentHub.getSessionState(child.sessionId)).config).toMatchObject({
-        mode: 'plan', providerOptions: { fast: true },
-      })
-    })
-  })
-
-  it('returns revertable message ids in live and cold session state', async () => {
-    const root = await workspaceDir()
-    const adapter = new FakeAdapter()
-    adapter.capabilities = { ...adapter.capabilities, revertConversation: true }
-    adapter.behavior = (session, input, _mode, context) => {
-      const turn = session.turn(context.turnId)
-      const second = inputText(input).includes('second')
-      turn.assistant([{ type: 'text', text: second ? 'second answer' : 'first answer' }], {
-        revertToken: second ? 'second-token' : 'first-token',
-      })
-      turn.end('completed')
-    }
-    let sessionId = ''
-    let firstUserId = ''
-    let expectedIds: string[] = []
-    const first = await mount(root, adapter)
-    try {
-      const summary = await first.ctx.agentHub.startAgent({ message: 'first', adapterId: 'fake', cwd: root })
-      sessionId = summary.sessionId
-      let changed = 0
-      first.ctx.on('agent-hub/agents-changed', (changedSessionId) => {
-        if (changedSessionId === sessionId) changed += 1
-      })
-      const agent = liveAgent(first.ctx, sessionId)
-      await agent.whenIdle()
-      changed = 0
-      agent.followup(userMessage('second'))
-      await agent.whenIdle()
-      expect(changed).toBeGreaterThan(0)
-      const events = await storedEvents(first.ctx, sessionId)
-      const firstUser = events.find(event => event.type === 'user/message' && eventText(event) === 'first')
-      const secondUser = events.find(event => event.type === 'user/message' && eventText(event) === 'second')
-      const firstAssistant = events.find(event => event.type === 'assistant/message' && eventText(event) === 'first answer')
-      const secondAssistant = events.find(event => event.type === 'assistant/message' && eventText(event) === 'second answer')
-      if (firstUser?.type !== 'user/message' || secondUser?.type !== 'user/message'
-        || firstAssistant?.type !== 'assistant/message' || secondAssistant?.type !== 'assistant/message') {
-        throw new Error('missing test messages')
-      }
-      firstUserId = String(firstUser.data.id)
-      expectedIds = [
-        String(firstAssistant.data.message.id),
-        String(secondUser.data.id),
-        String(secondAssistant.data.message.id),
-      ]
-      const openSpy = vi.spyOn(first.ctx.sessionData, 'open')
-      const live = await first.ctx.agentHub.getSessionState(sessionId)
-      expect(openSpy).not.toHaveBeenCalled()
-      openSpy.mockRestore()
-      expect(live.revertableMessageIds).toHaveLength(3)
-      expect(live.revertableMessageIds).toEqual(expect.arrayContaining(expectedIds))
-      expect(live.revertableMessageIds).not.toContain(firstUserId)
-    } finally {
-      await first.ctx.fiber.dispose()
-    }
-    const second = await mount(root, adapter)
-    try {
-      const cold = await second.ctx.agentHub.getSessionState(sessionId)
-      expect(cold.status).toBe('cold')
-      expect(cold.revertableMessageIds).toHaveLength(3)
-      expect(cold.revertableMessageIds).toEqual(expect.arrayContaining(expectedIds))
-      expect(cold.revertableMessageIds).not.toContain(firstUserId)
-    } finally {
-      await second.ctx.fiber.dispose()
-    }
-  })
-
   it('restores stored hub session data through createFromData restore mode', async () => {
     const root = await workspaceDir()
     const cwd = await workspaceDir()
     const first = await mount(root, new FakeAdapter())
     let sessionId = ''
     try {
-      const summary = await first.ctx.agentHub.startAgent({ message: 'start', adapterId: 'fake', cwd })
+      const summary = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd } })
       sessionId = summary.sessionId
     } finally {
       await first.ctx.fiber.dispose()
@@ -621,17 +554,77 @@ describe('agent hub: agent hub 会话生命周期', () => {
     }
     const second = await mount(root, adapter)
     try {
-      const data = await second.ctx.sessionData.open(brandString<SessionId>(sessionId), { mode: 'write' })
-      await expect(second.ctx.agents.createFromData(data, { mode: 'create' }))
+      const rejected = await second.ctx.sessionData.open(brandString<SessionId>(sessionId), { mode: 'write' })
+      await expect(second.ctx.agents.createFromData(rejected, { mode: 'create' }))
         .rejects.toThrow(/must fork through hub_start_agent/)
+      // 拒绝交接时必须关闭 data，原句柄不能再写入。
+      rejected.append([{
+        seq: SessionSeq(999), time: Date.now(), type: 'session/title',
+        data: { title: 'closed', messageSeqs: [], source: { kind: 'user' } },
+      }])
+      await expect(rejected.flush()).rejects.toThrow()
+      const data = await second.ctx.sessionData.open(brandString<SessionId>(sessionId), { mode: 'write' })
       const handle = await second.ctx.agents.createFromData(data, { mode: 'restore' })
       expect(handle.agent.session.header.id).toBe(sessionId)
       const events = recordEvents(second.ctx)
       handle.agent.followup(userMessage('restored prompt'))
       await handle.agent.whenIdle()
       expect(adapter.launches).toHaveLength(1)
-      expect(adapter.launches[0]?.origin).toEqual({ kind: 'resume' })
+      expect(adapter.launches[0]?.origin).toEqual({ kind: 'create' })
       expect(events.some(event => event.type === 'assistant/message' && eventText(event) === 'restored answer')).toBe(true)
+    } finally {
+      await second.ctx.fiber.dispose()
+    }
+  })
+
+  it('closes data when createFromData restore validation fails', async () => {
+    const root = await workspaceDir()
+    await withCtx(await mount(root, new FakeAdapter()), async (ctx) => {
+      const id = brandString<SessionId>('hub-unrecorded-restore')
+      const data = await ctx.sessionData.create(id, { cwd: root })
+      await expect(ctx.agents.createFromData(data, { mode: 'restore' }))
+        .rejects.toThrow(/Agent Hub session data has no session record/)
+      data.append([{
+        seq: SessionSeq(999), time: Date.now(), type: 'session/title',
+        data: { title: 'closed', messageSeqs: [], source: { kind: 'user' } },
+      }])
+      await expect(data.flush()).rejects.toThrow()
+    })
+  })
+
+  it('cold-restores a blank origin-new adapter session with create origin and requires resume after a step', async () => {
+    const root = await workspaceDir()
+    const cwd = await workspaceDir()
+    const firstAdapter = new FakeAdapter()
+    firstAdapter.capabilities = { ...firstAdapter.capabilities, resume: false }
+    firstAdapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    let blankId = ''
+    let startedId = ''
+    const first = await mount(root, firstAdapter)
+    try {
+      const checkout = await createCheckoutFixture(first.ctx, { path: cwd })
+      const blank = await first.ctx.agentHub.startBlankAgent({ checkoutId: checkout.id, adapterId: 'fake' })
+      blankId = blank.sessionId
+      const started = await first.ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'checkout', checkoutId: checkout.id },
+        message: 'started',
+      })
+      startedId = started.sessionId
+      await liveAgent(first.ctx, startedId).whenIdle()
+    } finally {
+      await first.ctx.fiber.dispose()
+    }
+    const secondAdapter = new FakeAdapter()
+    secondAdapter.capabilities = { ...secondAdapter.capabilities, resume: false }
+    secondAdapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    const second = await mount(root, secondAdapter)
+    try {
+      const handle = await second.ctx.agents.resume({ resumeSessionId: brandString<SessionId>(blankId) })
+      expect(secondAdapter.launches.at(-1)?.origin).toEqual({ kind: 'create' })
+      await handle.agent.whenIdle()
+      await expect(second.ctx.agents.resume({ resumeSessionId: brandString<SessionId>(startedId) }))
+        .rejects.toThrow(/does not support resuming/)
     } finally {
       await second.ctx.fiber.dispose()
     }
@@ -643,7 +636,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     const first = await mount(root, new FakeAdapter())
     let sessionId = ''
     try {
-      const summary = await first.ctx.agentHub.startAgent({ message: 'start', adapterId: 'fake', cwd })
+      const summary = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd } })
       sessionId = summary.sessionId
     } finally {
       await first.ctx.fiber.dispose()
@@ -744,7 +737,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       const summary = await first.ctx.agentHub.importSession({
         adapterId: 'fake',
         persistence,
-        cwd: root,
+        target: { kind: 'directory', cwd: root },
         title: 'Imported native title',
       })
       sessionId = summary.sessionId
@@ -820,7 +813,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     const persistence: HarnessPersistence = { version: 1, data: { native: 'empty' } }
     const first = await mount(root, new FakeAdapter())
     try {
-      await expect(first.ctx.agentHub.importSession({ adapterId: 'fake', persistence, cwd: root }))
+      await expect(first.ctx.agentHub.importSession({ adapterId: 'fake', persistence, target: { kind: 'directory', cwd: root } }))
         .rejects.toThrow(/does not support reading native history during import/)
     } finally {
       await first.ctx.fiber.dispose()
@@ -830,7 +823,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     adapter.readHistoryImpl = async () => []
     const second = await mount(root, adapter)
     try {
-      await expect(second.ctx.agentHub.importSession({ adapterId: 'fake', persistence, cwd: root }))
+      await expect(second.ctx.agentHub.importSession({ adapterId: 'fake', persistence, target: { kind: 'directory', cwd: root } }))
         .rejects.toThrow(/empty/)
     } finally {
       await second.ctx.fiber.dispose()
@@ -849,7 +842,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       completeTurn(session, context, 'archivable')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const summary = await ctx.agentHub.startAgent({ message: 'archive', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'archive', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       await ctx.parallel('workspace/session-archived', { sessionId: brandString<SessionId>(summary.sessionId) })
       expect(adapter.archiveCalls).toEqual([persistence])
@@ -872,7 +865,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     const first = await mount(root, adapter)
     let sessionId = ''
     try {
-      const summary = await first.ctx.agentHub.startAgent({ message: 'archive', adapterId: 'fake', cwd: root })
+      const summary = await first.ctx.agentHub.startAgent({ message: 'archive', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       sessionId = summary.sessionId
       await liveAgent(first.ctx, sessionId).whenIdle()
     } finally {
@@ -889,6 +882,118 @@ describe('agent hub: agent hub 会话生命周期', () => {
         failure = error
       }
       expect(errorChain(failure)).toMatch(/is not registered/)
+    } finally {
+      await second.ctx.fiber.dispose()
+    }
+  })
+
+  it('keeps stored hub sessions without SQLite records inside the Hub routing error path', async () => {
+    const root = await workspaceDir()
+    const cwd = await workspaceDir()
+    const orphanId = brandString<SessionId>('hub-orphan-route')
+    let nativeForkCalls = 0
+    const { ctx } = await mount(root, undefined, {
+      prepare: async (prepareCtx) => {
+        const handle = await prepareCtx.agents.create({
+          sessionId: orphanId,
+          meta: { cwd },
+        })
+        handle.agent.session.append('turn/start', { turn: 1 })
+        handle.agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+        await handle.dispose()
+        await prepareCtx.sessionPersistence.flush()
+        provideSessionController(prepareCtx, {
+          fork: async () => {
+            nativeForkCalls += 1
+            throw new Error('original fork must not be reached')
+          },
+        })
+      },
+    })
+    try {
+      expect(ctx.agents.get(orphanId)).toBeUndefined()
+      await expect(ctx.agents.resume({ resumeSessionId: orphanId }))
+        .rejects.toThrow(/no Agent Hub record/)
+      expect(ctx.agents.get(orphanId)).toBeUndefined()
+      const controller = ctx.get('sessionController') as {
+        fork: (request: { sessionId: SessionId }) => Promise<{ sessionId: SessionId }>
+      } | undefined
+      if (controller === undefined) throw new Error('missing session controller')
+      await expect(controller.fork({ sessionId: orphanId }))
+        .rejects.toThrow(/not an Agent Hub Session/)
+      expect(nativeForkCalls).toBe(0)
+      expect(ctx.agents.get(orphanId)).toBeUndefined()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('rejects native creation and resume of reserved hub session ids', async () => {
+    const root = await workspaceDir()
+    const cwd = await workspaceDir()
+    await withCtx(await mount(root, new FakeAdapter()), async (ctx) => {
+      const reserved = brandString<SessionId>('hub-fake-native')
+      await expect(ctx.agents.create({ sessionId: reserved, meta: { cwd } }))
+        .rejects.toThrow(/must be started through the agent hub service/)
+
+      const createdData = await ctx.sessionData.create(reserved, { cwd })
+      await expect(ctx.agents.createFromData(createdData, { mode: 'create' }))
+        .rejects.toThrow(/Agent Hub session data has no session record/)
+      createdData.append([{
+        seq: SessionSeq(999), time: Date.now(), type: 'session/title',
+        data: { title: 'closed', messageSeqs: [], source: { kind: 'user' } },
+      }])
+      await expect(createdData.flush()).rejects.toThrow()
+
+      await expect(ctx.agents.resume({ resumeSessionId: reserved }))
+        .rejects.toThrow(/has no Agent Hub record|not found/)
+      expect(ctx.agents.get(reserved)).toBeUndefined()
+    })
+  })
+
+  it('deduplicates concurrent cold-session resume calls through the registry', async () => {
+    const root = await workspaceDir()
+    const cwd = await workspaceDir()
+    const firstAdapter = new FakeAdapter()
+    firstAdapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    const first = await mount(root, firstAdapter)
+    let sessionId = ''
+    try {
+      const summary = await first.ctx.agentHub.startAgent({
+        message: 'resume me',
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'directory', cwd },
+      })
+      sessionId = summary.sessionId
+      await liveAgent(first.ctx, sessionId).whenIdle()
+    } finally {
+      await first.ctx.fiber.dispose()
+    }
+    const secondAdapter = new FakeAdapter()
+    secondAdapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const originalOpen = secondAdapter.openSession.bind(secondAdapter)
+    secondAdapter.openSession = async launch => {
+      if (launch.origin.kind === 'resume') {
+        entered.resolve()
+        await gate.promise
+      }
+      return await originalOpen(launch)
+    }
+    const second = await mount(root, secondAdapter)
+    try {
+      const id = brandString<SessionId>(sessionId)
+      const firstResume = second.ctx.agents.resume({ resumeSessionId: id })
+      await entered.promise
+      const secondResume = second.ctx.agents.resume({ resumeSessionId: id })
+      await nextTick()
+      gate.resolve()
+      const [left, right] = await Promise.all([firstResume, secondResume])
+      expect(left).toBe(right)
+      expect(left.agent).toBe(second.ctx.agents.get(id))
+      expect(secondAdapter.launches.filter(launch => launch.origin.kind === 'resume')).toHaveLength(1)
+      await expect(second.ctx.agents.resume({ resumeSessionId: id })).rejects.toThrow(/already running/)
     } finally {
       await second.ctx.fiber.dispose()
     }

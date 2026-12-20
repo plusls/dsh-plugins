@@ -31,6 +31,7 @@ export interface WorkspaceRegistryLike {
   }) => Promise<void>
   unarchiveSession: (sessionId: import('@deepseek-ai/dsh-session').SessionId) => Promise<void>
   create: (path: string) => Promise<WorkspaceLike>
+  get?: (id: import('@deepseek-ai/dsh-workspace').WorkspaceId) => WorkspaceLike | undefined
   list: () => readonly WorkspaceLike[]
   resolveByPath: (path: string) => Promise<WorkspaceLike | undefined>
 }
@@ -75,4 +76,47 @@ export interface SessionForkValueLike {
 export function isSessionControllerLike(value: unknown): value is SessionControllerLike {
   return typeof value === 'object' && value !== null
     && 'create' in value && typeof value.create === 'function'
+}
+
+/** DSH Session Controller 的 prompt 入口子集；Hub 用它拦截草稿会话的首条消息。 */
+export type DraftPromptContentPart =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image'; readonly mediaType: string; readonly data: string; readonly name?: string }
+  | { readonly type: 'file'; readonly receiptId: string }
+
+export interface DraftPromptRequest {
+  readonly requestId: string
+  readonly sessionId: import('@deepseek-ai/dsh-session').SessionId
+  readonly mode: 'queue' | 'steer'
+  readonly content: readonly DraftPromptContentPart[]
+  readonly clientTimeZone?: string
+}
+
+export interface PromptableSessionController {
+  prompt?: (request: DraftPromptRequest, signal: AbortSignal) => Promise<{ readonly accepted: true }>
+}
+
+export type StagedAttachmentLike =
+  | { readonly type: 'file'; readonly attachment: import('@deepseek-ai/dsh-attachment/types').FileAttachmentRef }
+  | {
+    readonly type: 'image'
+    readonly attachment: import('@deepseek-ai/dsh-attachment/types').ImageAttachmentRef
+    readonly encodedBytes: number
+  }
+
+export interface FileUploadsLike {
+  resolve: (agent: { readonly session: unknown }, receiptId: string) => StagedAttachmentLike | undefined
+  bindPrompt: (
+    agent: { readonly session: unknown },
+    receiptIds: readonly string[],
+    requestId: string,
+  ) => { commit: () => void; [Symbol.dispose]: () => void }
+  retirePrompt: (agent: { readonly session: unknown }, requestId: string) => void
+}
+
+export function isFileUploadsLike(value: unknown): value is FileUploadsLike {
+  return typeof value === 'object' && value !== null
+    && 'resolve' in value && typeof value.resolve === 'function'
+    && 'bindPrompt' in value && typeof value.bindPrompt === 'function'
+    && 'retirePrompt' in value && typeof value.retirePrompt === 'function'
 }

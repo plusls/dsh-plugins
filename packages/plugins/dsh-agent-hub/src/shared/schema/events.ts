@@ -2,31 +2,34 @@
 
 import { z } from 'zod'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
-import { contentBlocksSchema, isRecord, nonEmptyStringSchema, nonNullJsonValueSchema } from './common.ts'
+import { contentBlocksSchema, nonEmptyStringSchema, nonNullJsonValueSchema } from './common.ts'
 import { sessionInfoSchema } from './adapter.ts'
 import { adapterCustomTimelineEntrySchema } from './timeline.ts'
 import { externalToolCallSchema, externalToolResultSchema } from './external-tools.ts'
 
-const errorSchema = z.strictObject({
-  message: z.string(),
-  code: z.string().optional(),
+export const errorSchema = z.strictObject({
+  message: nonEmptyStringSchema,
+  /** code 为 null 表示外部未提供错误码。 */
+  code: nonEmptyStringSchema.nullable(),
 })
 
-function isCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-}
+const tokenCountSchema = z.number().finite().nonnegative()
 
-function isTokenUsage(value: unknown): value is TokenUsage {
-  if (!isRecord(value)) return false
-  if (!isCount(value.inputTokens) || !isCount(value.outputTokens)) return false
-  for (const key of ['totalTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']) {
-    const field = value[key]
-    if (field !== undefined && !isCount(field)) return false
-  }
-  return true
-}
-
-const tokenUsageSchema = z.custom<TokenUsage>(isTokenUsage, { message: 'invalid token usage' })
+const tokenUsageSchema = z.strictObject({
+  inputTokens: tokenCountSchema,
+  outputTokens: tokenCountSchema,
+  totalTokens: tokenCountSchema.optional(),
+  cacheReadTokens: tokenCountSchema.optional(),
+  cacheWriteTokens: tokenCountSchema.optional(),
+  reasoningTokens: tokenCountSchema.optional(),
+}).transform((usage): TokenUsage => ({
+  inputTokens: usage.inputTokens,
+  outputTokens: usage.outputTokens,
+  ...usage.totalTokens === undefined ? {} : { totalTokens: usage.totalTokens },
+  ...usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: usage.cacheReadTokens },
+  ...usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: usage.cacheWriteTokens },
+  ...usage.reasoningTokens === undefined ? {} : { reasoningTokens: usage.reasoningTokens },
+}))
 
 const assistantEventSchema = z.strictObject({
   type: z.literal('assistant'),
@@ -71,12 +74,34 @@ const cwdEventSchema = z.strictObject({ type: z.literal('cwd'), cwd: nonEmptyStr
 export const turnEndReasonSchema = z.enum(['completed', 'aborted', 'error', 'max-tokens', 'refusal'])
 export type HarnessTurnEndReason = z.infer<typeof turnEndReasonSchema>
 
-const turnEndEventSchema = z.strictObject({
+const turnEndFields = {
   type: z.literal('turn-end'),
   turnId: nonEmptyStringSchema,
-  reason: turnEndReasonSchema,
-  error: errorSchema.optional(),
-})
+} as const
+
+const turnEndEventSchema = z.discriminatedUnion('reason', [
+  z.strictObject({
+    ...turnEndFields,
+    reason: z.literal('error'),
+    error: errorSchema,
+  }),
+  z.strictObject({
+    ...turnEndFields,
+    reason: z.literal('completed'),
+  }),
+  z.strictObject({
+    ...turnEndFields,
+    reason: z.literal('aborted'),
+  }),
+  z.strictObject({
+    ...turnEndFields,
+    reason: z.literal('max-tokens'),
+  }),
+  z.strictObject({
+    ...turnEndFields,
+    reason: z.literal('refusal'),
+  }),
+])
 
 const fatalEventSchema = z.strictObject({
   type: z.literal('fatal'),

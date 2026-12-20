@@ -15,6 +15,7 @@
     "tests/client-attention.test.ts",
     "tests/client-tree.test.ts",
     "tests/client-session-store.test.ts",
+    "tests/client-draft-send.test.ts",
     "tests/external-tool-renderers.test.ts"
   ]
 }

@@ -10,9 +10,15 @@ import { AgentHubService as AgentHubServiceImpl } from './service.ts'
 export * from '../shared/contract.ts'
 export * from './shared-skill.ts'
 export type {
+  AdapterStartHubAgentOptions,
   AgentHubService,
   DescribeCatalogOptions,
+  DshStartHubAgentOptions,
   HubAgentSummary,
+  HubLiveAgentSummary,
+  HubTargetLocation,
+  SessionRuntime,
+  SessionRuntimeTarget,
   StartHubAgentOptions,
 } from './public-service.ts'
 

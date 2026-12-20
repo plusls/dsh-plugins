@@ -310,6 +310,48 @@ describe('unified timeline conversation definition records', () => {
     expect(() => updateTimelineRecord(started, { ...resultRecord, kindVersion: 2 })).toThrow()
   })
 
+  it('accepts adapter_custom external tool calls and results without kindVersion', () => {
+    const customCall = {
+      timelineVersion: 1,
+      type: 'external-tool-call',
+      id: 'custom-1',
+      kind: 'adapter_custom',
+      adapterCustomKindVersion: 2,
+      name: 'generate_image',
+      data: { prompt: 'cat' },
+    }
+    const customResult = {
+      timelineVersion: 1,
+      type: 'external-tool-result',
+      id: 'custom-1',
+      kind: 'adapter_custom',
+      adapterCustomKindVersion: 2,
+      outcome: { status: 'completed', output: 'done', error: null, truncated: false },
+      data: { url: 'file://image.png' },
+    }
+    expect(matchTimelineRecord(TIMELINE_RECORD, customCall)).toEqual({ id: 'tool:custom-1', role: 'start' })
+    expect(matchTimelineRecord(TIMELINE_RECORD, customResult)).toEqual({ id: 'tool:custom-1', role: 'update' })
+    const started = startTimelineRecord(customCall)
+    expect(started).toEqual({
+      type: 'external-tool',
+      view: {
+        call: {
+          id: 'custom-1',
+          kind: 'adapter_custom',
+          adapterCustomKindVersion: 2,
+          name: 'generate_image',
+          data: { prompt: 'cat' },
+        },
+        result: null,
+      },
+    })
+    const finished = updateTimelineRecord(started, customResult)
+    if (finished.type !== 'external-tool') throw new Error('expected tool node')
+    expect(finished.view.result?.outcome).toEqual(customResult.outcome)
+    expect(() => updateTimelineRecord(started, { ...customResult, adapterCustomKindVersion: 3 }))
+      .toThrow(/kind or version/)
+  })
+
   it('updates adapter_custom events by id and rejects kind or id changes', () => {
     const started = startTimelineRecord(adapterEvent)
     expect(started).toEqual({

@@ -22,6 +22,7 @@ import {
   type HarnessAdapter,
   type HarnessCapabilities,
   type HarnessConfigState,
+  type HarnessCreateOrigin,
   type HarnessLaunchConfig,
   type HarnessLaunchOrigin,
   type HarnessPersistence,
@@ -32,12 +33,21 @@ import type { CheckoutRecord, SessionAdapterConfig, StoredSessionRecord } from '
 import type { HubRelations } from './relations.ts'
 import type { LiveAgentPublisher } from './live-agent-publisher.ts'
 import type { CheckoutManager } from './checkout-manager.ts'
-import type { HubReplaceBlankRuntimePayload } from '../shared/schema/hub.ts'
-import type { HubAgentSummary } from '../shared/schema/hub.ts'
-import type { HubActiveTurnBehavior } from './tool-views.ts'
+import type { HubAgentSummary, HubLiveAgentSummary } from '../shared/schema/hub.ts'
+import type { SessionRuntime } from '../shared/schema/session-runtime.ts'
+import { titleOfEvents, type HubActiveTurnBehavior } from './tool-views.ts'
+import { sessionRuntimeOfRecord } from './session-runtime.ts'
 import type { ServiceCallOptions } from './public-service.ts'
 
-export type StartHubAgentOptions = import('../shared/schema/hub.ts').HubStartAgentPayload & ServiceCallOptions
+type StartHubAgentPayload = import('../shared/schema/hub.ts').HubStartAgentPayload
+
+export type DshStartHubAgentOptions = Extract<StartHubAgentPayload, { runtime: { kind: 'dsh' } }> & ServiceCallOptions
+export type AdapterStartHubAgentOptions = Extract<StartHubAgentPayload, { runtime: { kind: 'adapter' } }> & ServiceCallOptions
+export type StartHubAgentOptions = DshStartHubAgentOptions | AdapterStartHubAgentOptions
+
+export function isDshStartAgentOptions(options: StartHubAgentOptions): options is DshStartHubAgentOptions {
+  return options.runtime.kind === 'dsh'
+}
 
 /** 在已有 Checkout 中创建一个尚无首条消息的 Hub Session。 */
 export interface StartBlankHubAgentOptions {
@@ -51,12 +61,6 @@ export interface StartBlankHubAgentOptions {
   readonly reasoningEffort?: string
   readonly agentPreset?: string
   readonly config?: HarnessLaunchConfig
-  readonly signal?: AbortSignal
-}
-
-/** 在首条消息发送前，把 Checkout 中的 blank Session 切换到另一种运行时。 */
-export type ReplaceBlankRuntimeOptions = Omit<HubReplaceBlankRuntimePayload, 'sessionId'> & {
-  readonly sessionId: string
   readonly signal?: AbortSignal
 }
 
@@ -105,25 +109,39 @@ export interface RequestedSelection {
   readonly reasoningEffort?: string
 }
 
-export interface PublishParams {
-  readonly mode: 'create' | 'resume'
+interface PublishBaseParams {
   readonly data?: SessionData
   readonly sessionId: SessionId
   readonly adapter: HarnessAdapter
   readonly adapterInfo: RegisteredAdapterInfo
   readonly providerId: string
-  readonly requestedSelection?: RequestedSelection
   readonly baseOptions?: AgentOptions
+  readonly setup?: AgentSetup
+  readonly signal?: AbortSignal
+}
+
+export interface PublishCreateParams extends PublishBaseParams {
+  readonly mode: 'create'
+  readonly requestedSelection?: RequestedSelection
   readonly meta?: SessionHeaderMeta
-  readonly origin: HarnessLaunchOrigin
+  readonly origin: HarnessCreateOrigin
   readonly binding: HubCheckoutBinding
   readonly workingDirectory?: string
   readonly initialConfig?: SessionAdapterConfig
   readonly initialPersistence?: HarnessPersistence
+  readonly handshakePersistence?: HarnessPersistence
+  readonly beforeCommit?: () => Promise<void>
   readonly title?: string
-  readonly setup?: AgentSetup
-  readonly signal?: AbortSignal
 }
+
+export interface PublishResumeParams extends PublishBaseParams {
+  readonly mode: 'resume'
+  readonly checkoutId: string
+  /** 冷恢复按 origin、句柄与 step/start 选择的启动语义；省略时按 resume。 */
+  readonly launchOrigin?: HarnessLaunchOrigin
+}
+
+export type PublishParams = PublishCreateParams | PublishResumeParams
 
 export type HubHandle = AgentHandle & { readonly agent: HubAgent }
 
@@ -133,12 +151,14 @@ export interface PublishCreatedInput {
   readonly sessionId: SessionId
   readonly cwd: string
   readonly workingDirectory?: string | undefined
-  readonly origin: HarnessLaunchOrigin
+  readonly origin: HarnessCreateOrigin
   readonly presetId: string | undefined
   readonly config: HarnessLaunchConfig | undefined
   readonly requestedSelection?: RequestedSelection | undefined
   readonly data?: SessionData | undefined
   readonly initialPersistence?: HarnessPersistence | undefined
+  readonly handshakePersistence?: HarnessPersistence | undefined
+  readonly beforeCommit?: (() => Promise<void>) | undefined
   readonly title?: string | undefined
   readonly setup?: AgentSetup | undefined
   readonly signal?: AbortSignal | undefined
@@ -174,15 +194,40 @@ export function requireSessionCheckout(relations: HubRelations, sessionId: strin
 }
 
 /** 管理工具只有处理绑定了 Checkout 的会话；记录和 Checkout 必须同时存在。 */
+export interface ManagedSession {
+  readonly sessionId: string
+  readonly record: StoredSessionRecord
+  readonly checkout: CheckoutRecord
+  readonly runtime: SessionRuntime
+}
+
 export function requireManagedSession(
   relations: HubRelations,
   sessionId: string,
-): { readonly record: StoredSessionRecord; readonly checkout: CheckoutRecord } {
+): ManagedSession {
   const record = relations.sessionRecord(sessionId)
   if (record === undefined) throw new Error('session has no checkout binding: ' + sessionId)
   const checkout = relations.checkout(record.checkout_id)
   if (checkout === undefined) throw new Error('session checkout is missing: ' + sessionId)
-  return { record, checkout }
+  return { sessionId, record, checkout, runtime: sessionRuntimeOfRecord(record) }
+}
+
+export function hubLiveAgentSummaryOf(
+  hub: HubAgent,
+  relations: HubRelations,
+  createdBy: string | undefined,
+): HubLiveAgentSummary {
+  const model = hub.model.current()
+  return {
+    sessionId: String(hub.id),
+    adapterId: hub.adapterId,
+    checkoutId: requireSessionCheckout(relations, String(hub.id)).id,
+    status: hub.status,
+    title: titleOfEvents(hub.session.snapshotEvents()),
+    model: model?.model ?? null,
+    cwd: hub.currentWorkingDirectory(),
+    createdBy: createdBy ?? null,
+  }
 }
 
 export function hubAgentSummaryOf(
@@ -190,17 +235,7 @@ export function hubAgentSummaryOf(
   relations: HubRelations,
   createdBy: string | undefined,
 ): HubAgentSummary {
-  const cwd = hub.currentWorkingDirectory()
-  const model = hub.model.current()
-  return {
-    sessionId: String(hub.id),
-    adapterId: hub.adapterId,
-    checkoutId: requireSessionCheckout(relations, String(hub.id)).id,
-    status: hub.status,
-    ...model === undefined ? {} : { model: model.model },
-    ...cwd === undefined ? {} : { cwd },
-    ...createdBy === undefined ? {} : { createdBy },
-  }
+  return { runtime: 'adapter', ...hubLiveAgentSummaryOf(hub, relations, createdBy) }
 }
 
 export function recordedSelection(events: readonly SessionEvent[]): ModelSelection | undefined {
@@ -303,16 +338,16 @@ export function pathWithinWorkspace(workspacePath: string, path: string): boolea
 export function configRecord(config: HarnessLaunchConfig | undefined): SessionAdapterConfig | undefined {
   if (config === undefined) return undefined
   return {
+    mode: config.mode ?? null,
     providerOptions: config.providerOptions ?? {},
-    ...config.mode === undefined ? {} : { mode: config.mode },
   }
 }
 
 export function configView(record: SessionAdapterConfig, selection: ModelSelection): HarnessConfigState {
   return {
     model: selection.model,
-    ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
-    ...record.mode === undefined ? {} : { mode: record.mode },
+    reasoningEffort: selection.reasoningEffort ?? null,
+    mode: record.mode,
     providerOptions: record.providerOptions,
   }
 }

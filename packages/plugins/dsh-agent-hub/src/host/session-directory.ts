@@ -29,10 +29,19 @@ export function replaySessionDirectory(
 export function liveSessionDirectory<S extends SessionDirectoryView>(
   workingDirectory: WorkingDirectoryReader<S> | undefined,
   session: S,
+): string | null
+export function liveSessionDirectory<S extends SessionDirectoryView>(
+  workingDirectory: WorkingDirectoryReader<S> | undefined,
+  session: S,
+  fallback: string,
+): string
+export function liveSessionDirectory<S extends SessionDirectoryView>(
+  workingDirectory: WorkingDirectoryReader<S> | undefined,
+  session: S,
   fallback?: string,
-): string {
+): string | null {
   if (workingDirectory !== undefined) return workingDirectory.get(session)
-  return replaySessionDirectory(session.header.cwd, session.snapshotEvents()) ?? fallback ?? ''
+  return replaySessionDirectory(session.header.cwd, session.snapshotEvents()) ?? fallback ?? null
 }
 
 /** 读取任意已加载或冷会话的当前目录；live 且服务存在时用投影，否则用事件重放。 */

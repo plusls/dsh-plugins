@@ -4,12 +4,12 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionPanelSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import { Button, Checkbox, IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
 import { configureHubSession, type HubConfigChanges, type HubConfigControl, type HubSessionState } from './api.ts'
 import { ErrorBanner } from './ErrorBanner.tsx'
 import { SESSION_PANEL_STYLES } from './styles.ts'
 import { useHubSessionState } from './useHubSession.ts'
 import { errorText } from '../shared/error-text.ts'
+import { isHubAdapterSession, useHubStateSnapshot } from './hub-data.ts'
 
 export type HubSessionPanelProps =
   & PropsRuntime<'conversation.session.panel.section'>
@@ -41,7 +41,7 @@ function ConfigControl(props: ControlProps): ReactNode {
       </div>
     )
   }
-  const value = typeof current === 'string' ? current : control.defaultValue ?? ''
+  const value = typeof current === 'string' ? current : control.defaultValue ?? control.choices[0]?.value
   const id = 'ahb-harness-control-' + control.key
   return (
     <div className='ahb-harnessField'>
@@ -61,7 +61,8 @@ function ConfigControl(props: ControlProps): ReactNode {
 }
 export function AgentHubSessionPanel(props: HubSessionPanelProps): ReactNode {
   const { sessionId, t } = props
-  const isHubSession = sessionId.startsWith(HUB_SESSION_PREFIX)
+  const hubState = useHubStateSnapshot()
+  const isHubSession = isHubAdapterSession(hubState, sessionId)
   const { session, error, errorStatus, loading, refresh } = useHubSessionState(sessionId, isHubSession)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
@@ -70,8 +71,8 @@ export function AgentHubSessionPanel(props: HubSessionPanelProps): ReactNode {
     setActionError(undefined)
   }, [sessionId])
 
-  // 非 Hub Session 与缺少 Hub record 都以 400 返回，这类 section 直接隐藏。
-  if (!isHubSession || errorStatus === 400) return null
+  // 非 Hub Session 与缺少 Hub record 以 404 返回，这类 section 直接隐藏；其他错误显示横幅便于刷新重试。
+  if (!isHubSession || errorStatus === 404) return null
 
   const refreshNow = (): void => {
     setActionError(undefined)
@@ -95,8 +96,7 @@ export function AgentHubSessionPanel(props: HubSessionPanelProps): ReactNode {
   }
 
   const config = session.config
-  const catalog = session.catalog
-  const configurable = session.capabilities.configure && session.status !== 'cold' && catalog !== undefined
+  const configurable = session.status !== 'cold' && session.capabilities.configure
 
   const applyConfigure = async (changes: HubConfigChanges): Promise<void> => {
     setBusy(true)
@@ -117,7 +117,7 @@ export function AgentHubSessionPanel(props: HubSessionPanelProps): ReactNode {
     void applyConfigure({ providerOptions })
   }
 
-  const controls = catalog?.controls ?? []
+  const controls = session.status === 'cold' ? [] : session.catalog.controls
   return (
     <div className='ahb-harness'>
       <style>{SESSION_PANEL_STYLES}</style>

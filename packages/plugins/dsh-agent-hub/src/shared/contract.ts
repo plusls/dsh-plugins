@@ -60,7 +60,7 @@ import type {
   HarnessQuestionOption,
 } from './schema/interactions.ts'
 
-export const HARNESS_PROTOCOL_VERSION = 1
+export const HARNESS_PROTOCOL_VERSION = 2
 export const HARNESS_PROVIDER_PREFIX = 'agent-hub:'
 export const HUB_SESSION_PREFIX = 'hub-'
 export const ADAPTER_ID_PATTERN = /^[a-z][a-z0-9-]*$/
@@ -96,7 +96,6 @@ export const HARNESS_CAPABILITY_KEYS = [
   'history',
   'configure',
   'archive',
-  'outputSchema',
   'describeCatalog',
 ] as const
 
@@ -117,7 +116,6 @@ export const HOST_CAPABILITIES: HarnessCapabilityRequest = {
   history: true,
   configure: true,
   archive: true,
-  outputSchema: false,
   describeCatalog: true,
   inputs: ['text', 'image', 'file'],
 }
@@ -141,8 +139,7 @@ export function negotiateCapabilities(
     history: requested.history === true && host.history === true,
     configure: requested.configure === true && host.configure === true,
     archive: requested.archive === true && host.archive === true,
-    outputSchema: requested.outputSchema === true && host.outputSchema === true,
-    describeCatalog: requested.describeCatalog === true && host.describeCatalog === true,
+    describeCatalog: requested.describeCatalog && host.describeCatalog,
   }
   const hostInputs = host.inputs ?? ['text']
   const requestedInputs = requested.inputs ?? ['text']
@@ -151,7 +148,8 @@ export function negotiateCapabilities(
 }
 
 export interface HarnessPersistenceStore {
-  read: () => Promise<HarnessPersistence | undefined>
+  /** 返回 null 表示当前会话尚未保存过外部恢复句柄。 */
+  read: () => Promise<HarnessPersistence | null>
   write: (state: HarnessPersistence) => Promise<void>
 }
 
@@ -201,6 +199,9 @@ export type HarnessLaunchOrigin =
     readonly token: import('./schema/common.ts').JsonValue
   }
   | { readonly kind: 'import' }
+
+/** 新建会话可用的启动来源；resume 只用于恢复既有会话。 */
+export type HarnessCreateOrigin = Exclude<HarnessLaunchOrigin, { readonly kind: 'resume' }>
 
 export interface HarnessSendContext {
   /** Hub turn identity；后续 assistant、delta、timeline、turn-end 必须携带同一 id。 */
@@ -277,7 +278,8 @@ export interface HarnessAdapter {
   readonly id: string
   status: () => Promise<HarnessStatus>
   describe: () => Promise<HarnessAdapterInfo>
-  describeCatalog?: (request: HarnessCatalogRequest, signal: AbortSignal) => Promise<HarnessCatalogInfo>
+  /** 必备能力：创建会话前返回目录与默认配置，且不得留下持久化会话或恢复句柄。 */
+  describeCatalog: (request: HarnessCatalogRequest, signal: AbortSignal) => Promise<HarnessCatalogInfo>
   openSession: (launch: HarnessLaunch) => Promise<HarnessSession>
   listSessions?: (request: HarnessListSessionsRequest) => Promise<readonly HarnessSessionSummary[]>
   readHistory?: (persistence: HarnessPersistence) => Promise<readonly HarnessHistoryMessage[]>

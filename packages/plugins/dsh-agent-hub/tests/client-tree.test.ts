@@ -40,20 +40,20 @@ function hubWith(archivedCheckout: boolean) {
     checkouts: [
       {
         id: 'single', path: '/workspace', title: 'Single', kind: 'local', archived: false,
-        createdAt: 1, workspaceId: 'workspace', sessionIds: ['active'],
+        createdAt: 1, workspaceId: 'workspace', firstSessionId: 'active', sessionIds: ['active'],
       },
       {
         id: 'archived-only', path: '/workspace', title: 'Archived only', kind: 'local', archived: false,
-        createdAt: 2, workspaceId: 'workspace', sessionIds: ['archived'],
+        createdAt: 2, workspaceId: 'workspace', firstSessionId: 'archived', sessionIds: ['archived'],
       },
       {
         id: 'empty', path: '/workspace', title: 'Empty', kind: 'local', archived: false,
-        createdAt: 3, workspaceId: 'workspace', sessionIds: [],
+        createdAt: 3, workspaceId: 'workspace', firstSessionId: 'empty-session', sessionIds: [],
       },
       {
         id: 'archived-checkout', path: '/workspace', title: 'Archived checkout',
         kind: 'local', archived: archivedCheckout, createdAt: 4,
-        workspaceId: 'workspace', sessionIds: [],
+        workspaceId: 'workspace', firstSessionId: 'archived-checkout-session', sessionIds: [],
       },
     ],
   })
@@ -105,11 +105,11 @@ describe('buildSidebarTree', () => {
       checkouts: [
         {
           id: 'archived', path: '/hidden', title: 'Archived', kind: 'local',
-          archived: true, createdAt: 1, workspaceId: 'hidden', sessionIds: [],
+          archived: true, createdAt: 1, workspaceId: 'hidden', firstSessionId: 'archived-session', sessionIds: [],
         },
         {
           id: 'visible', path: '/workspace', title: 'Visible', kind: 'local',
-          archived: false, createdAt: 2, workspaceId: 'shown', sessionIds: [],
+          archived: false, createdAt: 2, workspaceId: 'shown', firstSessionId: 'visible-session', sessionIds: [],
         },
       ],
     })

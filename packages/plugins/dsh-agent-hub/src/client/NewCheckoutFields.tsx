@@ -4,8 +4,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { InputZone } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { Checkbox, Input } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { syncPendingCheckoutTitle } from './api.ts'
-import { pendingCheckoutOfSession, useHubData } from './hub-data.ts'
+import { syncDraftCheckoutTitle } from './draft-session.ts'
+import { draftOfSession, useHubData } from './hub-data.ts'
 import { NEW_CHECKOUT_STYLES } from './styles.ts'
 import { errorText } from '../shared/error-text.ts'
 
@@ -22,49 +22,50 @@ export function NewCheckoutFields(props: NewCheckoutFieldsProps): ReactNode {
   const workspaces = useWorkspaces(state => state)
   const sessionStatuses = useSessionStatus(state => state)
   const data = useHubData(sessions, workspaces, sessionStatuses)
-  const pending = pendingCheckoutOfSession(data.hub, sessionId)
+  const draft = draftOfSession(data.hub, sessionId)
+  const pendingCheckout = draft?.target.kind === 'new-checkout' ? draft.target : undefined
   const [followTitle, setFollowTitle] = useState(true)
   const [title, setTitle] = useState('')
   const [error, setError] = useState<string | undefined>(undefined)
   const initialized = useRef<string | undefined>(undefined)
 
   useEffect(() => {
-    if (pending === undefined) {
+    if (pendingCheckout === undefined) {
       initialized.current = undefined
       return
     }
     if (initialized.current === sessionId) return
     initialized.current = sessionId
-    if (pending.title !== null) {
+    if (pendingCheckout.checkoutTitle !== null) {
       setFollowTitle(false)
-      setTitle(pending.title)
+      setTitle(pendingCheckout.checkoutTitle)
     } else {
       setFollowTitle(true)
       setTitle('')
     }
-  }, [pending, sessionId])
+  }, [pendingCheckout, sessionId])
 
   const previousPhase = useRef(input.phase)
   useEffect(() => {
     const previous = previousPhase.current
     previousPhase.current = input.phase
-    if (pending === undefined) return
+    if (pendingCheckout === undefined) return
     if (previous !== 'plain' || input.phase === 'plain') return
     setError(undefined)
-    void syncPendingCheckoutTitle(sessionId, followTitle ? null : title).catch((caught: unknown) => {
+    void syncDraftCheckoutTitle(sessionId, followTitle ? null : title).catch((caught: unknown) => {
       setError(t('actionFailed') + ': ' + errorText(caught))
     })
-  }, [input.phase, pending, sessionId, followTitle, title, t])
+  }, [input.phase, pendingCheckout, sessionId, followTitle, title, t])
 
   const syncTitle = (nextFollow: boolean, nextTitle: string): void => {
-    if (pending === undefined) return
+    if (pendingCheckout === undefined) return
     setError(undefined)
-    void syncPendingCheckoutTitle(sessionId, nextFollow ? null : nextTitle).catch((caught: unknown) => {
+    void syncDraftCheckoutTitle(sessionId, nextFollow ? null : nextTitle).catch((caught: unknown) => {
       setError(t('actionFailed') + ': ' + errorText(caught))
     })
   }
 
-  if (pending === undefined || data.sessions.byId[sessionId]?.blank !== true) return null
+  if (pendingCheckout === undefined || data.sessions.byId[sessionId]?.blank !== true) return null
   return (
     <>
       <style>{NEW_CHECKOUT_STYLES}</style>

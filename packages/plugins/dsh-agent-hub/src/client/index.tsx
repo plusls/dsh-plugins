@@ -10,7 +10,7 @@ import type { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { createHubCheckoutSession } from './api.ts'
+import { beginHubDraftSession } from './api.ts'
 import { CheckoutArchiveOverlay, toggleCheckoutArchive } from './CheckoutArchiveDialog.tsx'
 import { CheckoutRenameOverlay, requestCheckoutRename } from './CheckoutRenameDialog.tsx'
 import { AgentHubIcon, AgentHubPage } from './Panel.tsx'
@@ -30,14 +30,16 @@ import {
 } from './WorkspaceDialogs.tsx'
 import { HubModelSelect } from './HubModelSelect.tsx'
 import { HubPermissionSelect } from './HubPermissionSelect.tsx'
-import { RuntimeSelect, type RuntimeSelectInjected } from './RuntimeSelect.tsx'
+import { RuntimeSelect } from './RuntimeSelect.tsx'
 import { HubWorkspacePicker } from './HeroWorkspaceChip.tsx'
 import { NewCheckoutFields } from './NewCheckoutFields.tsx'
 import {
   checkoutOfSession,
   currentHubState,
+  draftOfSession,
+  draftRuntimeIsAdapter,
+  isHubAdapterSession,
   installHubStateSync,
-  isHubSessionId,
   mainViewSessionId,
   mainViewSessionIds,
   subscribeHubStateSnapshot,
@@ -46,6 +48,8 @@ import { en, zh } from './locales.ts'
 import { TIMELINE_NODE_KIND } from './timeline.ts'
 import { MessageRevertAction, type MessageRevertActionInjected } from './MessageRevertAction.tsx'
 import { createMessageRevertController } from './message-revert.ts'
+import { installDraftSendBridge } from './dsh-compat/index.ts'
+import { installDraftCommandGuard } from './dsh-compat/draft-command-guard.ts'
 
 export {
   registerHarnessExternalToolRenderer,
@@ -77,6 +81,20 @@ export function apply(ctx: Context): void {
   const openSession = (sessionId: string): void => {
     uiWorkspace.openSession(brandString<SessionId>(sessionId))
   }
+  const openCommittedSession = (draftSessionId: string, sessionId: string): void => {
+    const current = mainViewSessionId(sessions.list.getSnapshot())
+    if (current !== draftSessionId) return
+    openSession(sessionId)
+  }
+  ctx.inject(['conversation'], (scope) => {
+    scope.effect(() => installDraftSendBridge(scope, openCommittedSession), 'agentHub:draftSendBridge')
+  })
+  ctx.inject(['commandUi'], (scope) => {
+    scope.effect(() => installDraftCommandGuard(
+      scope,
+      sessionId => draftRuntimeIsAdapter(currentHubState(), sessionId),
+    ), 'agentHub:draftCommandGuard')
+  })
   const revertController = createMessageRevertController({
     sessions,
     openSession,
@@ -103,7 +121,6 @@ export function apply(ctx: Context): void {
       openSession,
       hooks: { contextMenuOpener: contextMenus.opener },
       createWorkspace: input => workspaces.create(input),
-      startWorkspace: workspaceId => { uiWorkspace.startSession(workspaceId, { clearPreviousDraft: false }) },
       hasDirectoryFlow: () => slots.entries('sidebar.workspaces.directoryFlow').length > 0,
       subscribeDirectoryFlow: listener => slots.subscribe('sidebar.workspaces.directoryFlow', listener),
     }),
@@ -188,7 +205,7 @@ export function apply(ctx: Context): void {
           label: t('newSession'),
           failureLabel: t('actionFailed'),
           run: async () => {
-            const created = await createHubCheckoutSession(target.checkoutId)
+            const created = await beginHubDraftSession({ kind: 'existing-checkout', checkoutId: target.checkoutId })
             openSession(created.sessionId)
           },
         })
@@ -286,7 +303,6 @@ export function apply(ctx: Context): void {
     id: 'agent-hub-runtime',
     order: 10,
     locale: NS,
-    inject: (): RuntimeSelectInjected => ({ openSession }),
   }, RuntimeSelect))
   // Hub Session 的模型目录与权限模式都不在 DSH 原生控件中，主视图切到 Hub Session 时
   // 用更低 priority 占用对应槽；其他 Session 仍渲染原生选择器。
@@ -307,8 +323,11 @@ export function apply(ctx: Context): void {
     }
     const syncHubSeats = (): void => {
       const active = [...mainViewSessionIds(sessions.list.getSnapshot())][0]
-      const hub = active !== undefined && isHubSessionId(active)
-      if (hub) {
+      const state = currentHubState()
+      const hub = active !== undefined && isHubAdapterSession(state, active)
+      const draftAdapter = active !== undefined
+        && draftOfSession(state, active)?.runtime.kind === 'adapter'
+      if (hub || draftAdapter) {
         if (modelSeat === undefined) {
           modelSeat = slots.inject('conversation.input.model', () => slots.register({
             name: 'conversation.input.model',
@@ -323,6 +342,8 @@ export function apply(ctx: Context): void {
             locale: NS,
           }, HubPermissionSelect))
         }
+      }
+      if (hub) {
         if (userRevertSeat === undefined) {
           userRevertSeat = slots.inject('conversation.chat.user-actions', () => slots.register({
             name: 'conversation.chat.user-actions',
@@ -341,15 +362,33 @@ export function apply(ctx: Context): void {
             inject: revertInject,
           }, MessageRevertAction))
         }
-      } else if (modelSeat !== undefined || permissionSeat !== undefined
-        || userRevertSeat !== undefined || assistantRevertSeat !== undefined) {
-        closeSeats()
+      } else {
+        if (userRevertSeat !== undefined) {
+          userRevertSeat()
+          userRevertSeat = undefined
+        }
+        if (assistantRevertSeat !== undefined) {
+          assistantRevertSeat()
+          assistantRevertSeat = undefined
+        }
+      }
+      if (!hub && !draftAdapter) {
+        if (modelSeat !== undefined) {
+          modelSeat()
+          modelSeat = undefined
+        }
+        if (permissionSeat !== undefined) {
+          permissionSeat()
+          permissionSeat = undefined
+        }
       }
     }
     const unsubscribe = sessions.list.subscribe(syncHubSeats)
+    const unsubscribeHub = subscribeHubStateSnapshot(syncHubSeats)
     syncHubSeats()
     return () => {
       unsubscribe()
+      unsubscribeHub()
       closeSeats()
     }
   }, 'agentHub:hubComposerSeats')
@@ -364,7 +403,11 @@ export function apply(ctx: Context): void {
     const syncShadow = (): void => {
       const state = sessions.list.getSnapshot()
       const active = mainViewSessionId(state)
-      const bound = active !== undefined && checkoutOfSession(currentHubState(), active) !== undefined
+      const hub = currentHubState()
+      const bound = active !== undefined && (
+        checkoutOfSession(hub, active) !== undefined
+        || draftOfSession(hub, active)?.target.kind === 'existing-checkout'
+      )
       if (bound) {
         if (shadow === undefined) {
           shadow = slots.inject('conversation.hero.options', () => slots.register({

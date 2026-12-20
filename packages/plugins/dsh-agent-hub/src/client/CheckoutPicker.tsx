@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import { Input } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HubTargetLocation } from '../shared/schema/hub.ts'
 import type { HubCheckoutView } from './api.ts'
 import { checkoutDisplayTitle } from './hub-data.ts'
 
@@ -14,27 +15,28 @@ export type CheckoutSelection =
 
 export const EMPTY_CHECKOUT_SELECTION: CheckoutSelection = { mode: 'empty' }
 
+const CHECKOUT_PLACEHOLDER_VALUE = '__placeholder__'
 const NEW_CHECKOUT_VALUE = '__new__'
 const CHECKOUT_VALUE_PREFIX = 'checkout:'
 
-function selectable(checkouts: readonly HubCheckoutView[]): readonly HubCheckoutView[] {
+function selectableCheckouts(checkouts: readonly HubCheckoutView[]): readonly HubCheckoutView[] {
   return checkouts.filter(checkout => !checkout.archived)
 }
 
-/** 把当前选择转换为请求字段；选择无效时返回 undefined，让调用方禁用提交。 */
+/** 把当前选择转换为目标定位；选择无效时返回 null，让调用方禁用提交。 */
 export function checkoutSelectionPayload(
   selection: CheckoutSelection,
   checkouts: readonly HubCheckoutView[],
-): { readonly checkoutId: string } | { readonly cwd: string } | undefined {
+): HubTargetLocation | null {
   if (selection.mode === 'checkout') {
-    const usable = selectable(checkouts).some(checkout => checkout.id === selection.checkoutId)
-    return usable ? { checkoutId: selection.checkoutId } : undefined
+    const usable = selectableCheckouts(checkouts).some(checkout => checkout.id === selection.checkoutId)
+    return usable ? { kind: 'checkout', checkoutId: selection.checkoutId } : null
   }
   if (selection.mode === 'create') {
     const cwd = selection.cwd.trim()
-    return cwd === '' ? undefined : { cwd }
+    return cwd.length === 0 ? null : { kind: 'directory', cwd }
   }
-  return undefined
+  return null
 }
 
 interface CheckoutPickerProps {
@@ -48,13 +50,13 @@ interface CheckoutPickerProps {
 
 export function CheckoutPicker(props: CheckoutPickerProps): ReactNode {
   const { checkouts, sessions, selection, disabled, t, onChange } = props
-  const usable = selectable(checkouts)
+  const usable = selectableCheckouts(checkouts)
   const selectedValue = selection.mode === 'checkout'
     && usable.some(checkout => checkout.id === selection.checkoutId)
     ? CHECKOUT_VALUE_PREFIX + selection.checkoutId
     : selection.mode === 'create'
       ? NEW_CHECKOUT_VALUE
-      : ''
+      : CHECKOUT_PLACEHOLDER_VALUE
   const changeFromValue = (value: string): void => {
     if (value === NEW_CHECKOUT_VALUE) {
       onChange({ mode: 'create', cwd: '' })
@@ -72,7 +74,7 @@ export function CheckoutPicker(props: CheckoutPickerProps): ReactNode {
         <span>{t('checkout')}</span>
         <select className='ahb-select' value={selectedValue} disabled={disabled}
           onChange={(event) => { changeFromValue(event.currentTarget.value) }}>
-          <option value='' disabled>{t('selectCheckout')}</option>
+          <option value={CHECKOUT_PLACEHOLDER_VALUE} disabled>{t('selectCheckout')}</option>
           {usable.map(checkout => (
             <option key={checkout.id} value={CHECKOUT_VALUE_PREFIX + checkout.id}>
               {checkoutDisplayTitle(checkout, sessions)} ({checkout.path})

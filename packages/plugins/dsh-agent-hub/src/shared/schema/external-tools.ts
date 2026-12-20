@@ -182,15 +182,6 @@ export const externalToolResultSchema = z.union([
 ])
 export type ExternalToolResult = z.infer<typeof externalToolResultSchema>
 
-/** 结果必须和调用属于同一个 kind、同一版协议，才允许按 id 合并。 */
-export function externalToolResultMatchesCall(call: ExternalToolCall, result: ExternalToolResult): boolean {
-  if (call.kind === 'adapter_custom' || result.kind === 'adapter_custom') {
-    return call.kind === 'adapter_custom' && result.kind === 'adapter_custom'
-      && call.adapterCustomKindVersion === result.adapterCustomKindVersion
-  }
-  return call.kind === result.kind && call.kindVersion === result.kindVersion
-}
-
 const callRecordEnvelope = { timelineVersion: z.literal(1), type: z.literal('external-tool-call') }
 const resultRecordEnvelope = { timelineVersion: z.literal(1), type: z.literal('external-tool-result') }
 

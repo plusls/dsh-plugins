@@ -8,10 +8,8 @@ import type {
   HarnessConfigState,
   HarnessEvent,
   HarnessInput,
-  HarnessListSessionsRequest,
   HarnessMessage,
   HarnessMessageSource,
-  HarnessPersistence,
   HarnessProviderOptions,
   HarnessSessionInfo,
   HarnessSessionSummary,
@@ -24,14 +22,8 @@ import {
   providerOptionProblems,
   adapterInfoSchema,
   catalogInfoSchema,
-  catalogRequestSchema,
   catalogSnapshotSchema,
-  configChangesSchema,
-  inputSchema,
-  launchConfigSchema,
-  listSessionsRequestSchema,
   messageSourceSchema,
-  persistenceSchema,
   sessionInfoSchema,
   sessionSummariesSchema,
   statusSchema,
@@ -39,12 +31,11 @@ import {
   type HarnessActivity,
   type HarnessCatalog,
   type HarnessCatalogInfo,
-  type HarnessCatalogRequest,
 } from '../shared/schema/adapter.ts'
 import { harnessEventSchema } from '../shared/schema/events.ts'
 
 export interface RegisteredAdapterInfo extends Omit<HarnessAdapterInfo, 'capabilities'> {
-  readonly capabilities: HarnessCapabilities
+  readonly capabilities: HarnessCapabilities & { readonly describeCatalog: true }
 }
 
 export interface RegisteredAdapter {
@@ -84,9 +75,12 @@ export async function validateAdapter(adapter: HarnessAdapter): Promise<Register
     throw new TypeError('invalid harness adapter id: ' + JSON.stringify(adapter.id))
   }
   const status = validateStatus(await adapter.status())
-  const capabilities = negotiateCapabilities(rawInfo.capabilities)
+  const capabilities: RegisteredAdapterInfo['capabilities'] = {
+    ...negotiateCapabilities(rawInfo.capabilities),
+    describeCatalog: true,
+  }
   const info: RegisteredAdapterInfo = { ...rawInfo, capabilities }
-  requireAdapterMethod(adapter, capabilities.describeCatalog, 'describeCatalog')
+  requireAdapterMethod(adapter, true, 'describeCatalog')
   requireAdapterMethod(adapter, capabilities.listSessions, 'listSessions')
   requireAdapterMethod(adapter, capabilities.history, 'readHistory')
   requireAdapterMethod(adapter, capabilities.archive, 'archive')
@@ -98,23 +92,24 @@ export async function validateAdapter(adapter: HarnessAdapter): Promise<Register
 export function selectModel(
   catalog: HarnessCatalog,
   model: string | undefined,
-  reasoningEffort: string | undefined,
+  reasoningEffort: string | null | undefined,
 ): { model: string; reasoningEffort?: string } {
   if (catalog.models.length === 0) {
     if (model === undefined) throw new Error('harness session advertises no models')
-    return { model, ...reasoningEffort === undefined ? {} : { reasoningEffort } }
+    return { model, ...reasoningEffort === undefined || reasoningEffort === null ? {} : { reasoningEffort } }
   }
   const chosen = model === undefined ? catalog.models[0] : catalog.models.find(candidate => candidate.id === model)
   if (chosen === undefined) {
     const available = catalog.models.map(candidate => JSON.stringify(candidate.id)).join(', ')
     throw new Error('unknown harness model ' + JSON.stringify(model) + '; available: ' + (available.length === 0 ? 'none' : available))
   }
-  if (reasoningEffort !== undefined && !(chosen.reasoningEfforts ?? []).some(effort => effort.id === reasoningEffort)) {
+  if (reasoningEffort !== undefined && reasoningEffort !== null
+    && !(chosen.reasoningEfforts ?? []).some(effort => effort.id === reasoningEffort)) {
     const available = (chosen.reasoningEfforts ?? []).map(effort => JSON.stringify(effort.id)).join(', ')
     throw new Error('model ' + JSON.stringify(chosen.id) + ' does not advertise reasoning effort ' + JSON.stringify(reasoningEffort)
       + '; available: ' + (available.length === 0 ? 'none' : available))
   }
-  return { model: chosen.id, ...reasoningEffort === undefined ? {} : { reasoningEffort } }
+  return { model: chosen.id, ...reasoningEffort === undefined || reasoningEffort === null ? {} : { reasoningEffort } }
 }
 
 function validateProviderOptions(
@@ -150,40 +145,31 @@ export function validateConfigAgainstCatalog(
       throw new TypeError(subject + ': ' + message, { cause: error })
     }
   }
-  if (state.mode !== undefined && !catalog.modes.some(mode => mode.id === state.mode)) {
+  if (state.mode !== null && !catalog.modes.some(mode => mode.id === state.mode)) {
     throw new TypeError(subject + ': unknown harness mode ' + JSON.stringify(state.mode))
   }
   validateProviderOptions(state.providerOptions, catalog.controls, subject + '.providerOptions')
 }
 
-export function validateLaunchConfig(value: unknown): import('../shared/contract.ts').HarnessLaunchConfig {
-  return parseSchema(launchConfigSchema, value, 'launch config')
-}
-
-export function validateConfigChanges(catalog: HarnessCatalog, changes: unknown): HarnessConfigChanges {
-  const parsed = parseSchema(configChangesSchema, changes, 'config changes')
-  if (typeof parsed.mode === 'string' && !catalog.modes.some(mode => mode.id === parsed.mode)) {
+export function validateConfigChanges(catalog: HarnessCatalog, changes: HarnessConfigChanges): HarnessConfigChanges {
+  if (typeof changes.mode === 'string' && !catalog.modes.some(mode => mode.id === changes.mode)) {
     const available = catalog.modes.map(mode => JSON.stringify(mode.id)).join(', ')
-    throw new Error('unknown harness mode ' + JSON.stringify(parsed.mode) + '; available: ' + (available.length === 0 ? 'none' : available))
+    throw new Error('unknown harness mode ' + JSON.stringify(changes.mode) + '; available: ' + (available.length === 0 ? 'none' : available))
   }
-  if (parsed.providerOptions !== undefined) {
-    validateProviderOptions(parsed.providerOptions, catalog.controls, 'providerOptions')
+  if (changes.providerOptions !== undefined) {
+    validateProviderOptions(changes.providerOptions, catalog.controls, 'providerOptions')
   }
-  return parsed
+  return changes
 }
 
 export function validateInput(input: HarnessInput, capabilities: HarnessCapabilities): void {
-  const parsed = parseSchema(inputSchema, input, 'harness input')
-  if (parsed.type === 'command') {
+  if (input.type === 'command') {
     if (!capabilities.commands) throw new Error('adapter does not support commands')
-    validateContentBlocks(parsed.attachments, capabilities, 'command attachments')
+    validateContentBlocks(input.attachments, capabilities, 'command attachments')
     return
   }
-  for (const message of parsed.messages) {
+  for (const message of input.messages) {
     validateContentBlocks(message.content, capabilities, 'message')
-  }
-  if (parsed.outputSchema !== undefined && !capabilities.outputSchema) {
-    throw new Error('adapter does not support structured output')
   }
 }
 
@@ -251,10 +237,6 @@ export function validateCatalogSnapshot(value: unknown): CatalogSnapshot {
   return parseSchema(catalogSnapshotSchema, value, 'harness catalog')
 }
 
-export function validateCatalogRequest(value: unknown): HarnessCatalogRequest {
-  return parseSchema(catalogRequestSchema, value, 'harness catalog request')
-}
-
 export function validateCatalogInfo(value: unknown, capabilities: HarnessCapabilities): HarnessCatalogInfo {
   const parsed = parseSchema(catalogInfoSchema, value, 'harness catalog info')
   validateConfigAgainstCatalog(parsed.config, parsed.catalog, 'harness catalog info config')
@@ -270,14 +252,6 @@ export function validateCatalogInfo(value: unknown, capabilities: HarnessCapabil
 
 export function validateEvent(value: unknown): HarnessEvent {
   return parseSchema(harnessEventSchema, value, 'harness event')
-}
-
-export function validatePersistence(value: unknown): HarnessPersistence {
-  return parseSchema(persistenceSchema, value, 'harness persistence')
-}
-
-export function validateListSessionsRequest(value: unknown): HarnessListSessionsRequest {
-  return parseSchema(listSessionsRequestSchema, value, 'list sessions request')
 }
 
 export function validateSessionSummaries(value: unknown): readonly HarnessSessionSummary[] {

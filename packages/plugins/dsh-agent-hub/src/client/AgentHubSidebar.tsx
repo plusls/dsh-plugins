@@ -5,7 +5,7 @@ import type { InjectFace, PropsLocale, PropsRenderFactories, PropsRuntime, Trans
 import type { SidebarSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { UseContextMenu } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { DirectoryFlowOwnerProps } from '@deepseek-ai/dsh-client-ui-workspace/client'
-import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import {
   Button,
   HoverCard,
@@ -20,9 +20,9 @@ import {
   StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
-  beginHubPendingCheckout,
-  createHubCheckoutSession,
+  beginHubDraftSession,
   setHubCheckoutArchived,
+  type HubState,
   type HubWorkspaceView,
 } from './api.ts'
 import {
@@ -51,7 +51,6 @@ export interface AgentHubSidebarInjected {
   readonly openSession: (sessionId: string) => void
   readonly hooks: ContextMenuOpenerHooks
   readonly createWorkspace: (input: { path: string }) => Promise<WorkspaceView>
-  readonly startWorkspace: (workspaceId: WorkspaceId) => void
   readonly hasDirectoryFlow: () => boolean
   readonly subscribeDirectoryFlow: (listener: () => void) => () => void
 }
@@ -206,7 +205,6 @@ interface AttentionProps {
 
 interface AttentionRowProps {
   readonly entry: AttentionSessionView
-  readonly kind: 'waiting' | 'running'
   readonly checkoutLabel: string
   readonly now: number
   readonly t: TranslateNS<'agentHub'>
@@ -218,7 +216,7 @@ interface AttentionRowProps {
 
 function AttentionRow(props: AttentionRowProps): ReactNode {
   const {
-    entry, kind, checkoutLabel, now, t, openSession, useContextMenu, useContextMenuOpener,
+    entry, checkoutLabel, now, t, openSession, useContextMenu, useContextMenuOpener,
     renderFactorySlot,
   } = props
   const { getTriggerProps } = useContextMenu()
@@ -230,8 +228,8 @@ function AttentionRow(props: AttentionRowProps): ReactNode {
   })
   const triggerProps = getTriggerProps(target, undefined, menuOpener)
   const displayTitle = entry.title.length === 0 ? t('untitled') : entry.title
-  const statusLabel = kind === 'waiting' ? t(pendingKindLabel(entry.pendingInteraction ?? '')) : t('running')
-  const state: SessionState = kind === 'waiting' ? 'warning' : 'ongoing'
+  const statusLabel = entry.state === 'waiting' ? t(pendingKindLabel(entry.pendingInteraction)) : t('running')
+  const state: SessionState = entry.state === 'waiting' ? 'warning' : 'ongoing'
   const time = sessionTimeLabel(entry.updatedAt, now, t)
   const lines = [checkoutLabel, ...entry.adapterLabel === undefined ? [] : [entry.adapterLabel]]
   const row = (
@@ -243,7 +241,7 @@ function AttentionRow(props: AttentionRowProps): ReactNode {
           <span className='ahb-hubAttentionName'>{displayTitle}</span>
           <span className='ahb-hubAttentionMeta'>
             {lines.join(' · ')}
-            {' · '}{kind === 'waiting' ? statusLabel : time}
+            {' · '}{entry.state === 'waiting' ? statusLabel : time}
           </span>
         </span>
       </button>
@@ -289,7 +287,7 @@ function AttentionQueue(props: AttentionProps): ReactNode {
           <div className='ahb-hubAttentionBlock'>
             <div className='ahb-hubAttentionTitle'>{t('waitingCount', { n: attention.waiting.length })}</div>
             {attention.waiting.map(entry => (
-              <AttentionRow key={entry.id} entry={entry} kind='waiting' checkoutLabel={checkoutLabel(entry)} {...rowProps} />
+              <AttentionRow key={entry.id} entry={entry} checkoutLabel={checkoutLabel(entry)} {...rowProps} />
             ))}
           </div>
         )}
@@ -302,7 +300,7 @@ function AttentionQueue(props: AttentionProps): ReactNode {
             </button>
             {runningOpen
               ? attention.running.map(entry => (
-                <AttentionRow key={entry.id} entry={entry} kind='running' checkoutLabel={checkoutLabel(entry)} {...rowProps} />
+                <AttentionRow key={entry.id} entry={entry} checkoutLabel={checkoutLabel(entry)} {...rowProps} />
               ))
               : null}
           </div>
@@ -314,6 +312,7 @@ function AttentionQueue(props: AttentionProps): ReactNode {
 
 interface SidebarCheckoutProps {
   readonly group: CheckoutGroupView
+  readonly hub: HubState | undefined
   readonly t: TranslateNS<'agentHub'>
   readonly now: number
   readonly openSession: (sessionId: string) => void
@@ -337,7 +336,7 @@ function SidebarCheckout(props: SidebarCheckoutProps): ReactNode {
     setBusy(true)
     setError(undefined)
     try {
-      const created = await createHubCheckoutSession(checkout.id)
+      const created = await beginHubDraftSession({ kind: 'existing-checkout', checkoutId: checkout.id })
       openSession(created.sessionId)
     } catch (caught: unknown) {
       setError(t('createSessionFailed') + ': ' + (caught instanceof Error ? caught.message : String(caught)))
@@ -484,6 +483,7 @@ function CheckoutReactivateDialog(props: CheckoutReactivateDialogProps): ReactNo
 
 interface SidebarGroupProps {
   readonly workspace?: HubWorkspaceView | undefined
+  readonly hub: HubState | undefined
   readonly title: string
   readonly checkouts: readonly CheckoutGroupView[]
   readonly waitingCount: number
@@ -503,7 +503,7 @@ interface SidebarGroupProps {
 
 function SidebarGroup(props: SidebarGroupProps): ReactNode {
   const {
-    workspace, title, checkouts, waitingCount, runningCount, unreadCount, failedCount, expanded,
+    workspace, hub, title, checkouts, waitingCount, runningCount, unreadCount, failedCount, expanded,
     t, now, onToggle, openSession, useContextMenu, useContextMenuOpener, renderFactorySlot, showArchived,
   } = props
   const [busy, setBusy] = useState(false)
@@ -528,7 +528,7 @@ function SidebarGroup(props: SidebarGroupProps): ReactNode {
     setBusy(true)
     setError(undefined)
     try {
-      const created = await beginHubPendingCheckout(workspace.id)
+      const created = await beginHubDraftSession({ kind: 'new-checkout', workspaceId: workspace.id })
       openSession(created.sessionId)
     } catch (caught: unknown) {
       setError(t('beginCheckoutFailed') + ': ' + (caught instanceof Error ? caught.message : String(caught)))
@@ -600,7 +600,7 @@ function SidebarGroup(props: SidebarGroupProps): ReactNode {
         : (
           <>
             {checkouts.map(group => (
-              <SidebarCheckout key={group.checkout.id} group={group} t={t} openSession={openSession}
+              <SidebarCheckout key={group.checkout.id} group={group} hub={hub} t={t} openSession={openSession}
                 now={now} useContextMenu={useContextMenu} useContextMenuOpener={useContextMenuOpener}
                 renderFactorySlot={renderFactorySlot} showArchived={showArchived} />
             ))}
@@ -620,7 +620,7 @@ function AgentHubSidebarContent(props: AgentHubSidebarProps): ReactNode {
   const {
     t, openSession, useContextMenu, useContextMenuOpener, renderFactorySlot,
     useSessions, useSessionStatus, useWorkspaces,
-    createWorkspace, startWorkspace, hasDirectoryFlow, subscribeDirectoryFlow,
+    createWorkspace, hasDirectoryFlow, subscribeDirectoryFlow,
   } = props
   const sessions = useSessions(state => state)
   const workspaces = useWorkspaces(state => state)
@@ -663,14 +663,20 @@ function AgentHubSidebarContent(props: AgentHubSidebarProps): ReactNode {
     busy: adopting,
     onPicked: (path) => {
       setAdopting(true)
-      void createWorkspace({ path }).then((workspace) => {
-        setFlowOpen(false)
-        startWorkspace(workspace.workspaceId)
-      }).catch((caught: unknown) => {
-        setFlowOpen(false)
-        setFolderError(caught instanceof Error ? caught.message : String(caught))
-        setFolderErrorOpen(true)
-      }).finally(() => { setAdopting(false) })
+      void (async () => {
+        try {
+          const workspace = await createWorkspace({ path })
+          setFlowOpen(false)
+          const created = await beginHubDraftSession({ kind: 'new-checkout', workspaceId: workspace.workspaceId })
+          openSession(created.sessionId)
+        } catch (caught: unknown) {
+          setFlowOpen(false)
+          setFolderError(caught instanceof Error ? caught.message : String(caught))
+          setFolderErrorOpen(true)
+        } finally {
+          setAdopting(false)
+        }
+      })()
     },
     onCancel: () => { setFlowOpen(false) },
     onError: (message) => {
@@ -764,6 +770,7 @@ function AgentHubSidebarContent(props: AgentHubSidebarProps): ReactNode {
                 <HoverCardGroup className='ahb-hubTree'>
                   {tree.workspaces.map(group => (
                     <SidebarGroup key={group.id} workspace={workspaceById.get(group.id)}
+                      hub={data.hub}
                       title={group.title}
                       checkouts={group.checkouts} waitingCount={group.waitingCount} runningCount={group.runningCount}
                       unreadCount={group.unreadCount} failedCount={group.failedCount}
@@ -775,7 +782,7 @@ function AgentHubSidebarContent(props: AgentHubSidebarProps): ReactNode {
                   {tree.ungrouped.length === 0
                     ? null
                     : (
-                      <SidebarGroup title={t('ungrouped')} checkouts={tree.ungrouped}
+                      <SidebarGroup title={t('ungrouped')} hub={data.hub} checkouts={tree.ungrouped}
                         waitingCount={tree.ungrouped.reduce((sum, group) => sum + group.waitingCount, 0)}
                         runningCount={tree.ungrouped.reduce((sum, group) => sum + group.runningCount, 0)}
                         unreadCount={tree.ungrouped.reduce((sum, group) => sum + group.unreadCount, 0)}

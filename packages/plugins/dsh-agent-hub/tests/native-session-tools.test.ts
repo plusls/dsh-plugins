@@ -1,6 +1,7 @@
 /** 绑定 Checkout 的原生 DSH 会话管理工具集成测试。 */
 
 import { afterEach, describe, expect, it } from 'vitest'
+import { createRequire } from 'node:module'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import SessionController from '@deepseek-ai/dsh-api-session-controller'
 import type { Context } from '@deepseek-ai/cordis'
@@ -13,6 +14,7 @@ import {
   cleanupRoots,
   liveAgent,
   mount,
+  provideWorkingDirectory,
   storedEvents,
   waitFor,
   workspaceDir,
@@ -23,6 +25,22 @@ import {
 afterEach(cleanupRoots)
 
 let toolCounter = 0
+const requireFromSessionController = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-api-session-controller'))
+const sessionQueryModule: unknown = requireFromSessionController('@deepseek-ai/dsh-session-query')
+function isSessionQueryErrorConstructor(value: unknown): value is new (message: string, code: string) => Error {
+  return typeof value === 'function'
+}
+function sessionQueryErrorConstructor(): new (message: string, code: string) => Error {
+  if (typeof sessionQueryModule !== 'object' || sessionQueryModule === null) {
+    throw new Error('session-query module has an unsupported shape')
+  }
+  const constructor = Reflect.get(sessionQueryModule, 'SessionQueryError')
+  if (!isSessionQueryErrorConstructor(constructor)) {
+    throw new Error('session-query module has no SessionQueryError')
+  }
+  return constructor
+}
+const SessionQueryError = sessionQueryErrorConstructor()
 
 class TestLlmAdapter extends LlmAdapter {
   readonly held: { readonly options: GenerateOptions; readonly release: () => void }[] = []
@@ -140,6 +158,11 @@ async function mountNativeFixture(options: FixtureOptions = {}): Promise<NativeF
         mount: async (agentCtx: unknown, id: string) => {
           presetMounts.push({ id, agentCtx })
         },
+        presetForSession: (session: {
+          readonly header: SessionHeader
+          snapshotEvents: () => readonly SessionEvent[]
+        }) => agentPresetOf(session.header, session.snapshotEvents()),
+        select: async () => {},
       })
       if (withController) {
         const resolvers = new Map<string, (sessionId: SessionId) => unknown>()
@@ -175,9 +198,16 @@ async function mountNativeFixture(options: FixtureOptions = {}): Promise<NativeF
               header = live.header
               events = live.snapshotEvents()
             } else {
-              const data = await prepareCtx.sessionData.open(sessionId, { mode: 'read' })
-              header = data.header
-              events = await data.readEvents()
+              try {
+                const data = await prepareCtx.sessionData.open(sessionId, { mode: 'read' })
+                header = data.header
+                events = await data.readEvents()
+              } catch {
+                throw new SessionQueryError(
+                  'session "' + String(sessionId) + '" not found',
+                  'SESSION_QUERY_SESSION_NOT_FOUND',
+                )
+              }
             }
             return {
               header,
@@ -195,12 +225,10 @@ async function mountNativeFixture(options: FixtureOptions = {}): Promise<NativeF
           resolve: async (path: string) => path,
           processPath: (path: string) => path,
         })
-        prepareCtx.provide('workingDirectory', {
-          defaultDirectory: cwd,
-          get: (session: { readonly header: { readonly cwd?: string } }) => session.header.cwd ?? cwd,
-          ensure: async (agent: { readonly session: { readonly header: { readonly cwd?: string } } }) =>
-            agent.session.header.cwd ?? cwd,
-          set: async () => {},
+        provideWorkingDirectory(prepareCtx, {
+          fallback: cwd,
+          includeDefaultDirectory: true,
+          includeEnsure: true,
         })
         await prepareCtx.plugin(SessionController, {})
       }
@@ -324,11 +352,12 @@ describe('native session management tools', () => {
       const state = expectRecord(await callHubTool(fixture.ctx, 'hub_session_state', { sessionId: fixture.sessionId }))
       expect(state).toMatchObject({
         sessionId: fixture.sessionId,
+        runtime: 'dsh',
         adapterId: null,
         checkoutId: fixture.checkoutId,
         status: 'idle',
         archived: false,
-        config: { model: 'model-1', mode: 'workspace-write', providerOptions: {} },
+        config: { model: 'model-1', reasoningEffort: null, mode: 'workspace-write' },
       })
 
       const configured = expectRecord(await callHubTool(fixture.ctx, 'hub_configure_agent', {
@@ -349,7 +378,6 @@ describe('native session management tools', () => {
           model: 'model-2',
           reasoningEffort: 'high',
           mode: 'danger-full-access',
-          providerOptions: {},
         },
       })
       const target = liveAgent(fixture.ctx, fixture.sessionId)
@@ -423,13 +451,14 @@ describe('native session management tools', () => {
         sessionId: fixture.sessionId,
       }))
       expect(state).toMatchObject({
+        runtime: 'dsh',
         adapterId: null,
         status: 'cold',
         checkoutId: fixture.checkoutId,
         config: {
           model: null,
+          reasoningEffort: null,
           mode: 'workspace-write',
-          providerOptions: {},
         },
       })
 
@@ -470,6 +499,126 @@ describe('native session management tools', () => {
     }
   })
 
+  it('starts a native DSH session through hub_start_agent with runtime dsh', async () => {
+    const fixture = await mountNativeFixture({ withController: false, wake: false })
+    try {
+      const started = expectRecord(await callHubTool(fixture.ctx, 'hub_start_agent', {
+        runtime: { kind: 'dsh' },
+        message: 'start native task',
+        title: 'Started Native',
+        checkoutId: fixture.checkoutId,
+        model: 'native-b/model-2',
+        reasoningEffort: 'high',
+        mode: 'danger-full-access',
+        agentPreset: 'native-preset',
+      }, fixture.sender))
+      const sessionId = started['sessionId']
+      if (typeof sessionId !== 'string') throw new Error('missing started session id')
+      expect(started).toMatchObject({
+        sessionId,
+        adapterId: null,
+        checkoutId: fixture.checkoutId,
+        status: 'running',
+        model: 'model-2',
+        cwd: fixture.cwd,
+        createdBy: String(fixture.sender.id),
+      })
+      const target = liveAgent(fixture.ctx, sessionId)
+      await target.whenIdle()
+      expect(target.model.current()).toMatchObject({
+        provider: 'native-b',
+        model: 'model-2',
+        reasoningEffort: 'high',
+      })
+      expect(fixture.ctx.permissionPresets.current(target.session)).toBe('danger-full-access')
+      expect(fixture.presetMounts.some(entry => entry.id === 'native-preset'
+        && entry.agentCtx === target.ctx)).toBe(true)
+      const events = await storedEvents(fixture.ctx, sessionId)
+      expect(events.some(event =>
+        event.type === 'session/title' && event.data.title === 'Started Native')).toBe(true)
+      expect(events.some(event =>
+        event.type === 'user/message' && blocksText(event.data.content).includes('start native task'))).toBe(true)
+      const listed = expectRecord(await callHubTool(fixture.ctx, 'hub_list_agents', {
+        checkoutId: fixture.checkoutId,
+      }))
+      expect(expectRecords(listed['agents']).find(agent => agent['sessionId'] === sessionId)).toMatchObject({
+        adapterId: null,
+        title: 'Started Native',
+        createdBy: String(fixture.sender.id),
+        model: 'model-2',
+      })
+
+      expect(await callHubToolError(fixture.ctx, 'hub_start_agent', {
+        runtime: { kind: 'dsh' },
+        message: 'bad',
+        checkoutId: fixture.checkoutId,
+        providerOptions: '{}',
+      })).toContain('providerOptions')
+      expect(await callHubToolError(fixture.ctx, 'hub_start_agent', {
+        runtime: { kind: 'dsh' },
+        message: 'bad',
+        checkoutId: fixture.checkoutId,
+        fork: true,
+      })).toContain('fork is not supported')
+
+      const emptyCwd = await workspaceDir()
+      expect(await callHubToolError(fixture.ctx, 'hub_start_agent', {
+        runtime: { kind: 'dsh' },
+        message: 'bad preset',
+        cwd: emptyCwd,
+        mode: 'missing-preset',
+      })).toContain('unknown preset')
+      expect(fixture.ctx.agentHub.listCheckouts().some(checkout => checkout.path === emptyCwd)).toBe(false)
+
+      const newCwd = await workspaceDir()
+      const fromCwd = expectRecord(await callHubTool(fixture.ctx, 'hub_start_agent', {
+        runtime: { kind: 'dsh' },
+        message: 'new checkout task',
+        cwd: newCwd,
+        title: 'New Checkout Native',
+      }, fixture.sender))
+      const newCheckoutId = fromCwd['checkoutId']
+      if (typeof newCheckoutId !== 'string') throw new Error('missing new checkout id')
+      expect(fixture.ctx.agentHub.listCheckouts().some(checkout =>
+        checkout.id === newCheckoutId && checkout.path === newCwd)).toBe(true)
+      await liveAgent(fixture.ctx, String(fromCwd['sessionId'])).whenIdle()
+
+      const badCwd = await workspaceDir()
+      expect(await callHubToolError(fixture.ctx, 'hub_start_agent', {
+        runtime: { kind: 'dsh' },
+        message: 'bad model',
+        cwd: badCwd,
+        model: 'missing-provider/missing-model',
+      })).toContain('unavailable for provider')
+      expect(fixture.ctx.agentHub.listCheckouts().some(checkout => checkout.path === badCwd)).toBe(false)
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it('allows explicit fork: false for dsh start through hub_start_agent', async () => {
+    const fixture = await mountNativeFixture({ withController: false, wake: false })
+    try {
+      const started = expectRecord(await callHubTool(fixture.ctx, 'hub_start_agent', {
+        runtime: { kind: 'dsh' },
+        message: 'fork false native',
+        checkoutId: fixture.checkoutId,
+        fork: false,
+      }, fixture.sender))
+      const sessionId = started['sessionId']
+      if (typeof sessionId !== 'string') throw new Error('missing started session id')
+      expect(started).toMatchObject({
+        runtime: 'dsh',
+        adapterId: null,
+        checkoutId: fixture.checkoutId,
+        title: null,
+      })
+      await liveAgent(fixture.ctx, sessionId).whenIdle()
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
   it('switches native models across providers and keeps slash model ids within the current provider', async () => {
     const fixture = await mountNativeFixture()
     try {
@@ -478,7 +627,7 @@ describe('native session management tools', () => {
         sessionId: fixture.sessionId,
         model: 'family/model-1',
       }))
-      expect(local).toMatchObject({ config: { model: 'family/model-1', providerOptions: {} } })
+      expect(local).toMatchObject({ runtime: 'dsh', config: { model: 'family/model-1' } })
       expect(target.model.current()).toMatchObject({ provider: 'native-a', model: 'family/model-1' })
 
       const switched = expectRecord(await callHubTool(fixture.ctx, 'hub_configure_agent', {
@@ -487,7 +636,8 @@ describe('native session management tools', () => {
         reasoningEffort: 'high',
       }))
       expect(switched).toMatchObject({
-        config: { model: 'model-2', reasoningEffort: 'high', providerOptions: {} },
+        runtime: 'dsh',
+        config: { model: 'model-2', reasoningEffort: 'high' },
       })
       expect(target.model.current()).toMatchObject({
         provider: 'native-b',
@@ -499,6 +649,52 @@ describe('native session management tools', () => {
         sessionId: fixture.sessionId,
         model: 'native-b/',
       })).toContain('non-empty provider and model')
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it('validates native start before creating sessions in the real SessionController path', async () => {
+    const fixture = await mountNativeFixture({ withController: true, wake: false })
+    try {
+      const beforeAgents = fixture.ctx.agents.list().length
+      const badCwd = await workspaceDir()
+      expect(await callHubToolError(fixture.ctx, 'hub_start_agent', {
+        runtime: { kind: 'dsh' },
+        message: 'bad model',
+        cwd: badCwd,
+        model: 'missing-provider/missing-model',
+      })).toContain('unavailable for provider')
+      expect(fixture.ctx.agents.list()).toHaveLength(beforeAgents)
+      expect(fixture.ctx.agentHub.listCheckouts().some(checkout => checkout.path === badCwd)).toBe(false)
+
+      const startCwd = await workspaceDir()
+      const started = expectRecord(await callHubTool(fixture.ctx, 'hub_start_agent', {
+        runtime: { kind: 'dsh' },
+        message: 'controller started',
+        cwd: startCwd,
+        title: 'Controller Native',
+        agentPreset: 'native-controller-preset',
+        model: 'native-b/model-2',
+        mode: 'danger-full-access',
+      }, fixture.sender))
+      const sessionId = started['sessionId']
+      if (typeof sessionId !== 'string') throw new Error('missing controller start session id')
+      expect(started).toMatchObject({
+        sessionId,
+        adapterId: null,
+        checkoutId: expect.any(String),
+        status: 'running',
+        model: 'model-2',
+        cwd: startCwd,
+      })
+      const target = liveAgent(fixture.ctx, sessionId)
+      await target.whenIdle()
+      expect(fixture.presetResolves).toContain('native-controller-preset')
+      expect(fixture.presetMounts.some(entry => entry.id === 'native-controller-preset'
+        && entry.agentCtx === target.ctx)).toBe(true)
+      expect(target.model.current()).toMatchObject({ provider: 'native-b', model: 'model-2' })
+      expect(fixture.ctx.permissionPresets.current(target.session)).toBe('danger-full-access')
     } finally {
       await fixture.dispose()
     }

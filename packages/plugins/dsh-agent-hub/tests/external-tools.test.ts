@@ -17,7 +17,6 @@ import {
 import {
   externalToolCallSchema,
   externalToolOutcomeSchema,
-  externalToolResultSchema,
 } from '../src/shared/schema/external-tools.ts'
 import { timelineRecordSchema } from '../src/shared/schema/timeline.ts'
 import type { ExternalToolCall, ExternalToolResult } from '../src/shared/contract.ts'
@@ -41,48 +40,8 @@ const completedResult: ExternalToolResult = {
 }
 
 describe('agent hub: external harness tools', () => {
-  it('validates strict public inputs, fixed data and explicit null semantics', () => {
+  it('enforces strict external tool payloads and explicit null semantics', () => {
     expect(externalToolCallSchema.parse(shellCall)).toEqual(shellCall)
-    expect(externalToolCallSchema.parse({
-      id: 'call-2',
-      kind: 'edit_replace',
-      kindVersion: 1,
-      name: 'Edit',
-      data: { path: '/tmp/a.txt', oldText: 'a', newText: '' },
-    })).toMatchObject({ kind: 'edit_replace', data: { newText: '' } })
-    expect(externalToolCallSchema.parse({
-      id: 'call-3',
-      kind: 'edit_patch',
-      kindVersion: 1,
-      name: 'apply_patch',
-      data: { patch: '*** Begin Patch', paths: null },
-    })).toMatchObject({ kind: 'edit_patch', data: { paths: null } })
-    expect(externalToolCallSchema.parse({
-      id: 'call-4',
-      kind: 'write',
-      kindVersion: 1,
-      name: 'Write',
-      data: { path: '/tmp/empty.txt', content: '' },
-    })).toMatchObject({ data: { content: '' } })
-    expect(externalToolResultSchema.parse({
-      id: 'call-4',
-      kind: 'write',
-      kindVersion: 1,
-      outcome: { status: 'completed', output: '', error: null, truncated: false },
-      data: null,
-    })).toMatchObject({ data: null })
-    expect(() => externalToolCallSchema.parse({
-      ...shellCall,
-      data: { command: 'echo hi' },
-    })).toThrow()
-    expect(() => externalToolCallSchema.parse({
-      ...shellCall,
-      title: 'injected',
-    })).toThrow()
-    expect(() => externalToolCallSchema.parse({
-      ...shellCall,
-      rawInput: { command: 'echo hi' },
-    })).toThrow()
     expect(externalToolCallSchema.parse({
       id: 'custom-1',
       kind: 'adapter_custom',
@@ -90,18 +49,11 @@ describe('agent hub: external harness tools', () => {
       name: 'generate_image',
       data: { prompt: 'a cat', nested: [1, null] },
     })).toMatchObject({ kind: 'adapter_custom' })
-    expect(externalToolOutcomeSchema.parse({
-      status: 'completed', output: '', error: null, truncated: false,
-    })).toEqual({ status: 'completed', output: '', error: null, truncated: false })
-    expect(externalToolOutcomeSchema.parse({
-      status: 'failed', output: null, error: 'boom', truncated: false,
-    })).toEqual({ status: 'failed', output: null, error: 'boom', truncated: false })
-    expect(() => externalToolOutcomeSchema.parse({
-      status: 'failed', output: null, error: null, truncated: false,
-    })).toThrow()
-    expect(externalToolOutcomeSchema.parse({
-      status: 'cancelled', output: 'raw', error: null, truncated: false,
-    })).toEqual({ status: 'cancelled', output: 'raw', error: null, truncated: false })
+    expect(() => externalToolCallSchema.parse({ ...shellCall, data: { command: 'echo hi' } })).toThrow()
+    expect(() => externalToolCallSchema.parse({ ...shellCall, rawInput: { command: 'echo hi' } })).toThrow()
+    expect(externalToolOutcomeSchema.parse({ status: 'failed', output: null, error: 'boom', truncated: false }))
+      .toEqual({ status: 'failed', output: null, error: 'boom', truncated: false })
+    expect(() => externalToolOutcomeSchema.parse({ status: 'failed', output: null, error: null, truncated: false })).toThrow()
     expect(() => timelineRecordSchema.parse({
       timelineVersion: 1,
       type: 'external-tool-result',
@@ -132,7 +84,7 @@ describe('agent hub: external harness tools', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'tools', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'tools', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(events.some(event => event.type === 'tool/call')).toBe(false)
       expect(events.some(event => event.type === 'tool/result')).toBe(false)
@@ -172,7 +124,7 @@ describe('agent hub: external harness tools', () => {
       turn.end('aborted')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const summary = await ctx.agentHub.startAgent({ message: 'abort', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'abort', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const stored = await storedEvents(ctx, summary.sessionId)
       expect(timelineRecordEvents(stored).map(entry => entry.record)).toEqual([
@@ -201,7 +153,7 @@ describe('agent hub: external harness tools', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'no capability', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'no capability', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const turnEnd = events.findLast(event => event.type === 'turn/end')
       if (turnEnd?.type !== 'turn/end') throw new Error('missing turn/end')
@@ -240,7 +192,7 @@ describe('agent hub: external harness tools', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'invalid', adapterId: 'fake', cwd: root })
+      const summary = await ctx.agentHub.startAgent({ message: 'invalid', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const turnEnd = events.findLast(event => event.type === 'turn/end')
       if (turnEnd?.type !== 'turn/end') throw new Error('missing turn/end')

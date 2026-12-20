@@ -1,13 +1,13 @@
 /** Session Controller fork 桥：普通 Session 继承源 Checkout，Hub Session 路由到 adapter fork 与能力校验。 */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
-import type { SessionForkRequestLike, SessionForkValueLike } from './ambient.ts'
-import { methodOf, replaceInstanceMethod } from './prototype-method.ts'
+import type { SessionForkRequestLike, SessionForkValueLike } from '../ambient.ts'
+import { methodOf, replaceInstanceMethod } from '../../shared/prototype-method.ts'
 
 export interface SessionForkRouter {
   forkHubSession: (request: SessionForkRequestLike) => Promise<SessionForkValueLike>
   bindForkedSession: (sourceSessionId: string, childSessionId: string) => Promise<void>
+  isAdapterSession: (sessionId: string) => boolean
 }
 
 interface ForkableController {
@@ -28,7 +28,7 @@ export function installSessionForkBridge(ctx: Context, router: SessionForkRouter
   const target = controller as ForkableController
   const fork = async (request: SessionForkRequestLike): Promise<SessionForkValueLike> => {
     const sourceId = String(request.sessionId)
-    if (sourceId.startsWith(HUB_SESSION_PREFIX)) return await router.forkHubSession(request)
+    if (router.isAdapterSession(sourceId)) return await router.forkHubSession(request)
     const value = await originalFork.call(controller, request)
     await router.bindForkedSession(sourceId, String(value.sessionId))
     return value

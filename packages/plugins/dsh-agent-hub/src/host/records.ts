@@ -14,8 +14,6 @@ import {
 } from '../shared/contract.ts'
 import { parseSchema } from '../shared/schema/common.ts'
 import {
-  externalToolCallOfTimelineRecord,
-  externalToolResultOfTimelineRecord,
   timelineRecordKey,
   timelineRecordSchema,
   timelineViewEntrySchema,
@@ -23,9 +21,13 @@ import {
 } from '../shared/schema/timeline.ts'
 import {
   externalToolCallSchema,
-  externalToolResultMatchesCall,
   externalToolResultSchema,
 } from '../shared/schema/external-tools.ts'
+import {
+  externalToolCallOfTimelineRecord,
+  externalToolResultMatchesCall,
+  externalToolResultOfTimelineRecord,
+} from '../shared/timeline-record.ts'
 
 export type { TimelineRecord }
 export type { TimelineViewEntry }
@@ -251,8 +253,11 @@ export class HubRecords {
   }
 }
 
-/** 按 Forge worktree projection 规则折叠仍有效且尚未创建的工作树请求。 */
-export function pendingForgeWorktreeRequestOf(events: readonly SessionEvent[]): PendingForgeWorktreeRequest | undefined {
+/**
+ * 折叠仍有效的 Forge 工作树请求，用于首轮绑定判定：turn/start 之后不再接受新的 request/cancel，
+ * 但已经存在的未决请求在首轮内仍然算未决，不能因为 locked 就当作没有请求。
+ */
+export function openForgeWorktreeRequestOf(events: readonly SessionEvent[]): PendingForgeWorktreeRequest | undefined {
   let request: PendingForgeWorktreeRequest | undefined
   let created = false
   let locked = false
@@ -293,9 +298,15 @@ export function pendingForgeWorktreeRequestOf(events: readonly SessionEvent[]): 
         break
     }
   }
-  return !locked && !stepped && !created ? request : undefined
+  return !stepped && !created ? request : undefined
 }
 
+/** 是否存在尚未处理完的 Forge 工作树请求。 */
+export function hasOpenForgeWorktreeRequest(events: readonly SessionEvent[]): boolean {
+  return openForgeWorktreeRequestOf(events) !== undefined
+}
+
+/** 把草稿首条消息携带的 Forge 请求写入新会话；记录格式只由本模块维护。 */
 export function appendForgeWorktreeRequest(session: Session, request: PendingForgeWorktreeRequest): void {
   appendPluginRecord(session, FORGE_WORKTREE_RECORD, request)
 }

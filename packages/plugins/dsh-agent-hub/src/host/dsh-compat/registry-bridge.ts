@@ -3,13 +3,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentHandle, AgentRegistry, CreateAgentFromDataOptions, ResumeAgentOptions } from '@deepseek-ai/dsh-agent'
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
-import { HUB_SESSION_PREFIX } from '../shared/contract.ts'
-import { methodOf, replaceInstanceMethod } from './prototype-method.ts'
+import { isEarlyStageHubAdapterSessionId } from '../session-identity.ts'
+import { methodOf, replaceInstanceMethod } from '../../shared/prototype-method.ts'
 
 export interface RegistryRouter {
   resume: (options: ResumeAgentOptions) => Promise<AgentHandle>
   createFromData: (data: SessionData, options: CreateAgentFromDataOptions) => Promise<AgentHandle>
-  isHubSession: (sessionId: string) => boolean
+  isAdapterSession: (sessionId: string) => boolean
 }
 
 function isCreate(value: unknown): value is AgentRegistry['create'] {
@@ -37,19 +37,19 @@ export function installRegistryBridge(ctx: Context, router: RegistryRouter): () 
   if (!isResume(originalResume)) throw new Error('agents.resume is not a method')
   if (!isCreateFromData(originalCreateFromData)) throw new Error('agents.createFromData is not a method')
   const create: typeof registry.create = async function (this: AgentRegistry, options) {
-    if (options.sessionId.startsWith(HUB_SESSION_PREFIX)) {
+    if (isEarlyStageHubAdapterSessionId(String(options.sessionId))) {
       throw new Error('Agent Hub Sessions must be started through the agent hub service, not agents.create()')
     }
     return await originalCreate.call(this, options)
   }
   const resume: typeof registry.resume = async function (this: AgentRegistry, options) {
-    if (!options.resumeSessionId.startsWith(HUB_SESSION_PREFIX)) {
+    if (!router.isAdapterSession(String(options.resumeSessionId))) {
       return await originalResume.call(this, options)
     }
     return await router.resume(options)
   }
   const createFromData: typeof registry.createFromData = async function (this: AgentRegistry, data, options) {
-    if (!router.isHubSession(String(data.header.id))) {
+    if (!router.isAdapterSession(String(data.header.id))) {
       return await originalCreateFromData.call(this, data, options)
     }
     return await router.createFromData(data, options)

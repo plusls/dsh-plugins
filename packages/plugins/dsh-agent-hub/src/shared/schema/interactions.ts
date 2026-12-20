@@ -88,24 +88,49 @@ const questionAnswerSchema = z.strictObject({
 })
 export type HarnessQuestionAnswer = z.infer<typeof questionAnswerSchema>
 
-export const permissionResponseSchema = z.strictObject({
-  kind: z.literal('permission'),
-  decision: z.enum(['allowed-once', 'rejected', 'cancelled', 'unavailable']),
-  actionId: z.string().optional(),
-  updatedInput: jsonValueSchema.optional(),
-  reason: z.string().optional(),
-})
+export const permissionResponseSchema = z.discriminatedUnion('decision', [
+  z.strictObject({
+    kind: z.literal('permission'),
+    decision: z.literal('allowed-once'),
+    actionId: nonEmptyStringSchema,
+    /** updatedInput 为 null 表示按原参数放行、未修改输入。 */
+    updatedInput: jsonValueSchema.nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal('permission'),
+    decision: z.literal('rejected'),
+    /** actionId 为 null 表示用户直接拒绝而未选择具体拒绝动作项。 */
+    actionId: nonEmptyStringSchema.nullable(),
+    /** reason 为 null 表示用户未填写拒绝原因。 */
+    reason: nonEmptyStringSchema.nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal('permission'),
+    decision: z.literal('cancelled'),
+  }),
+  z.strictObject({
+    kind: z.literal('permission'),
+    decision: z.literal('unavailable'),
+  }),
+])
 
 export const interactionResponseSchema = z.union([
   z.strictObject({
     kind: z.literal('questions'),
     answers: z.array(questionAnswerSchema),
   }),
-  z.strictObject({
-    kind: z.literal('plan'),
-    approved: z.boolean(),
-    feedback: z.string().optional(),
-  }),
+  z.discriminatedUnion('approved', [
+    z.strictObject({
+      kind: z.literal('plan'),
+      approved: z.literal(true),
+    }),
+    z.strictObject({
+      kind: z.literal('plan'),
+      approved: z.literal(false),
+      /** feedback 为 null 表示驳回时未附修改意见。 */
+      feedback: nonEmptyStringSchema.nullable(),
+    }),
+  ]),
   z.strictObject({
     kind: z.literal('form'),
     values: z.record(z.string(), z.union([z.string(), z.array(z.string())])),

@@ -48,6 +48,7 @@
     "@deepseek-ai/dsh-user-approval": "catalog:",
     "@deepseek-ai/dsh-working-directory": "catalog:",
     "@deepseek-ai/dsh-util-values": "catalog:",
+    "@deepseek-ai/dsh-util-time": "catalog:",
     "@deepseek-ai/dsh-api-remote-access": "catalog:",
     "@deepseek-ai/dsh-api-remotes": "catalog:",
     "@deepseek-ai/dsh-api-session-controller": "catalog:",

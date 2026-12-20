@@ -17,6 +17,7 @@ import { harnessAttachments } from './attachments.ts'
 import {
   harnessProviderId,
   type HarnessAdapter,
+  type HarnessCreateOrigin,
   type HarnessLaunchOrigin,
   type HarnessPersistence,
   type HarnessToolCall,
@@ -45,7 +46,7 @@ export interface LiveAgentPublisherDeps {
 }
 
 function storedSessionOrigin(
-  origin: HarnessLaunchOrigin,
+  origin: HarnessCreateOrigin,
   initialPersistence: HarnessPersistence | undefined,
 ): SessionOrigin {
   switch (origin.kind) {
@@ -66,8 +67,6 @@ function storedSessionOrigin(
           data: initialPersistence.data,
         },
       }
-    case 'resume':
-      throw new Error('new Hub Session cannot use resume launch origin')
     default: {
       const exhaustive: never = origin
       throw new Error('unsupported launch origin: ' + JSON.stringify(exhaustive))
@@ -129,6 +128,8 @@ export class LiveAgentPublisher {
       origin: input.origin,
       ...config === undefined ? {} : { initialConfig: config },
       ...input.initialPersistence === undefined ? {} : { initialPersistence: input.initialPersistence },
+      ...input.handshakePersistence === undefined ? {} : { handshakePersistence: input.handshakePersistence },
+      ...input.beforeCommit === undefined ? {} : { beforeCommit: input.beforeCommit },
       ...input.title === undefined ? {} : { title: input.title },
       ...input.setup === undefined ? {} : { setup: input.setup },
       ...input.signal === undefined ? {} : { signal: input.signal },
@@ -140,26 +141,32 @@ export class LiveAgentPublisher {
     hub: HubAgent,
     input: { readonly message?: string; readonly createdBy?: string | undefined },
   ): Promise<HubAgentSummary> {
+    if (input.createdBy !== undefined) await this.deps.relations.recordBirth(input.createdBy, String(hub.id))
     if (input.message !== undefined) {
       hub.followup(createUserMessage({ content: [{ type: 'text', text: input.message }], source: { kind: 'user' } }))
     }
-    if (input.createdBy !== undefined) await this.deps.relations.recordBirth(input.createdBy, String(hub.id))
     return hubAgentSummaryOf(hub, this.deps.relations, input.createdBy)
   }
 
   async publish(params: PublishParams): Promise<HubHandle> {
-    const { sessionId, adapter, adapterInfo, providerId, binding } = params
-    params.signal?.throwIfAborted()
-    this.assertAdapterRegistered(adapter)
-    let data: SessionData | undefined
+    const { sessionId, adapter, adapterInfo, providerId } = params
+    const binding = params.mode === 'create'
+      ? params.binding
+      : { kind: 'checkout' as const, checkoutId: params.checkoutId }
+    const origin: HarnessLaunchOrigin = params.mode === 'create'
+      ? params.origin
+      : params.launchOrigin ?? { kind: 'resume' }
+    let data: SessionData | undefined = params.data
     let session: Session | undefined
     let agent: HubAgent | undefined
     let detachSession: (() => void) | undefined
     let detachAgent: (() => void) | undefined
     let disposePromise: Promise<void> | undefined
     const teardown = (): Promise<void> => disposePromise ??= (async () => {
-      this.live.delete(sessionId)
-      this.liveAdapters.delete(sessionId)
+      if (agent !== undefined && this.live.get(sessionId)?.agent === agent) {
+        this.live.delete(sessionId)
+        this.liveAdapters.delete(sessionId)
+      }
       if (agent !== undefined) {
         agent.cancel({ kind: 'disposed' })
         await agent.whenIdle().catch(() => undefined)
@@ -174,6 +181,8 @@ export class LiveAgentPublisher {
       }
     })()
     try {
+      params.signal?.throwIfAborted()
+      this.assertAdapterRegistered(adapter)
       const creationOptions: SessionDataCreateOptions = params.signal === undefined ? {} : { signal: params.signal }
       data = params.data ?? (params.mode === 'create'
         ? await this.ctx.sessionData.create(sessionId, params.meta, creationOptions)
@@ -215,15 +224,23 @@ export class LiveAgentPublisher {
         tools,
         attachments: harnessAttachments(this.ctx.attachments),
         initialEvents: events,
-        origin: params.origin,
+        origin,
         relations: this.deps.relations,
         binding,
         ensureCheckout: (pendingSessionId, pendingSession) =>
-          this.deps.checkouts.completeCheckoutOnTurnStart(pendingSessionId, pendingSession),
+          this.deps.checkouts.completeDraftOnTurnStart(pendingSessionId, pendingSession),
+        serializeCheckoutWrite: task => this.deps.checkouts.serializeCheckoutWrite(task),
         ...sessionOrigin === undefined ? {} : { sessionOrigin },
-        ...params.requestedSelection === undefined ? {} : { requestedSelection: params.requestedSelection },
-        ...params.initialConfig === undefined ? {} : { initialConfig: params.initialConfig },
-        ...params.initialPersistence === undefined ? {} : { initialPersistence: params.initialPersistence },
+        ...params.mode === 'create' && params.requestedSelection !== undefined
+          ? { requestedSelection: params.requestedSelection } : {},
+        ...params.mode === 'create' && params.initialConfig !== undefined
+          ? { initialConfig: params.initialConfig } : {},
+        ...params.mode === 'create' && params.initialPersistence !== undefined
+          ? { initialPersistence: params.initialPersistence } : {},
+        ...params.mode === 'create' && params.handshakePersistence !== undefined
+          ? { handshakePersistence: params.handshakePersistence } : {},
+        ...params.mode === 'create' && params.beforeCommit !== undefined
+          ? { beforeCommit: params.beforeCommit } : {},
       })
       const hub = agent
       let setup = params.setup
@@ -240,8 +257,10 @@ export class LiveAgentPublisher {
         detachSession = hub.ctx.sessions.enter(session!)
         hub.ctx.sessions.announce(session!)
         await hub.initializeSessionRecord()
-        if (params.workingDirectory !== undefined) await hub.syncWorkingDirectory(params.workingDirectory)
-        if (params.title !== undefined) {
+        if (params.mode === 'create' && params.workingDirectory !== undefined) {
+          await hub.syncWorkingDirectory(params.workingDirectory)
+        }
+        if (params.mode === 'create' && params.title !== undefined) {
           hub.session.append('session/title', { title: params.title, messageSeqs: [], source: { kind: 'user' } })
         }
         if (params.mode === 'resume') hub.inbox.restoreInterrupted()
@@ -250,13 +269,15 @@ export class LiveAgentPublisher {
         this.assertAdapterRegistered(adapter)
         await hub.initializeHarness(params.signal)
         this.assertAdapterRegistered(adapter)
+        // model/selection 与标题在握手期间写入；提交主记录前先刷新到日志。
+        await this.ctx.sessions.flush(hub.session)
+        if (params.mode === 'create' && binding.kind === 'checkout') {
+          await hub.commitSessionRecord()
+        }
         detachAgent = this.ctx.agents.enter(hub)
         await this.ctx.agents.announce(hub, source, params.signal)
       })
       this.assertAdapterRegistered(adapter)
-      if (binding.kind === 'checkout') {
-        await this.deps.relations.bindSessionCheckout(String(sessionId), binding.checkoutId, session.header.createdAt)
-      }
       const handle: HubHandle = { agent: hub, dispose: teardown }
       this.live.set(sessionId, handle)
       this.liveAdapters.set(sessionId, adapter)
@@ -269,7 +290,7 @@ export class LiveAgentPublisher {
     } catch (error: unknown) {
       await teardown().catch(() => undefined)
       if (params.mode === 'create' && binding.kind === 'checkout') {
-        await this.deps.relations.unbindSessionCheckout(String(sessionId)).catch((cleanupError: unknown) => {
+        await this.deps.relations.deleteUncommittedSessionArtifacts(String(sessionId)).catch((cleanupError: unknown) => {
           this.ctx.logger.warn('agentHub: failed to clear session state for ' + String(sessionId) + ': '
             + (cleanupError instanceof Error ? cleanupError.message : String(cleanupError)))
         })
@@ -278,10 +299,10 @@ export class LiveAgentPublisher {
     }
   }
 
-  /** 尚未落 SQLite 的内存待建 HubAgent 身份，供状态查询合并。 */
+  /** 尚未落 SQLite 的内存草稿 HubAgent 身份，供状态查询合并。 */
   listUnboundAdapterSessions(): HubSessionAdapter[] {
     return [...this.live.entries()].flatMap(([sessionId, handle]) =>
-      handle.agent.isPendingCheckout()
+      handle.agent.isDraftSession()
         ? [{ sessionId: String(sessionId), adapterType: handle.agent.adapterType, adapterId: handle.agent.adapterId }]
         : [])
   }
@@ -299,6 +320,7 @@ export class LiveAgentPublisher {
   async disposeAll(): Promise<void> {
     const handles = [...this.live.values()]
     this.live.clear()
+    this.liveAdapters.clear()
     await Promise.all(handles.map(async handle => {
       try {
         await handle.dispose()
