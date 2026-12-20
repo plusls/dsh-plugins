@@ -2,6 +2,11 @@ import { defineConfig } from 'tsdown'
 
 const PACKAGE_NAME = '@plusls/dsh-agent-hub'
 
+const clientNeverBundle = [
+  new RegExp('^react(?:-dom)?(?:/|$)'),
+  new RegExp('^@deepseek-ai/(?!(?:dsh-official-bundles|dsh-brand)(?:/|$))'),
+]
+
 export default defineConfig([
   {
     entry: ['src/host/index.ts'],
@@ -27,7 +32,7 @@ export default defineConfig([
     deps: {
       alwaysBundle: ['@deepseek-ai/dsh-brand'],
       onlyBundle: ['@deepseek-ai/dsh-brand'],
-      neverBundle: [new RegExp('^react(?:-dom)?(?:/|$)'), new RegExp('^@deepseek-ai/(?!(?:dsh-official-bundles|dsh-brand)(?:/|$))')],
+      neverBundle: clientNeverBundle,
     },
     outputOptions: {
       entryFileNames: 'client.js',
@@ -43,6 +48,7 @@ export default defineConfig([
     platform: 'neutral',
     target: 'es2024',
     dts: { dtsOnly: true },
+    deps: { neverBundle: clientNeverBundle },
     tsconfig: './tsconfig.client.json',
     clean: false,
   },

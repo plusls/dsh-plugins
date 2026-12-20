@@ -31,7 +31,7 @@ pnpm check              # lint、类型检查、单测、构建
 pnpm run verify:install # 按 DSH 的 git 安装方式验证 prepare 和安装产物
 ```
 
-CI 运行同一套检查，并执行 `verify:install` 验证每个插件都能从 git 安装。
+CI 按改动的插件运行：插件构建、lint、类型检查、测试和 `verify:install` 只覆盖受影响的插件；根配置等插件目录之外的文件变化时运行全部插件，根目录工具和配置文件单独检查。
 
 ## 从 git 安装单个插件
 
