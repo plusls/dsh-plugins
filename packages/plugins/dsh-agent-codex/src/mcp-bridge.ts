@@ -23,6 +23,7 @@ if (!Number.isInteger(port) || port <= 0 || port > 65535 || token.length === 0) 
 const pending = new Map<string, ParentPending>()
 const queued: string[] = []
 let socket: net.Socket | undefined
+let ready = false
 let inputBuffer = ''
 let parentBuffer = ''
 let requestCounter = 0
@@ -33,12 +34,12 @@ function writeMcp(message: unknown): void {
 
 function sendParent(message: unknown): void {
   const line = JSON.stringify(message) + '\n'
-  if (socket !== undefined && !socket.destroyed) socket.write(line)
+  if (socket !== undefined && ready && !socket.destroyed) socket.write(line)
   else queued.push(line)
 }
 
 function flushQueued(): void {
-  if (socket === undefined || socket.destroyed) return
+  if (socket === undefined || !ready || socket.destroyed) return
   for (const line of queued.splice(0)) socket.write(line)
 }
 
@@ -161,6 +162,7 @@ function consumeSocket(chunk: string): void {
 
 function connect(): void {
   socket = net.connect({ host, port }, () => {
+    ready = true
     sendParent({ type: 'hello', token })
     flushQueued()
   })

@@ -52,7 +52,7 @@ function parseCatalogQuery(body: unknown): CodexCatalogQuery {
     }
     env[key] = value
   }
-  if (configDir !== null && Object.hasOwn(env, 'CODEX_HOME')) {
+  if (configDir !== null && Object.keys(env).some(key => key.toUpperCase() === 'CODEX_HOME')) {
     throw new TypeError('Codex catalog query cannot combine configDir and CODEX_HOME')
   }
   return { executable, configDir, env }
@@ -61,8 +61,7 @@ function parseCatalogQuery(body: unknown): CodexCatalogQuery {
 export async function apply(ctx: Context, config: CodexConfig): Promise<void> {
   const hub: AgentHubService = ctx.agentHub
   ctx.inject(['connection'], (scope) => {
-    const connection = scope.get('connection')
-    if (connection === undefined) return
+    const connection = scope.connection
     scope.effect(() => connection.fetch.register({
       path: CATALOG_ROUTE,
       methods: ['POST'],

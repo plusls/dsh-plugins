@@ -17,6 +17,8 @@ export const TOOL_SERVER_NAME = HARNESS_MCP_SERVER_NAME
 export const TOOL_PREFIX = HARNESS_MCP_TOOL_PREFIX
 
 const SAFE_TOOL_NAME = /^[A-Za-z0-9_-]+$/
+const MAX_UNAUTH_BUFFER_BYTES = 16 * 1024
+const MAX_MESSAGE_BUFFER_BYTES = 1024 * 1024
 
 interface ToolListing {
   readonly definitions: readonly HarnessToolDefinition[]
@@ -118,8 +120,10 @@ export class LaunchToolBridge {
   private readonly host = '127.0.0.1'
   private readonly token = randomBytes(24).toString('hex')
   private listing: ToolListing = buildListing([])
+  private readonly allSockets = new Set<Socket>()
   private readonly connections = new Set<Socket>()
   private readonly pendingCalls = new Map<string, AbortController>()
+  private callTail: Promise<void> = Promise.resolve()
   private readonly lifetime = new AbortController()
   private handler: DshToolCallHandler | undefined
   private port: number | undefined
@@ -172,7 +176,8 @@ export class LaunchToolBridge {
     this.lifetime.abort(new Error('Codex MCP bridge closed'))
     for (const controller of this.pendingCalls.values()) controller.abort(new Error('Codex MCP bridge closed'))
     this.pendingCalls.clear()
-    for (const socket of this.connections) socket.destroy()
+    for (const socket of this.allSockets) socket.destroy()
+    this.allSockets.clear()
     this.connections.clear()
     await new Promise<void>(resolve => {
       if (!this.server.listening) { resolve(); return }
@@ -210,11 +215,19 @@ export class LaunchToolBridge {
 
   private accept(socket: Socket): void {
     if (this.closed) { socket.destroy(); return }
+    this.allSockets.add(socket)
     let authenticated = false
     let buffer = ''
     socket.setEncoding('utf8')
     socket.on('data', (chunk: string) => {
+      if (socket.destroyed) return
       buffer += chunk
+      const limit = authenticated ? MAX_MESSAGE_BUFFER_BYTES : MAX_UNAUTH_BUFFER_BYTES
+      if (buffer.length > limit) {
+        this.warn('codex: MCP bridge connection exceeded the input buffer limit')
+        socket.destroy()
+        return
+      }
       let index: number
       while ((index = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, index).trim()
@@ -237,7 +250,10 @@ export class LaunchToolBridge {
         this.handleBridgeMessage(socket, message)
       }
     })
-    const cleanup = (): void => { this.connections.delete(socket) }
+    const cleanup = (): void => {
+      this.connections.delete(socket)
+      this.allSockets.delete(socket)
+    }
     socket.on('close', cleanup)
     socket.on('error', cleanup)
   }
@@ -271,9 +287,14 @@ export class LaunchToolBridge {
       const mcpRequestId = typeof message['mcpRequestId'] === 'string' ? message['mcpRequestId'] : undefined
       const controller = new AbortController()
       if (mcpRequestId !== undefined) this.pendingCalls.set(mcpRequestId, controller)
-      void this.handleCall(socket, requestId, message, controller).finally(() => {
-        if (mcpRequestId !== undefined) this.pendingCalls.delete(mcpRequestId)
+      const run = this.callTail.then(async () => {
+        try {
+          await this.handleCall(socket, requestId, message, controller)
+        } finally {
+          if (mcpRequestId !== undefined) this.pendingCalls.delete(mcpRequestId)
+        }
       })
+      this.callTail = run.then(() => undefined, () => undefined)
     }
   }
 
@@ -288,9 +309,13 @@ export class LaunchToolBridge {
     }
     const signal = AbortSignal.any([this.lifetime.signal, controller.signal])
     try {
-      const wireName = typeof message['name'] === 'string' ? message['name'] : ''
+      if (typeof message['name'] !== 'string' || message['name'].length === 0) {
+        throw new TypeError('Codex MCP tool call has no tool name')
+      }
+      const wireName = message['name']
       const callId = metaCallId(message['meta'])
-      const args = asRecord(message['arguments']) ?? {}
+      const args = asRecord(message['arguments'])
+      if (args === undefined) throw new TypeError('Codex MCP tool call arguments must be an object')
       const original = await this.resolveToolName(wireName)
       if (signal.aborted) throw new Error('Codex MCP tool call aborted')
       const argsJson = JSON.stringify(args)

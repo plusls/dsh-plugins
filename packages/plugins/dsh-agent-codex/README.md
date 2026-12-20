@@ -15,7 +15,7 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
 
 ## 本机 Codex 发现
 
-- 默认在 `PATH`、`~/.local/bin`、`~/.local/share/pnpm/bin`、`~/.npm-global/bin`、`/usr/local/bin`、`/opt/homebrew/bin` 查找 `codex`，执行 `codex --version` 并检查版本不低于 `0.170.0`。
+- 默认在 `PATH` 与常见安装目录查找 `codex`（候选目录与最低版本常量见 `src/discovery.ts`），执行 `codex --version` 并检查版本不低于最低要求。
 - 实例由插件配置显式添加，键名是实例 id；没有配置任何实例时插件不注册 adapter，Hub 运行时选择器里不会出现 Codex。配置示例：
 
 ```yaml
@@ -42,12 +42,12 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
           gpt-6.3-astra: medium
 ```
 
-- 每个实例的 `executable` 为 `null` 时自动发现，`configDir` 为 `null` 时沿用 Codex 默认配置目录；非 `null` 时注入到子进程环境变量 `CODEX_HOME`，必须是显式路径，空字符串会被配置校验拒绝。`env` 没有覆盖时为空对象，键名只接受标准环境变量名，并拒绝 `TOKEN`、`SECRET`、`PASSWORD`、`API_KEY`、`PRIVATE_KEY` 等认证或密钥类变量名；`configDir` 也不能与 `env.CODEX_HOME` 同时配置。
-- `defaultModel` 是新会话默认使用的具体模型 id；`defaultModel: null` 或旧配置中的 `default` 会在目录查询时通过 Codex `config/read` 解析为生效的具体模型。`defaultReasoningEfforts` 是按模型 id 覆盖默认推理强度的字典；默认模型支持推理档位时若未配置覆盖，会使用 Codex `model/list` 返回的 `defaultReasoningEffort`，目录外自定义模型若没有默认档位则会明确报错，设置页要求在标准档位中选择一个。旧版单值 `defaultReasoningEffort` 仍可读取并迁移进 `defaultReasoningEfforts`。
+- 每个实例的 `executable` 为 `null` 时自动发现，`configDir` 为 `null` 时沿用 Codex 默认配置目录；非 `null` 时注入到子进程环境变量 `CODEX_HOME`，必须是显式路径，空字符串会被配置校验拒绝。`env` 没有覆盖时为空对象，键名只接受标准环境变量名，并拒绝 `TOKEN`、`SECRET`、`PASSWORD`、`API_KEY`、`PRIVATE_KEY` 等认证或密钥类变量名；`configDir` 也不能与 `env` 中任意大小写的 `CODEX_HOME` 同时配置。
+- `defaultModel` 是新会话默认使用的具体模型 id；`defaultModel: null` 会在目录查询时通过 Codex `config/read` 解析为生效的具体模型。`defaultReasoningEfforts` 是按模型 id 覆盖默认推理强度的字典；目录内模型未配置覆盖时使用 Codex `model/list` 返回的 `defaultReasoningEffort`，目录外自定义模型必须在标准档位中选择一个默认档位。
 - `defaultMode` 取值为 `default`、`read-only`、`full-access`、`plan`。
 - 实例 id 只允许以小写字母开头，并包含小写字母、数字和连字符；实例创建后 id 不可修改。所有实例都注册为 `type = 'codex'`、`id = 实例 id` 的独立 adapter，Hub 模型路由为 `agent-hub:<实例 id>`。
 - `status()` 按 Hub status 契约始终返回 `warnings` 与 `info` 数组，检查实例实际发现的可执行文件与版本，并在 `info` 中展示可执行文件路径、版本、配置目录、默认模型和默认权限模式；不可用时给出 `diagnostic` 与空 `info`；登录状态和 API 可用性在真正启动会话或首个 turn 时才暴露。
-- 插件提供 `./client` 设置页，在 DSH 设置页和插件管理页的行详情中新增、编辑、删除实例；环境变量在设置页用 JSON 对象编辑。添加或编辑实例时会按草稿的可执行文件、配置目录和环境变量调用 Host 的 `/api/agent-codex/catalog` 查询 Codex 模型列表，过滤隐藏模型，并用 `config/read` 解析出的具体模型预填默认模型；默认模型支持推理档位时必须选择默认档位，目录外模型需要从标准档位中选一个默认档位，其他模型可以按模型添加、修改或删除默认档位覆盖。修改显示名会重新注册该实例 adapter，Hub 会释放该实例正在运行的会话，设置页保存前会提示确认；其余字段变更原地生效于新会话和目录查询并刷新 Hub 状态缓存，运行中的会话保持原进程。
+- 插件提供 `./client` 设置页，在 DSH 设置页和插件管理页的行详情中新增、编辑、删除实例；环境变量在设置页用 JSON 对象编辑。添加或编辑实例时会按草稿的可执行文件、配置目录和环境变量调用 Host 的 `/api/agent-codex/catalog` 查询 Codex 模型列表，过滤隐藏模型，并用 `config/read` 解析出的具体模型预填默认模型；目录内模型可以留空推理强度以沿用模型默认档位，目录外模型需要从标准档位中选一个默认档位，其他模型可以按模型添加、修改或删除默认档位覆盖；执行文件、配置目录或环境变量变化会使旧的模型查询结果失效并重新查询。修改显示名会重新注册该实例 adapter，Hub 会释放该实例正在运行的会话，设置页保存前会提示确认；其余字段变更原地生效于新会话和目录查询并刷新 Hub 状态缓存，运行中的会话保持原进程。
 
 ## 能力映射
 
@@ -55,7 +55,7 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
 - adapter 实现类型 `type` 固定为 `codex`；插件为配置里的每个显式实例注册独立 adapter，adapter id 为实例 id，显示名来自实例 `displayName`。空配置不注册任何实例。
 - system prompt 直接使用 Codex 原生行为，不追加 Hub 组装的完整 DSH system prompt；Codex 会按自身规则加载用户/项目配置与 AGENTS.md。DSH 工具说明通过 stdio MCP server（server 名 `dsh`，工具名前缀 `mcp__dsh__<name>`）的工具 description/schema 提供。
 - Hub 拥有唯一的跨外部 harness 共享 `dsh` skill（`packages/plugins/dsh-agent-hub/skills/dsh/SKILL.md`）：adapter 在打开会话时调用 `readSharedSkill()` 写入会话专属临时目录（`<root>/<name>/SKILL.md`），通过 app-server 的 `skills/extraRoots/set` 挂载，初始化失败或 session dispose 时删除该临时目录；不写入用户 `~/.codex`。
-- 可用模型列表来自 app-server 的 `model/list`（过滤 `hidden: true` 的模型）与 `config/read` 的生效配置；配置里的自定义 provider 模型不在 `model/list` 返回时，adapter 会用标准档位补进目录，并使用 `config.model_reasoning_effort` 或 `medium` 作为默认档位。标准推理档位为 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra`；目录外显式模型按该标准档位补进目录。目录里每个模型都必须带 `reasoningEfforts` 与具体的 `defaultReasoningEffort`（没有推理档位概念的模型为 `[]` 与 `null`）。`providerOptionsSchema` 为空对象 schema（Codex adapter 不接受 providerOptions，传入非空值时明确拒绝）。
+- 可用模型列表来自 app-server 的 `model/list`（过滤 `hidden: true` 的模型）与 `config/read` 的生效配置；`config/read` 失败会直接报错而不静默回退。配置里的自定义 provider 模型不在 `model/list` 返回时，adapter 会用标准档位补进目录，并使用 `config.model_reasoning_effort`（缺失时用 `medium`）作为默认档位；配置中的推理强度若不在标准档位中也会作为目录外档位保留。标准推理档位为 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra`；目录外显式模型按该标准档位补进目录。目录里每个模型都必须带 `reasoningEfforts` 与具体的 `defaultReasoningEffort`（没有推理档位概念的模型为 `[]` 与 `null`）。`providerOptionsSchema` 为空对象 schema（Codex adapter 不接受 providerOptions，传入非空值时明确拒绝）。
 - 权限模式映射为 Codex 的审批策略、沙箱策略与 collaboration mode：
   - `default`：`approvalPolicy: on-request`，`sandbox: workspace-write`，collaboration mode 默认；
   - `read-only`：`approvalPolicy: on-request`，`sandbox: read-only`；
@@ -67,8 +67,9 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
 - 原生会话生命周期：
   - `create` 调 `thread/start`；`resume`/`import` 用持久化句柄调 `thread/resume`；`fork` 调 `thread/fork`；`revert` 解析 `revertToken` 并用 `thread/fork lastTurnId` 创建子 thread。
   - `listSessions` 启动短命 app-server 调 `thread/list`（`sortKey: updated_at`、`sortDirection: desc`），跟随 `nextCursor` 分页并支持 `cwd`、`searchTerm`、`limit`，返回 Hub `HarnessSessionSummary`。
-  - `readHistory` 先读 `thread/read includeTurns: false` 判断 `historyMode`：分页线程（Codex 0.170 默认 `paginated`）通过 `thread/items/list` 分页读取 `userMessage`/`agentMessage`；旧线程用 `thread/read includeTurns: true` 读取 turns；没有可导入文本时明确报错。
+  - `readHistory` 先读 `thread/read includeTurns: false` 判断 `historyMode`：分页线程通过 `thread/items/list` 分页读取 `userMessage`/`agentMessage`；旧线程用 `thread/read includeTurns: true` 读取 turns；没有可导入文本时明确报错。
   - `archive` / `unarchive` 分别调用 `thread/archive` 与 `thread/unarchive`。
+- 启动阶段监听 `launch.signal`；启动被取消或创建 thread 后校验失败时，会关闭已启动的 app-server、MCP 桥与共享 skill，并归档本次新建的原生 thread。
 - DSH 工具通过本地 stdio MCP 桥接入：adapter 在 `127.0.0.1` 随机端口启动带随机 token 鉴权的本地 socket 服务，Codex 拉起的 `lib/mcp-bridge.js` 作为 MCP server `dsh` 连接该服务；`tools/list` 从 `launch.tools.listTools()` 获取定义并按安全 wire name 映射，`tools/call` 从 Codex MCP `params._meta.callId` 取原生调用 id，adapter 先合成带同 id `tool-call` 块的 `assistant` 事件再以同一 callId 调用 `launch.tools.callTool()`。工具结果支持 text、image、file/resource；每次 `followup` 前刷新目录，变化时向 MCP 连接发送 `notifications/tools/list_changed`。Codex 取消 MCP 请求时桥接层 abort 对应调用。
 - Codex 事件翻译：
   - `item/agentMessage/delta` 与 `item/reasoning/summaryTextDelta`/`item/reasoning/textDelta` 映射为 `assistant-delta` 的 `text`/`reasoning` 块，按流内 attempt 重新编码连续 index；
@@ -89,17 +90,17 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
   - 兼容旧版 `execCommandApproval`/`applyPatchApproval` 请求；`currentTime/read` 返回当前 Unix 秒；未知服务端请求明确报错。
 - 输入支持 text 与 image：image 通过 `launch.attachments.readImage()` 取得字节并写入会话专属临时图片文件，以 Codex `localImage` 输入发送；file 输入明确报错。逐条带来源输入会把 `message.messages` 中的全部内容按顺序转换成同一 turn 的 `input` 数组；`inject` 输入暂存并在下一次 `followup`/`steer` 前置合并。
 - 取消协议：`interrupt` 在拿到原生 turn id 后调用 `turn/interrupt` 并等待 turn/completed；取消时先把 pending assistant 以 `interrupted: true` 上报，再结束未完成外部工具结果并发送 `turn-end aborted`。`turn/steer` 需要活动轮次并携带 `expectedTurnId`，校验回执 turnId。
-- app-server 进程退出或关闭时，活动轮次报错并附 stderr 尾部；空闲时发送 `fatal` 事件；dispose 关闭 app-server、MCP 桥、事件队列并清理临时 skill/图片目录。
+- app-server 进程退出或关闭时，活动轮次报错并附 stderr 尾部，然后关闭事件流；空闲时直接关闭事件流，使 Hub 释放当前连接并在下一轮通过 resume 重新打开。dispose 关闭 app-server、MCP 桥、事件队列并清理临时 skill/图片目录。
 
 ## 限制
 
-- 每个会话启动一个独立 Codex app-server 进程；`describeCatalog`、`listSessions`、`readHistory`、`archive` 每次都会启动一个短命 app-server 进程。
-- Codex app-server 0.170 没有等价于 Claude Code `shouldQuery: false` 的无查询上下文注入；turn 中途到达的 `inject` 会缓冲到下一次用户输入或 steer。
+- 每个会话启动一个独立 Codex app-server 进程；`describeCatalog`、`listSessions`、`readHistory`、`archive`、`unarchive` 每次都会启动一个短命 app-server 进程。
+- Codex app-server 没有等价于 Claude Code `shouldQuery: false` 的无查询上下文注入；turn 中途到达的 `inject` 会缓冲到下一次用户输入或 steer，缓冲只在当前会话进程中有效，会话被释放或重新打开时会丢失。
 - 消息级 revert 只支持 turn 收尾 assistant 消息：turn 中间的 assistant 消息没有 `revertToken`，因此不会产生与 Codex 原生历史不一致的子会话。
 - Codex 内部的子线程/子代理通知被过滤，不会映射为当前 DSH 主会话事件；异步用户提问（`agentMessage.questions`）未映射为 Hub 交互，仍按普通 assistant 文本显示。
 - 能力关闭：`commands`、`skills`、`timeline` 为 false；不暴露 Codex 原生斜杠命令和 skill 列表，Codex plan item 仅在 turn 没有其他 assistant 文本时作为 fallback 文本上报，不生成自定义时间线卡片。
 - `model/list` 默认不包含配置里的自定义 provider 模型时，adapter 只能按标准档位推测其支持档位；实际不支持的档位会在 Codex 侧报错。
-- `configDir` 改变不会重新注册实例，只作用于新会话和目录查询；已运行会话保持原进程，这与 Claude Code adapter 因会话发现能力变化而重新注册的行为不同（Codex adapter 通过子进程环境变量支持所有实例的会话发现与历史读取）。
+- `configDir` 改变不会重新注册实例，只作用于新会话和目录查询；已运行会话保持原进程。
 - Codex 原生工具与配置行为继续由 Codex CLI 决定；本插件不拦截或改写 Codex 的 hooks、AGENTS.md、MCP server 配置与 sandbox 实现。完整过程仍以 Codex 原生 rollout 为准。
 
 ## 开发与测试

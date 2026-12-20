@@ -15,6 +15,7 @@ export interface CodexCatalogQueryModel {
   readonly name?: string
   readonly description?: string
   readonly reasoningEfforts: readonly string[]
+  readonly defaultReasoningEffort: string | null
 }
 
 export interface CodexCatalogQueryResult {
@@ -46,11 +47,14 @@ export function parseCatalogQueryResult(value: unknown): CodexCatalogQueryResult
       if (typeof effort !== 'string' || effort.length === 0) return undefined
       reasoningEfforts.push(effort)
     }
+    const defaultEffort = raw['defaultReasoningEffort']
+    if (defaultEffort !== null && (typeof defaultEffort !== 'string' || defaultEffort.length === 0)) return undefined
     models.push({
       id,
       ...(name === undefined ? {} : { name }),
       ...(description === undefined ? {} : { description }),
       reasoningEfforts,
+      defaultReasoningEffort: defaultEffort,
     })
   }
   const defaultModel = value['defaultModel']

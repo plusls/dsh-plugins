@@ -1,6 +1,6 @@
 /** Codex 设置页浏览器入口：在 DSH 设置页和插件行里配置实例。 */
 
-// Type-only joins for the client services and the settings.section SlotMap entry.
+// 仅为客户端服务与 settings.section SlotMap 条目建立类型关联。
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'

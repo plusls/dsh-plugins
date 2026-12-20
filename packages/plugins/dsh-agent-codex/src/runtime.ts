@@ -268,17 +268,34 @@ export async function initializeCodexAppServer(server: CodexAppServer): Promise<
   server.notify('initialized', {})
 }
 
-/** 启动并初始化一个 app-server 进程；初始化失败时关闭进程后再抛出。 */
+/** 启动并初始化一个 app-server 进程；初始化失败或被取消时关闭进程后再抛出。 */
 export async function openCodexAppServer(
   runtime: CodexRuntime,
   options: CodexStartOptions,
+  signal?: AbortSignal,
 ): Promise<CodexAppServer> {
+  signal?.throwIfAborted()
   const server = await runtime.start(options)
+  const abortError = (): Error | undefined => {
+    if (signal === undefined || !signal.aborted) return undefined
+    return signal.reason instanceof Error ? signal.reason : new Error('Codex app-server startup aborted')
+  }
+  const initialAbort = abortError()
+  if (initialAbort !== undefined) {
+    await server.close().catch(() => undefined)
+    throw initialAbort
+  }
+  const onAbort = (): void => { void server.close() }
+  signal?.addEventListener('abort', onAbort, { once: true })
   try {
     await initializeCodexAppServer(server)
+    const initializedAbort = abortError()
+    if (initializedAbort !== undefined) throw initializedAbort
     return server
   } catch (error: unknown) {
     await server.close().catch(() => undefined)
     throw error
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
   }
 }

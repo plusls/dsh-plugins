@@ -32,6 +32,9 @@ class FakeServer implements CodexAppServer {
   threadStartId = 'thread-1'
   forkId = 'fork-thread-1'
   turnCounter = 0
+  failNextTurnStart = false
+  failNextInterrupt = false
+  failNextTurnSteer = false
 
   async request(method: string, params?: unknown): Promise<unknown> {
     this.requests.push({ method, params })
@@ -46,20 +49,26 @@ class FakeServer implements CodexAppServer {
               id: 'gpt-6.2-sol',
               displayName: 'Sol',
               description: 'fast',
-              supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
+              supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }, { reasoningEffort: 'high', description: '' }],
               defaultReasoningEffort: 'low',
               isDefault: true,
             },
             {
               id: 'gpt-6.2-luna',
               displayName: 'Luna',
+              description: '',
               supportedReasoningEfforts: [],
+              defaultReasoningEffort: 'low',
             },
           ],
           nextCursor: null,
         }
       case 'skills/extraRoots/set':
       case 'turn/interrupt':
+        if (this.failNextInterrupt) {
+          this.failNextInterrupt = false
+          throw new Error('turn/interrupt failed')
+        }
         return {}
       case 'thread/start':
         return { thread: { id: this.threadStartId }, model: typeof p['model'] === 'string' ? p['model'] : 'gpt-6.2-sol' }
@@ -71,9 +80,17 @@ class FakeServer implements CodexAppServer {
           model: typeof p['model'] === 'string' ? p['model'] : 'gpt-6.2-sol',
         }
       case 'turn/start':
+        if (this.failNextTurnStart) {
+          this.failNextTurnStart = false
+          throw new Error('turn/start failed')
+        }
         this.turnCounter += 1
         return { turn: { id: 'native-' + String(this.turnCounter) } }
       case 'turn/steer':
+        if (this.failNextTurnSteer) {
+          this.failNextTurnSteer = false
+          throw new Error('turn/steer failed')
+        }
         return { turnId: typeof p['expectedTurnId'] === 'string' ? p['expectedTurnId'] : 'native-1' }
       default:
         return {}
@@ -251,7 +268,7 @@ async function openSession(
   runtime: FakeRuntime,
   launch: HarnessLaunch,
   instance: CodexInstance = makeInstance(),
-): Promise<{ readonly session: CodexSession; readonly events: HarnessEvent[] }> {
+): Promise<{ readonly session: CodexSession; readonly events: HarnessEvent[]; readonly closed: Promise<void> }> {
   const session = await CodexSession.open({
     launch,
     runtime,
@@ -262,10 +279,11 @@ async function openSession(
   })
   openSessions.push(session)
   const events: HarnessEvent[] = []
-  pumps.push((async () => {
+  const closed = (async () => {
     for await (const event of session.events()) events.push(event)
-  })())
-  return { session, events }
+  })()
+  pumps.push(closed)
+  return { session, events, closed }
 }
 
 describe('Codex session', () => {
@@ -571,6 +589,176 @@ describe('Codex session', () => {
     expect(() => readNativeSession(null)).toThrow(/missing/)
     expect(() => readNativeSession({ version: 2, data: { threadId: 't' } })).toThrow(/unsupported/)
     expect(() => readNativeSession({ version: 1, data: { threadId: 1 } })).toThrow(/no threadId/)
+  })
+
+  it('submits plan output and reasoning when no final answer exists', async () => {
+    const runtime = new FakeRuntime()
+    const persistence = makePersistence()
+    const { session, events } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const server = runtime.server
+    await session.send(userInput('plan it'), 'followup', { turnId: 'hub-turn-plan' })
+    server.emit('item/completed', {
+      threadId: 'thread-1',
+      turnId: 'native-1',
+      item: { type: 'reasoning', id: 'reason-1', summary: ['think'], content: [] },
+    })
+    server.emit('item/started', {
+      threadId: 'thread-1',
+      turnId: 'native-1',
+      item: { type: 'plan', id: 'plan-1', text: '' },
+    })
+    server.emit('item/completed', {
+      threadId: 'thread-1',
+      turnId: 'native-1',
+      item: { type: 'plan', id: 'plan-1', text: '- step one\n- step two' },
+    })
+    server.emit('turn/completed', {
+      threadId: 'thread-1',
+      turn: { id: 'native-1', status: 'completed', error: null },
+    })
+    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
+    const assistant = events.find(event => event.type === 'assistant')
+    expect(assistant).toEqual({
+      type: 'assistant',
+      turnId: 'hub-turn-plan',
+      content: [
+        { type: 'reasoning', text: 'think' },
+        { type: 'text', text: '- step one\n- step two' },
+      ],
+      model: 'gpt-6.2-sol',
+      revertToken: { version: 1, lastTurnId: 'native-1' },
+    })
+  })
+
+  it('emits an assistant revert token on a completed turn without output', async () => {
+    const runtime = new FakeRuntime()
+    const persistence = makePersistence()
+    const { session, events } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const server = runtime.server
+    await session.send(userInput('nothing'), 'followup', { turnId: 'hub-turn-empty' })
+    server.emit('turn/completed', {
+      threadId: 'thread-1',
+      turn: { id: 'native-1', status: 'completed', error: null },
+    })
+    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
+    expect(events.filter(event => event.type === 'assistant')).toEqual([{
+      type: 'assistant',
+      turnId: 'hub-turn-empty',
+      content: [],
+      model: 'gpt-6.2-sol',
+      revertToken: { version: 1, lastTurnId: 'native-1' },
+    }])
+  })
+
+  it('keeps the turn model snapshot when Hub switches model mid-turn', async () => {
+    const runtime = new FakeRuntime()
+    const persistence = makePersistence()
+    const { session, events } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const server = runtime.server
+    await session.send(userInput('hello'), 'followup', { turnId: 'hub-turn-model' })
+    await session.setModel('gpt-6.2-luna')
+    server.emit('item/completed', {
+      threadId: 'thread-1',
+      turnId: 'native-1',
+      item: { type: 'agentMessage', id: 'msg-1', text: 'answer', phase: 'final_answer' },
+    })
+    server.emit('turn/completed', {
+      threadId: 'thread-1',
+      turn: { id: 'native-1', status: 'completed', error: null },
+    })
+    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
+    expect(events.find(event => event.type === 'assistant')).toEqual({
+      type: 'assistant',
+      turnId: 'hub-turn-model',
+      content: [{ type: 'text', text: 'answer' }],
+      model: 'gpt-6.2-sol',
+      revertToken: { version: 1, lastTurnId: 'native-1' },
+    })
+    expect((await session.describe()).config.model).toBe('gpt-6.2-luna')
+  })
+
+  it('restores buffered inject input when turn start or steer fails', async () => {
+    const runtime = new FakeRuntime()
+    const persistence = makePersistence()
+    const { session, events } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const server = runtime.server
+    await session.send(userInput('context'), 'inject', { turnId: 'hub-turn-inject' })
+    server.failNextTurnStart = true
+    await expect(session.send(userInput('ask'), 'followup', { turnId: 'hub-turn-inject' })).rejects.toThrow(/turn\/start failed/)
+    await session.send(userInput('ask again'), 'followup', { turnId: 'hub-turn-inject' })
+    const turnStart = paramsOf(server.requests.filter(request => request.method === 'turn/start').at(-1)?.params)
+    expect(turnStart['input']).toEqual([
+      { type: 'text', text: 'context', text_elements: [] },
+      { type: 'text', text: 'ask again', text_elements: [] },
+    ])
+    await session.send(userInput('later context'), 'inject', { turnId: 'hub-turn-inject' })
+    server.failNextTurnSteer = true
+    await expect(session.send(userInput('more'), 'steer', { turnId: 'hub-turn-inject' })).rejects.toThrow(/turn\/steer failed/)
+    await session.send(userInput('more again'), 'steer', { turnId: 'hub-turn-inject' })
+    const steer = paramsOf(server.requests.filter(request => request.method === 'turn/steer').at(-1)?.params)
+    expect(steer['input']).toEqual([
+      { type: 'text', text: 'later context', text_elements: [] },
+      { type: 'text', text: 'more again', text_elements: [] },
+    ])
+    server.emit('turn/completed', {
+      threadId: 'thread-1',
+      turn: { id: 'native-1', status: 'completed', error: null },
+    })
+    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
+  })
+
+  it('rejects invalid launch reasoning before creating a native thread', async () => {
+    const runtime = new FakeRuntime()
+    const persistence = makePersistence()
+    await expect(openSession(runtime, makeLaunch({
+      persistence: persistence.store,
+      mode: null,
+      model: 'gpt-6.2-luna',
+      reasoningEffort: 'high',
+    }))).rejects.toThrow(/unknown Codex reasoning effort/)
+    expect(runtime.servers).toHaveLength(1)
+    expect(runtime.server.requests.some(request => request.method === 'thread/start')).toBe(false)
+  })
+
+  it('closes the event stream on app-server exit so Hub can resume next turn', async () => {
+    const runtime = new FakeRuntime()
+    const persistence = makePersistence()
+    const { session, events, closed } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const server = runtime.server
+    await session.send(userInput('crash'), 'followup', { turnId: 'hub-turn-exit' })
+    server.emitExit({ code: 1, signal: null, error: undefined })
+    await closed
+    expect(events.at(-1)).toMatchObject({
+      type: 'turn-end',
+      turnId: 'hub-turn-exit',
+      reason: 'error',
+      error: { code: 'CODEX_PROCESS' },
+    })
+    await session.dispose()
+    openSessions.pop()
+
+    const idleRuntime = new FakeRuntime()
+    const idle = await openSession(idleRuntime, makeLaunch({ persistence: makePersistence().store, mode: null }))
+    idleRuntime.server.emitExit({ code: 0, signal: null, error: undefined })
+    await idle.closed
+    expect(idle.events).toEqual([])
+    await idle.session.dispose()
+    openSessions.pop()
+  })
+
+  it('fails interrupt without unhandled rejection and closes a desynced stream', async () => {
+    const runtime = new FakeRuntime()
+    const persistence = makePersistence()
+    const { session, events, closed } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const server = runtime.server
+    await session.send(userInput('run'), 'followup', { turnId: 'hub-turn-int-fail' })
+    server.emit('turn/started', { threadId: 'thread-1', turn: { id: 'native-1' } })
+    server.failNextInterrupt = true
+    await expect(session.interrupt()).rejects.toThrow(/turn\/interrupt failed/)
+    await closed
+    expect(events.at(-1)).toEqual({ type: 'turn-end', turnId: 'hub-turn-int-fail', reason: 'aborted' })
+    await session.dispose()
+    openSessions.pop()
   })
 })
 

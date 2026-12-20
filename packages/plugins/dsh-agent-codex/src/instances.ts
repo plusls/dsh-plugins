@@ -22,7 +22,7 @@ export interface InstanceOptions {
   readonly defaultReasoningEfforts: Readonly<Record<string, EffortLevelName>>
 }
 
-/** 配置 schema 解析出的实例值；旧版单值默认推理强度仅用于兼容迁移。 */
+/** 配置 schema 解析出的实例值。 */
 export interface InstanceConfig {
   readonly displayName: string
   readonly executable?: string | null
@@ -31,7 +31,6 @@ export interface InstanceConfig {
   readonly defaultModel?: string | null
   readonly defaultMode?: CodexModeId
   readonly defaultReasoningEfforts?: Readonly<Record<string, EffortLevelName>>
-  readonly defaultReasoningEffort?: EffortLevelName | null
 }
 
 export interface CodexInstance extends InstanceOptions {
@@ -43,7 +42,6 @@ const nullableNonEmptyString = Schema.union([nonEmptyString, Schema.const(null)]
 const modeSchema = Schema.union(MODE_DEFINITIONS.map(mode => Schema.const(mode.id))).default('default')
 const effortLevelSchema = Schema.union(EFFORT_LEVELS.map(level => Schema.const(level)))
 const effortsSchema = Schema.dict(effortLevelSchema.required(), nonEmptyString).default({})
-const legacyEffortSchema = Schema.union([...EFFORT_LEVELS.map(level => Schema.const(level)), Schema.const(null)])
 
 const commonInstanceFields = {
   displayName: nonEmptyString.required().description('实例显示名。'),
@@ -51,7 +49,6 @@ const commonInstanceFields = {
   defaultModel: nullableNonEmptyString.description('新会话默认模型的具体 id；null 时按 Codex 配置中的模型解析。'),
   defaultMode: modeSchema.description('新会话默认权限模式。'),
   defaultReasoningEfforts: effortsSchema.description('按模型 id 覆盖默认推理强度；没有覆盖的模型沿用模型自身默认档位。'),
-  defaultReasoningEffort: legacyEffortSchema.description('旧版单值默认推理强度；读取时迁移到 defaultReasoningEfforts。'),
 }
 
 const defaultConfigDirInstanceSchema = Schema.object({
@@ -82,7 +79,7 @@ function normalizePath(value: string | null): string | null {
   return value === null ? null : expandHomePath(value.trim())
 }
 
-/** 把已通过 Config schema 的实例表归一成运行期完整的实例列表，并迁移旧版默认档位配置。 */
+/** 把已通过 Config schema 的实例表归一成运行期完整的实例列表。 */
 export function resolveInstances(raw: Readonly<Record<string, InstanceConfig>>): readonly CodexInstance[] {
   return Object.entries(raw).map(([id, options]) => {
     const executable = normalizePath(options.executable ?? null)
@@ -91,10 +88,6 @@ export function resolveInstances(raw: Readonly<Record<string, InstanceConfig>>):
     const configuredModel = (options.defaultModel ?? '').trim()
     const defaultModel = configuredModel.length === 0 ? 'default' : configuredModel
     const defaultReasoningEfforts: Record<string, EffortLevelName> = options.defaultReasoningEfforts === undefined ? {} : { ...options.defaultReasoningEfforts }
-    if (options.defaultReasoningEffort !== undefined && options.defaultReasoningEffort !== null
-      && defaultReasoningEfforts[defaultModel] === undefined) {
-      defaultReasoningEfforts[defaultModel] = options.defaultReasoningEffort
-    }
     return {
       id,
       displayName: options.displayName,

@@ -5,7 +5,7 @@ import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { EFFORT_LEVELS, MODE_DEFINITIONS, isModeId } from '../catalog.ts'
 import { CATALOG_REQUEST_PATH, parseCatalogQueryResult, type CodexCatalogQueryModel } from '../catalog-route.ts'
-import { isInstanceId, supportsNativeSessionDiscovery } from '../instance-id.ts'
+import { isInstanceId } from '../instance-id.ts'
 import type { InstanceConfig } from '../instances.ts'
 import {
   EMPTY_DRAFT,
@@ -32,7 +32,7 @@ export type CodexSettingsProps =
 type Editor =
   | { readonly kind: 'none' }
   | { readonly kind: 'create'; readonly id: string; readonly draft: InstanceDraft; readonly revision: number | undefined }
-  | { readonly kind: 'edit'; readonly id: string; readonly draft: InstanceDraft; readonly originalDisplayName: string; readonly originalNativeDiscovery: boolean; readonly revision: number | undefined }
+  | { readonly kind: 'edit'; readonly id: string; readonly draft: InstanceDraft; readonly originalDisplayName: string; readonly revision: number | undefined }
 
 type SettingsOps = Parameters<ConfigForm<CodexConfigValue>['mutate']>[0]
 
@@ -99,10 +99,7 @@ export function CodexSettings(props: CodexSettingsProps) {
         if (current.kind === 'none' || current.draft.defaultModel.trim().length > 0) return current
         const suggested = parsed.defaultModel ?? parsed.models[0]?.id
         if (suggested === undefined) return current
-        const efforts = { ...current.draft.defaultReasoningEfforts }
-        if (efforts['default'] !== undefined && efforts[suggested] === undefined) efforts[suggested] = efforts['default']
-        delete efforts['default']
-        return { ...current, draft: { ...current.draft, defaultModel: suggested, defaultReasoningEfforts: efforts } }
+        return { ...current, draft: { ...current.draft, defaultModel: suggested } }
       })
     } catch (cause: unknown) {
       if (generation !== queryGeneration.current) return
@@ -146,8 +143,7 @@ export function CodexSettings(props: CodexSettingsProps) {
   const restartPending = editor.kind === 'edit'
     && builtEditor !== null
     && builtEditor.ok
-    && (builtEditor.value.displayName !== editor.originalDisplayName
-      || supportsNativeSessionDiscovery(builtEditor.value) !== editor.originalNativeDiscovery)
+    && builtEditor.value.displayName !== editor.originalDisplayName
 
   const mutate = async (ops: SettingsOps, revision: number | undefined, onAccepted: () => void): Promise<void> => {
     setBusy(true)
@@ -197,7 +193,6 @@ export function CodexSettings(props: CodexSettingsProps) {
       id,
       draft,
       originalDisplayName: options.displayName,
-      originalNativeDiscovery: supportsNativeSessionDiscovery(options),
       revision: snapshot.revision,
     })
     setCatalog(EMPTY_CATALOG)
@@ -206,6 +201,10 @@ export function CodexSettings(props: CodexSettingsProps) {
 
   const patchDraft = (patch: Partial<InstanceDraft>): void => {
     setConfirmRestart(false)
+    if ('executable' in patch || 'configDir' in patch || 'envText' in patch) {
+      queryGeneration.current += 1
+      setCatalog(EMPTY_CATALOG)
+    }
     setEditor(current => current.kind === 'none' ? current : { ...current, draft: { ...current.draft, ...patch } })
   }
 
@@ -218,11 +217,10 @@ export function CodexSettings(props: CodexSettingsProps) {
       if (current.kind === 'none') return current
       const modelId = current.draft.defaultModel.trim()
       const next = { ...current.draft.defaultReasoningEfforts }
-      if (modelId.length > 0 && modelId !== 'default') {
+      if (modelId.length > 0) {
         if (effort.length === 0) delete next[modelId]
         else next[modelId] = effort
       }
-      delete next['default']
       return { ...current, draft: { ...current.draft, defaultReasoningEfforts: next } }
     })
   }
@@ -297,10 +295,10 @@ export function CodexSettings(props: CodexSettingsProps) {
   const defaultEfforts: readonly string[] = knownDefault === undefined ? EFFORT_LEVELS : knownDefault.reasoningEfforts
   const defaultEffortValue = editor.kind === 'none'
     ? ''
-    : editor.draft.defaultReasoningEfforts[defaultModelValue] ?? editor.draft.defaultReasoningEfforts['default'] ?? ''
+    : editor.draft.defaultReasoningEfforts[defaultModelValue] ?? ''
   const overrideEntries = editor.kind === 'none'
     ? []
-    : Object.entries(editor.draft.defaultReasoningEfforts).filter(([modelId]) => modelId !== defaultModelValue && modelId !== 'default')
+    : Object.entries(editor.draft.defaultReasoningEfforts).filter(([modelId]) => modelId !== defaultModelValue)
   const candidateModels = editor.kind === 'none'
     ? []
     : catalog.models.filter(model => model.id !== defaultModelValue
