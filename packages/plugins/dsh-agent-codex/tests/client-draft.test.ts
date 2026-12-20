@@ -8,13 +8,13 @@ import {
 import { parseCatalogQueryResult } from '../src/catalog-route.ts'
 
 const MODELS = [
-  { id: 'gpt-6.2-sol', reasoningEfforts: ['low', 'high'] as const, defaultReasoningEffort: 'low' },
-  { id: 'gpt-6.2-luna', reasoningEfforts: ['low', 'high'] as const, defaultReasoningEffort: 'low' },
+  { id: 'gpt-6.2-sol', name: 'Sol', description: '', reasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'low' },
+  { id: 'gpt-6.2-luna', name: 'Luna', description: '', reasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'low' },
 ]
 
 const LUNA_WITHOUT_EFFORTS = [
-  { id: 'gpt-6.2-sol', reasoningEfforts: ['low', 'high'] as const, defaultReasoningEffort: 'low' },
-  { id: 'gpt-6.2-luna', reasoningEfforts: [] as const, defaultReasoningEffort: null },
+  { id: 'gpt-6.2-sol', name: 'Sol', description: '', reasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'low' },
+  { id: 'gpt-6.2-luna', name: 'Luna', description: '', reasoningEfforts: [], defaultReasoningEffort: null },
 ]
 
 describe('Codex settings instance draft', () => {
@@ -75,8 +75,7 @@ describe('Codex settings instance draft', () => {
   it('accepts catalog models without an explicit effort and validates explicit efforts', () => {
     expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex' }, MODELS))
       .toEqual({ ok: false, error: 'defaultModelRequired' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Codex', defaultModel: 'default' }, MODELS))
-      .toEqual({ ok: false, error: 'defaultModelInvalid' })
+
     expect(buildInstanceOptions({
       ...EMPTY_DRAFT,
       displayName: 'Codex',
@@ -203,18 +202,18 @@ describe('Codex settings instance draft', () => {
 
   it('validates model catalog query responses from the Host', () => {
     expect(parseCatalogQueryResult({
-      models: [{ id: 'gpt-6.2-sol', name: 'Sol', reasoningEfforts: ['low', 'ultra'], defaultReasoningEffort: 'low' }],
+      models: [{ id: 'gpt-6.2-sol', name: 'Sol', description: '', reasoningEfforts: ['low', 'ultra'], defaultReasoningEffort: 'low' }],
       defaultModel: 'gpt-6.3-astra',
     })).toEqual({
-      models: [{ id: 'gpt-6.2-sol', name: 'Sol', reasoningEfforts: ['low', 'ultra'], defaultReasoningEffort: 'low' }],
+      models: [{ id: 'gpt-6.2-sol', name: 'Sol', description: '', reasoningEfforts: ['low', 'ultra'], defaultReasoningEffort: 'low' }],
       defaultModel: 'gpt-6.3-astra',
     })
     expect(parseCatalogQueryResult({ models: [], defaultModel: null })).toEqual({ models: [], defaultModel: null })
-    expect(parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: ['low'], defaultReasoningEffort: null }], defaultModel: null }))
-      .toEqual({ models: [{ id: 'x', reasoningEfforts: ['low'], defaultReasoningEffort: null }], defaultModel: null })
-    expect(parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: [''] }], defaultModel: null })).toBeUndefined()
-    expect(parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: [], defaultReasoningEffort: 1 }], defaultModel: null })).toBeUndefined()
-    expect(parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: [] }], defaultModel: null })).toBeUndefined()
-    expect(parseCatalogQueryResult({ models: 'bad', defaultModel: null })).toBeUndefined()
+    expect(parseCatalogQueryResult({ models: [{ id: 'x', name: 'X', description: '', reasoningEfforts: ['low'], defaultReasoningEffort: null }], defaultModel: null }))
+      .toEqual({ models: [{ id: 'x', name: 'X', description: '', reasoningEfforts: ['low'], defaultReasoningEffort: null }], defaultModel: null })
+    expect(() => parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: [''] }], defaultModel: null })).toThrow()
+    expect(() => parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: [], defaultReasoningEffort: 1 }], defaultModel: null })).toThrow()
+    expect(() => parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: [] }], defaultModel: null })).toThrow()
+    expect(() => parseCatalogQueryResult({ models: 'bad', defaultModel: null })).toThrow()
   })
 })

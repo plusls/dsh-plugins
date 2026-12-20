@@ -17,36 +17,55 @@ import { HARNESS_PROTOCOL_VERSION } from '@plusls/dsh-agent-hub'
 import { discoverCodexExecutable, type DiscoveredCodex } from './discovery.ts'
 import {
   buildHubCatalog,
-  EFFORT_LEVELS,
-  parseModelCatalog,
+  catalogFromModelEntries,
   prepareModelCatalog,
   resolveRequestedModel,
   withExplicitModel,
 } from './catalog.ts'
 import type { CodexCatalogQuery, CodexCatalogQueryModel, CodexCatalogQueryResult } from './catalog-route.ts'
 import { instanceEnvironment, type CodexInstance } from './instances.ts'
+import {
+  parseKnownItem,
+  threadItemsListResponseSchema,
+  threadListResponseSchema,
+  threadReadMetadataResponseSchema,
+  threadReadTurnsResponseSchema,
+} from './protocol.ts'
 import { queryCodexModels } from './query.ts'
-import { asRecord } from './record.ts'
 import { createCodexRuntime, openCodexAppServer, type CodexAppServer, type CodexRuntime } from './runtime.ts'
 import { buildConfig, CodexSession, nativePersistence, readNativeThreadId, resolveModeId } from './session.ts'
 import { agentMessageText, messageOfError, userMessageText } from './translate.ts'
 
 const DISCOVERY_CACHE_MS = 10_000
 
+export interface CatalogQueryContext {
+  readonly cwd: string
+  readonly runtime?: CodexRuntime
+  readonly warn?: (message: string) => void
+  readonly discover?: (options: { readonly explicit?: string; readonly env: NodeJS.ProcessEnv; readonly home?: string }) => Promise<DiscoveredCodex>
+  readonly baseEnv?: NodeJS.ProcessEnv
+  readonly home?: string
+}
+
 export interface CodexAdapterOptions {
   readonly instance: CodexInstance
   readonly runtime?: CodexRuntime
   readonly warn?: (message: string) => void
-  readonly discover?: () => Promise<DiscoveredCodex>
+  readonly discover?: (options: { readonly explicit?: string; readonly env: NodeJS.ProcessEnv; readonly home?: string }) => Promise<DiscoveredCodex>
+  /** 测试可注入时钟；默认使用系统时间。 */
+  readonly now?: () => number
+  /** 测试可注入工作目录；默认读取 process.cwd()。 */
+  readonly cwd?: () => string
+  /** 测试可注入基础环境变量；默认读取 process.env。 */
+  readonly baseEnv?: NodeJS.ProcessEnv
+  /** 透传给 Codex CLI 发现的 home 目录；省略时由 discovery 读取系统 home。 */
+  readonly home?: string
 }
 
-function nonEmpty(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined
-  return value.trim().length === 0 ? undefined : value
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+function nonEmpty(value: string | null | undefined): string | undefined {
+  if (value === null || value === undefined) return undefined
+  const trimmed = value.trim()
+  return trimmed.length === 0 ? undefined : trimmed
 }
 
 async function withAppServer<T>(
@@ -63,43 +82,46 @@ async function withAppServer<T>(
     return await fn(server)
   } finally {
     signal?.removeEventListener('abort', onAbort)
-    await server.close().catch(() => undefined)
+    try {
+      await server.close()
+    } catch (error: unknown) {
+      options.warn('codex: app-server cleanup failed: ' + messageOfError(error))
+    }
   }
 }
 
 export async function queryCodexCatalog(
   query: CodexCatalogQuery,
   signal: AbortSignal,
-  runtime: CodexRuntime = createCodexRuntime(),
-  warn: (message: string) => void = () => undefined,
-  discover: (options: { explicit?: string; env: NodeJS.ProcessEnv }) => Promise<DiscoveredCodex> = discoverCodexExecutable,
+  context: CatalogQueryContext,
 ): Promise<CodexCatalogQueryResult> {
-  const env = instanceEnvironment({ configDir: query.configDir, env: query.env })
+  const runtime = context.runtime ?? createCodexRuntime()
+  const warn = context.warn ?? (() => undefined)
+  const baseEnv = context.baseEnv ?? process.env
+  const env = instanceEnvironment({ configDir: query.configDir, env: query.env }, baseEnv)
+  const discover = context.discover ?? discoverCodexExecutable
   const discovered = await discover({
     ...(query.executable === null ? {} : { explicit: query.executable }),
     env,
+    ...(context.home === undefined ? {} : { home: context.home }),
   })
   signal.throwIfAborted()
   return await withAppServer(runtime, {
     executable: discovered.executable,
     env,
-    cwd: process.cwd(),
+    cwd: context.cwd,
     warn,
   }, signal, async server => {
-    const { rawModels, defaults } = await queryCodexModels(server, process.cwd())
-    const parsed = parseModelCatalog(rawModels, defaults.model)
-    const models: CodexCatalogQueryModel[] = parsed.models.map(model => ({
+    const { entries, defaults } = await queryCodexModels(server, context.cwd)
+    const catalog = catalogFromModelEntries(entries, defaults)
+    const models: CodexCatalogQueryModel[] = catalog.models.map(model => ({
       id: model.id,
-      ...(model.name === undefined ? {} : { name: model.name }),
-      ...(model.description === undefined ? {} : { description: model.description }),
+      name: model.name,
+      description: model.description,
       reasoningEfforts: [...model.reasoningEfforts],
-      defaultReasoningEffort: model.defaultReasoningEffort ?? null,
+      defaultReasoningEffort: model.defaultReasoningEffort,
     }))
-    const defaultModel = defaults.model ?? parsed.defaultModelId ?? null
-    if (defaultModel !== null && !models.some(model => model.id === defaultModel)) {
-      models.push({ id: defaultModel, reasoningEfforts: [...EFFORT_LEVELS], defaultReasoningEffort: null })
-    }
-    return { models, defaultModel }
+    return { models, defaultModel: catalog.defaultModelId }
   })
 }
 
@@ -109,7 +131,11 @@ export class CodexAdapter implements HarnessAdapter {
   private instance: CodexInstance
   private readonly runtime: CodexRuntime
   private readonly warn: (message: string) => void
-  private readonly customDiscover: (() => Promise<DiscoveredCodex>) | undefined
+  private readonly customDiscover: CodexAdapterOptions['discover']
+  private readonly now: () => number
+  private readonly cwd: () => string
+  private readonly baseEnv: NodeJS.ProcessEnv
+  private readonly home: string | undefined
   private generation = 0
   private cached: { readonly expiresAt: number; readonly generation: number; readonly promise: Promise<DiscoveredCodex> } | undefined
 
@@ -119,6 +145,10 @@ export class CodexAdapter implements HarnessAdapter {
     this.runtime = options.runtime ?? createCodexRuntime()
     this.warn = options.warn ?? (() => undefined)
     this.customDiscover = options.discover
+    this.now = options.now ?? Date.now
+    this.cwd = options.cwd ?? (() => process.cwd())
+    this.baseEnv = options.baseEnv ?? process.env
+    this.home = options.home
   }
 
   /** 已注册的 adapter 在配置热更新时原地替换实例配置，无需重新注册。 */
@@ -135,14 +165,15 @@ export class CodexAdapter implements HarnessAdapter {
     const instance = this.instance
     try {
       const discovered = await this.discover(instance)
+      const configuredDir = instance.configDir ?? instanceEnvironment(instance, this.baseEnv)['CODEX_HOME'] ?? 'Codex 默认'
       return {
         available: true,
         warnings: [],
         info: [
           { label: '可执行文件', value: discovered.executable, description: null },
           { label: '版本', value: discovered.version, description: null },
-          { label: '配置目录', value: instance.configDir ?? instanceEnvironment(instance)['CODEX_HOME'] ?? 'Codex 默认', description: null },
-          { label: '默认模型', value: instance.defaultModel === 'default' ? 'Codex 默认（按配置解析）' : instance.defaultModel, description: null },
+          { label: '配置目录', value: configuredDir, description: null },
+          { label: '默认模型', value: instance.defaultModel === null ? 'Codex 默认（按配置解析）' : instance.defaultModel, description: null },
           { label: '默认权限模式', value: instance.defaultMode, description: null },
         ],
       }
@@ -193,12 +224,12 @@ export class CodexAdapter implements HarnessAdapter {
     signal.throwIfAborted()
     return await withAppServer(this.runtime, {
       executable: discovered.executable,
-      env: instanceEnvironment(instance),
+      env: instanceEnvironment(instance, this.baseEnv),
       cwd: request.cwd,
       warn: this.warn,
     }, signal, async server => {
-      const { rawModels, defaults: configDefaults } = await queryCodexModels(server, request.cwd)
-      const parsedCatalog = parseModelCatalog(rawModels, configDefaults.model)
+      const { entries, defaults: configDefaults } = await queryCodexModels(server, request.cwd)
+      const parsedCatalog = catalogFromModelEntries(entries, configDefaults)
       const prepared = prepareModelCatalog(parsedCatalog, {
         defaultModel: instance.defaultModel,
         defaultReasoningEfforts: instance.defaultReasoningEfforts,
@@ -242,6 +273,7 @@ export class CodexAdapter implements HarnessAdapter {
       version: discovered.version,
       instance,
       warn: this.warn,
+      baseEnv: this.baseEnv,
     })
   }
 
@@ -250,8 +282,8 @@ export class CodexAdapter implements HarnessAdapter {
     const discovered = await this.discover(instance)
     return await withAppServer(this.runtime, {
       executable: discovered.executable,
-      env: instanceEnvironment(instance),
-      cwd: process.cwd(),
+      env: instanceEnvironment(instance, this.baseEnv),
+      cwd: this.cwd(),
       warn: this.warn,
     }, undefined, async server => {
       const summaries: HarnessSessionSummary[] = []
@@ -269,37 +301,27 @@ export class CodexAdapter implements HarnessAdapter {
           ...(query === undefined ? {} : { searchTerm: query }),
           ...(cursor === null ? {} : { cursor }),
         })
-        const record = asRecord(raw)
-        if (record === undefined) throw new TypeError('Codex thread/list returned a non-object response')
-        const data = record['data']
-        if (!Array.isArray(data)) throw new TypeError('Codex thread/list response has no data array')
-        for (const entry of data) {
-          if (!isRecord(entry)) continue
-          const threadId = typeof entry['id'] === 'string' && entry['id'].length > 0 ? entry['id'] : undefined
-          if (threadId === undefined || seenIds.has(threadId)) continue
-          seenIds.add(threadId)
-          const cwd = (typeof entry['cwd'] === 'string' && entry['cwd'].length > 0 ? entry['cwd'] : undefined) ?? request.cwd
-          if (cwd === undefined) continue
-          const title = nonEmpty(typeof entry['name'] === 'string' ? entry['name'] : undefined)
-            ?? nonEmpty(typeof entry['preview'] === 'string' ? entry['preview'] : undefined)
-          const description = nonEmpty(typeof entry['preview'] === 'string' ? entry['preview'] : undefined)
-          const updatedAt = typeof entry['updatedAt'] === 'number' && Number.isFinite(entry['updatedAt'])
-            ? new Date(entry['updatedAt'] * 1000).toISOString()
-            : undefined
+        const response = threadListResponseSchema.parse(raw)
+        for (const entry of response.data) {
+          if (seenIds.has(entry.id)) continue
+          seenIds.add(entry.id)
+          const title = nonEmpty(entry.name) ?? nonEmpty(entry.preview)
+          const description = nonEmpty(entry.preview)
           summaries.push({
-            persistence: nativePersistence(threadId),
-            cwd,
+            persistence: nativePersistence(entry.id),
+            cwd: entry.cwd,
             ...(title === undefined ? {} : { title }),
             ...(description === undefined ? {} : { description }),
-            ...(updatedAt === undefined ? {} : { updatedAt }),
+            updatedAt: entry.updatedAt,
           })
           if (limit !== undefined && summaries.length >= limit) return summaries
         }
-        const next = record['nextCursor']
-        if (typeof next !== 'string' || next.length === 0) break
-        if (seenCursors.has(next)) break
-        seenCursors.add(next)
-        cursor = next
+        if (response.nextCursor === null) return summaries
+        if (seenCursors.has(response.nextCursor)) {
+          throw new Error('Codex thread/list repeated a pagination cursor')
+        }
+        seenCursors.add(response.nextCursor)
+        cursor = response.nextCursor
       }
       return summaries
     })
@@ -311,22 +333,28 @@ export class CodexAdapter implements HarnessAdapter {
     const discovered = await this.discover(instance)
     return await withAppServer(this.runtime, {
       executable: discovered.executable,
-      env: instanceEnvironment(instance),
-      cwd: process.cwd(),
+      env: instanceEnvironment(instance, this.baseEnv),
+      cwd: this.cwd(),
       warn: this.warn,
     }, undefined, async server => {
       const rows = await readHistoryItems(server, threadId)
       const history: HarnessHistoryMessage[] = []
       for (const item of rows) {
-        const record = asRecord(item)
-        if (record === undefined) continue
-        const type = record['type']
-        if (type === 'userMessage') {
-          const text = userMessageText(record)
-          if (text !== undefined) history.push({ role: 'user', content: [{ type: 'text', text }] })
-        } else if (type === 'agentMessage') {
-          const text = agentMessageText(record)
-          if (text !== undefined && text.trim().length > 0) history.push({ role: 'assistant', content: [{ type: 'text', text }] })
+        const parsed = parseKnownItem(item)
+        if (parsed === null) continue
+        switch (parsed.type) {
+          case 'userMessage': {
+            const text = userMessageText(parsed)
+            if (text !== null) history.push({ role: 'user', content: [{ type: 'text', text }] })
+            break
+          }
+          case 'agentMessage': {
+            const text = agentMessageText(parsed)
+            if (text.trim().length > 0) history.push({ role: 'assistant', content: [{ type: 'text', text }] })
+            break
+          }
+          default:
+            break
         }
       }
       if (history.length === 0) {
@@ -342,8 +370,8 @@ export class CodexAdapter implements HarnessAdapter {
     const discovered = await this.discover(instance)
     await withAppServer(this.runtime, {
       executable: discovered.executable,
-      env: instanceEnvironment(instance),
-      cwd: process.cwd(),
+      env: instanceEnvironment(instance, this.baseEnv),
+      cwd: this.cwd(),
       warn: this.warn,
     }, undefined, async server => {
       await server.request('thread/archive', { threadId })
@@ -356,8 +384,8 @@ export class CodexAdapter implements HarnessAdapter {
     const discovered = await this.discover(instance)
     await withAppServer(this.runtime, {
       executable: discovered.executable,
-      env: instanceEnvironment(instance),
-      cwd: process.cwd(),
+      env: instanceEnvironment(instance, this.baseEnv),
+      cwd: this.cwd(),
       warn: this.warn,
     }, undefined, async server => {
       await server.request('thread/unarchive', { threadId })
@@ -365,26 +393,27 @@ export class CodexAdapter implements HarnessAdapter {
   }
 
   private discover(instance: CodexInstance): Promise<DiscoveredCodex> {
-    const now = Date.now()
+    const now = this.now()
     if (this.cached !== undefined && this.cached.generation === this.generation && now < this.cached.expiresAt) {
       return this.cached.promise
     }
+    const options = {
+      ...(instance.executable === null ? {} : { explicit: instance.executable }),
+      env: instanceEnvironment(instance, this.baseEnv),
+      ...(this.home === undefined ? {} : { home: this.home }),
+    }
     const promise = this.customDiscover === undefined
-      ? discoverCodexExecutable({
-        ...(instance.executable === null ? {} : { explicit: instance.executable }),
-        env: instanceEnvironment(instance),
-      })
-      : this.customDiscover()
+      ? discoverCodexExecutable(options)
+      : this.customDiscover(options)
     this.cached = { expiresAt: now + DISCOVERY_CACHE_MS, generation: this.generation, promise }
     return promise
   }
 }
 
 async function readHistoryItems(server: CodexAppServer, threadId: string): Promise<unknown[]> {
-  const metadata = await server.request('thread/read', { threadId, includeTurns: false })
-  const metadataThread = asRecord(metadata)?.['thread']
-  const historyMode = isRecord(metadataThread) ? metadataThread['historyMode'] : undefined
-  if (historyMode === 'paginated') {
+  const metadataRaw = await server.request('thread/read', { threadId, includeTurns: false })
+  const metadata = threadReadMetadataResponseSchema.parse(metadataRaw)
+  if (metadata.thread.historyMode === 'paginated') {
     const items: unknown[] = []
     const seenCursors = new Set<string>()
     let cursor: string | null = null
@@ -395,31 +424,22 @@ async function readHistoryItems(server: CodexAppServer, threadId: string): Promi
         sortDirection: 'asc',
         ...(cursor === null ? {} : { cursor }),
       })
-      const record = asRecord(raw)
-      if (record === undefined) throw new TypeError('Codex thread/items/list returned a non-object response')
-      const data = record['data']
-      if (!Array.isArray(data)) throw new TypeError('Codex thread/items/list response has no data array')
-      for (const row of data) {
-        const entry = asRecord(row)
-        if (entry !== undefined && entry['item'] !== undefined) items.push(entry['item'])
+      const response = threadItemsListResponseSchema.parse(raw)
+      for (const entry of response.data) items.push(entry.item)
+      if (response.nextCursor === null) return items
+      if (seenCursors.has(response.nextCursor)) {
+        throw new Error('Codex thread/items/list repeated a pagination cursor')
       }
-      const next = record['nextCursor']
-      if (typeof next !== 'string' || next.length === 0) return items
-      if (seenCursors.has(next)) throw new Error('Codex thread/items/list repeated a pagination cursor')
-      seenCursors.add(next)
-      cursor = next
+      seenCursors.add(response.nextCursor)
+      cursor = response.nextCursor
     }
     throw new Error('Codex thread/items/list pagination exceeded the page limit')
   }
   const raw = await server.request('thread/read', { threadId, includeTurns: true })
-  const thread = asRecord(raw)?.['thread']
-  const turns = isRecord(thread) ? thread['turns'] : undefined
-  if (!Array.isArray(turns)) return []
+  const response = threadReadTurnsResponseSchema.parse(raw)
   const items: unknown[] = []
-  for (const turn of turns) {
-    const turnRecord = asRecord(turn)
-    const turnItems = turnRecord === undefined ? undefined : turnRecord['items']
-    if (Array.isArray(turnItems)) items.push(...turnItems)
+  for (const turn of response.thread.turns) {
+    for (const item of turn.items) items.push(item)
   }
   return items
 }

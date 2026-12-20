@@ -103,10 +103,11 @@ function parseVersion(output: string): readonly [number, number, number] | undef
 }
 
 function versionAtLeast(version: readonly [number, number, number]): boolean {
-  for (let index = 0; index < 3; index++) {
-    if (version[index] !== MINIMUM_VERSION[index]) return (version[index] ?? 0) > (MINIMUM_VERSION[index] ?? 0)
-  }
-  return true
+  const [major, minor, patch] = version
+  const [requiredMajor, requiredMinor, requiredPatch] = MINIMUM_VERSION
+  if (major !== requiredMajor) return major > requiredMajor
+  if (minor !== requiredMinor) return minor > requiredMinor
+  return patch >= requiredPatch
 }
 
 function describeCandidates(candidates: readonly string[]): string {
@@ -159,7 +160,9 @@ export async function discoverCodexExecutable(options: DiscoveryOptions = {}): P
 function validateVersion(file: string, output: string): DiscoveredCodex {
   const parsed = parseVersion(output)
   if (parsed === undefined) {
-    throw new CodexDiscoveryError(`Cannot parse Codex version from ${file}: ${output.split('\n')[0] ?? output}`)
+    const newline = output.indexOf('\n')
+    const firstLine = newline === -1 ? output : output.slice(0, newline)
+    throw new CodexDiscoveryError(`Cannot parse Codex version from ${file}: ${firstLine}`)
   }
   if (!versionAtLeast(parsed)) {
     const found = parsed.join('.')

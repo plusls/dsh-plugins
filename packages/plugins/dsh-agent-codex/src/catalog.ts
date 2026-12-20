@@ -1,19 +1,60 @@
 /** Codex 会话目录：模型、权限模式与 effort 归一化。 */
 
+import { z } from 'zod'
 import type { HarnessCatalog, HarnessMode, HarnessModel, HarnessReasoningEffort, ProviderOptionsSchema } from '@plusls/dsh-agent-hub'
+import type { CodexModelEntry } from './protocol.ts'
 
 export const EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const
 export type EffortLevelName = (typeof EFFORT_LEVELS)[number]
+const EFFORT_LEVEL_SET: ReadonlySet<string> = new Set(EFFORT_LEVELS)
 
 export function isEffortLevel(value: string): value is EffortLevelName {
-  return (EFFORT_LEVELS as readonly string[]).includes(value)
+  return EFFORT_LEVEL_SET.has(value)
 }
 
 export type CodexApprovalPolicy = 'on-request' | 'never'
 export type CodexSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
 export type CodexCollaborationMode = 'default' | 'plan'
 
-export interface CodexModeDefinition {
+export const codexModeIdSchema = z.enum(['default', 'read-only', 'full-access', 'plan'])
+export type CodexModeId = z.infer<typeof codexModeIdSchema>
+
+const MODE_BY_ID = {
+  default: {
+    id: 'default',
+    name: 'Default',
+    description: 'Codex 默认权限：workspace-write 沙箱，按需询问审批',
+    approvalPolicy: 'on-request',
+    sandbox: 'workspace-write',
+    collaborationMode: 'default',
+  },
+  'read-only': {
+    id: 'read-only',
+    name: 'Read only',
+    description: '只读沙箱，按需询问审批',
+    approvalPolicy: 'on-request',
+    sandbox: 'read-only',
+    collaborationMode: 'default',
+  },
+  'full-access': {
+    id: 'full-access',
+    name: 'Full access',
+    description: 'danger-full-access 沙箱，不询问审批',
+    approvalPolicy: 'never',
+    sandbox: 'danger-full-access',
+    collaborationMode: 'default',
+  },
+  plan: {
+    id: 'plan',
+    name: 'Plan',
+    description: '计划模式，只规划不执行',
+    approvalPolicy: 'on-request',
+    sandbox: 'read-only',
+    collaborationMode: 'plan',
+  },
+} as const satisfies Readonly<Record<CodexModeId, CodexModeDefinitionShape>>
+
+interface CodexModeDefinitionShape {
   readonly id: string
   readonly name: string
   readonly description: string
@@ -22,44 +63,14 @@ export interface CodexModeDefinition {
   readonly collaborationMode: CodexCollaborationMode
 }
 
-export const MODE_DEFINITIONS = [
-  {
-    id: 'default',
-    name: 'Default',
-    description: 'Codex 默认权限：workspace-write 沙箱，按需询问审批',
-    approvalPolicy: 'on-request',
-    sandbox: 'workspace-write',
-    collaborationMode: 'default',
-  },
-  {
-    id: 'read-only',
-    name: 'Read only',
-    description: '只读沙箱，按需询问审批',
-    approvalPolicy: 'on-request',
-    sandbox: 'read-only',
-    collaborationMode: 'default',
-  },
-  {
-    id: 'full-access',
-    name: 'Full access',
-    description: 'danger-full-access 沙箱，不询问审批',
-    approvalPolicy: 'never',
-    sandbox: 'danger-full-access',
-    collaborationMode: 'default',
-  },
-  {
-    id: 'plan',
-    name: 'Plan',
-    description: '计划模式，只规划不执行',
-    approvalPolicy: 'on-request',
-    sandbox: 'read-only',
-    collaborationMode: 'plan',
-  },
-] as const satisfies readonly CodexModeDefinition[]
-export type CodexModeId = (typeof MODE_DEFINITIONS)[number]['id']
+export interface CodexModeDefinition extends CodexModeDefinitionShape {
+  readonly id: CodexModeId
+}
+
+export const MODE_DEFINITIONS: readonly CodexModeDefinition[] = Object.values(MODE_BY_ID)
 
 export function isModeId(value: string): value is CodexModeId {
-  return MODE_DEFINITIONS.some(mode => mode.id === value)
+  return codexModeIdSchema.safeParse(value).success
 }
 
 export function modeCatalog(): HarnessMode[] {
@@ -67,9 +78,7 @@ export function modeCatalog(): HarnessMode[] {
 }
 
 export function modeDefinitionOf(id: CodexModeId): CodexModeDefinition {
-  const mode = MODE_DEFINITIONS.find(candidate => candidate.id === id)
-  if (mode === undefined) throw new TypeError('unknown Codex mode ' + JSON.stringify(id))
-  return mode
+  return MODE_BY_ID[id]
 }
 
 export type CodexSandboxPolicy =
@@ -99,166 +108,122 @@ export function sandboxPolicyFor(mode: CodexModeDefinition): CodexSandboxPolicy 
       return { type: 'dangerFullAccess' }
     default: {
       const unreachable: never = mode.sandbox
-      throw new TypeError('unknown Codex sandbox mode ' + String(unreachable))
+      throw new TypeError('unknown Codex sandbox mode ' + JSON.stringify(unreachable))
     }
   }
 }
 
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim().length > 0 ? value : undefined
-}
-
-/** Codex app-server 返回的模型条目；支持档位以字符串保存，目录外模型用标准档位补齐。 */
+/** Codex 模型目录中的一项；reasoningEfforts 为空表示该模型没有推理档位概念。 */
 export interface CodexModel {
   readonly id: string
-  readonly name?: string
-  readonly description?: string
+  readonly name: string
+  readonly description: string
   readonly reasoningEfforts: readonly string[]
-  readonly defaultReasoningEffort?: string
+  /** null 表示该模型没有可用的默认推理档位。 */
+  readonly defaultReasoningEffort: string | null
 }
 
 export interface CodexModelCatalog {
   /** 具体模型列表。 */
   readonly models: readonly CodexModel[]
-  /** 配置文件或默认模型给出的具体模型 id；用于解析 default 别名。 */
-  readonly defaultModelId: string | undefined
+  /** null 表示 Codex 模型目录和配置都未给出默认模型。 */
+  readonly defaultModelId: string | null
 }
 
-function parseEfforts(raw: unknown, modelId: string): string[] {
-  if (!Array.isArray(raw)) {
-    throw new TypeError('Codex model ' + JSON.stringify(modelId) + ' supportedReasoningEfforts must be an array')
-  }
-  const seen = new Set<string>()
-  const efforts: string[] = []
-  for (const entry of raw) {
-    if (!isRecord(entry)) {
-      throw new TypeError('Codex model ' + JSON.stringify(modelId) + ' reasoning effort option must be an object')
-    }
-    const effort = nonEmptyString(entry['reasoningEffort'])
-    if (effort === undefined) {
-      throw new TypeError('Codex model ' + JSON.stringify(modelId) + ' has an effort option without reasoningEffort')
-    }
-    if (entry['description'] !== undefined && typeof entry['description'] !== 'string') {
-      throw new TypeError('Codex model ' + JSON.stringify(modelId) + ' effort description must be a string')
-    }
-    if (seen.has(effort)) {
-      throw new TypeError('Codex model ' + JSON.stringify(modelId) + ' repeats reasoning effort ' + JSON.stringify(effort))
-    }
-    seen.add(effort)
-    efforts.push(effort)
-  }
-  return efforts
+/** Codex config/read 中与模型选择相关的生效配置；null 表示配置未设置该值。 */
+export interface CodexConfigDefaults {
+  readonly model: string | null
+  readonly reasoningEffort: string | null
 }
 
-function parseModel(raw: unknown, index: number): { readonly model: CodexModel; readonly hidden: boolean; readonly isDefault: boolean } {
-  if (!isRecord(raw)) throw new TypeError('Codex model ' + String(index) + ' is not an object')
-  const id = nonEmptyString(raw['id'])
-  if (id === undefined) throw new TypeError('Codex model ' + String(index) + ' has no usable id')
-  const name = nonEmptyString(raw['displayName'])
-  if (name === undefined) throw new TypeError('Codex model ' + JSON.stringify(id) + ' has no displayName')
-  const description = raw['description']
-  if (typeof description !== 'string') {
-    throw new TypeError('Codex model ' + JSON.stringify(id) + ' description must be a string')
-  }
-  const reasoningEfforts = parseEfforts(raw['supportedReasoningEfforts'], id)
-  const defaultEffortRaw = raw['defaultReasoningEffort']
-  if (typeof defaultEffortRaw !== 'string' || defaultEffortRaw.trim().length === 0) {
-    throw new TypeError('Codex model ' + JSON.stringify(id) + ' has no defaultReasoningEffort')
-  }
-  let defaultReasoningEffort: string | undefined
-  if (reasoningEfforts.length > 0) {
-    if (!reasoningEfforts.includes(defaultEffortRaw)) {
-      throw new TypeError('Codex model ' + JSON.stringify(id) + ' default reasoning effort is not supported')
-    }
-    defaultReasoningEffort = defaultEffortRaw
-  }
-  if (raw['hidden'] !== undefined && typeof raw['hidden'] !== 'boolean') {
-    throw new TypeError('Codex model ' + JSON.stringify(id) + ' hidden must be a boolean')
-  }
-  if (raw['isDefault'] !== undefined && typeof raw['isDefault'] !== 'boolean') {
-    throw new TypeError('Codex model ' + JSON.stringify(id) + ' isDefault must be a boolean')
-  }
+function modelFromEntry(entry: CodexModelEntry): CodexModel {
   return {
-    model: {
-      id,
-      name,
-      description,
-      reasoningEfforts,
-      ...(defaultReasoningEffort === undefined ? {} : { defaultReasoningEffort }),
-    },
-    hidden: raw['hidden'] === true,
-    isDefault: raw['isDefault'] === true,
+    id: entry.id,
+    name: entry.displayName,
+    description: entry.description,
+    reasoningEfforts: entry.supportedReasoningEfforts.map(option => option.reasoningEffort),
+    defaultReasoningEffort: entry.supportedReasoningEfforts.length === 0 ? null : entry.defaultReasoningEffort,
   }
 }
 
-/** 把 model/list 的原始响应归一成内部模型目录。 */
-export function parseModelCatalog(rawModels: unknown, defaultModelId?: string): CodexModelCatalog {
-  if (!Array.isArray(rawModels)) {
-    throw new TypeError('Codex did not advertise a model list')
-  }
-  const parsed: CodexModel[] = []
+/** 把已由 zod 校验的 model/list 条目与 config/read 默认值归一成内部模型目录。 */
+export function catalogFromModelEntries(
+  entries: readonly CodexModelEntry[],
+  configDefaults: CodexConfigDefaults,
+): CodexModelCatalog {
   const seen = new Set<string>()
-  let catalogDefault: string | undefined
-  for (const [index, raw] of rawModels.entries()) {
-    const entry = parseModel(raw, index)
-    if (seen.has(entry.model.id)) throw new TypeError('Codex advertised duplicate model ' + JSON.stringify(entry.model.id))
-    seen.add(entry.model.id)
-    if (catalogDefault === undefined && entry.isDefault) catalogDefault = entry.model.id
-    if (!entry.hidden) parsed.push(entry.model)
+  const models: CodexModel[] = []
+  let catalogDefaultId: string | null = null
+  for (const entry of entries) {
+    if (seen.has(entry.id)) throw new TypeError('Codex advertised duplicate model ' + JSON.stringify(entry.id))
+    seen.add(entry.id)
+    if (entry.isDefault && catalogDefaultId === null) catalogDefaultId = entry.id
+    if (!entry.hidden) models.push(modelFromEntry(entry))
   }
-  if (parsed.length === 0) throw new TypeError('Codex did not advertise any usable models')
-  const resolvedDefault = nonEmptyString(defaultModelId) ?? catalogDefault
-  return { models: parsed, defaultModelId: resolvedDefault }
+  const configuredModel = configDefaults.model
+  if (configuredModel !== null && !models.some(model => model.id === configuredModel)) {
+    const configuredEffort = configDefaults.reasoningEffort
+    const efforts: string[] = [...EFFORT_LEVELS]
+    if (configuredEffort !== null && !efforts.includes(configuredEffort)) efforts.push(configuredEffort)
+    models.push({
+      id: configuredModel,
+      name: configuredModel,
+      description: '',
+      reasoningEfforts: efforts,
+      defaultReasoningEffort: configuredEffort,
+    })
+  }
+  if (models.length === 0) throw new TypeError('Codex did not advertise any usable models')
+  return {
+    models,
+    defaultModelId: configuredModel ?? catalogDefaultId,
+  }
 }
 
-export function resolveCodexModelId(catalog: CodexModelCatalog, modelId: string): string | undefined {
-  if (modelId === 'default') return catalog.defaultModelId
-  return catalog.models.some(model => model.id === modelId) ? modelId : undefined
+export function resolveCodexModelId(catalog: CodexModelCatalog, modelId: string): string | null {
+  return catalog.models.some(model => model.id === modelId) ? modelId : null
 }
 
-/** 解析调用方请求的模型 id：目录内直接返回，目录外保留原 id 以便显式补进目录。 */
+/** 解析调用方请求的模型 id：目录内返回原 id，目录外保留原 id 以便显式补进目录。 */
 export function resolveRequestedModel(catalog: CodexModelCatalog, requested: string): string {
-  const resolved = resolveCodexModelId(catalog, requested)
-  if (resolved !== undefined) return resolved
-  if (requested === 'default') throw new TypeError('Codex default model alias has no resolved concrete model')
-  return requested
+  return resolveCodexModelId(catalog, requested) ?? requested
 }
 
-/** 把不在目录中的显式模型补进目录；目录外模型使用标准档位。 */
+/** 把不在目录中的显式模型补进目录；目录外模型使用标准档位且没有默认档位。 */
 export function withExplicitModel(catalog: CodexModelCatalog, modelId: string): CodexModelCatalog {
-  if (modelId === 'default') throw new TypeError('Codex default alias must resolve to a concrete model')
   if (catalog.models.some(model => model.id === modelId)) return catalog
   return {
     ...catalog,
-    models: [...catalog.models, { id: modelId, reasoningEfforts: [...EFFORT_LEVELS] }],
+    models: [...catalog.models, {
+      id: modelId,
+      name: modelId,
+      description: '',
+      reasoningEfforts: [...EFFORT_LEVELS],
+      defaultReasoningEffort: null,
+    }],
   }
 }
 
-/** 实例配置中的默认模型与各模型默认档位。 */
+/** 实例配置中的默认模型与各模型默认档位；defaultModel 为 null 表示按 Codex 配置解析。 */
 export interface ModelDefaultOptions {
+  readonly defaultModel: string | null
+  readonly defaultReasoningEfforts: Readonly<Record<string, EffortLevelName>>
+}
+
+export interface ReasoningDefaults {
   readonly defaultModel: string
   readonly defaultReasoningEfforts: Readonly<Record<string, EffortLevelName>>
 }
 
-export interface ReasoningDefaults extends ModelDefaultOptions {}
-
-function resolveConfiguredDefaultModel(catalog: CodexModelCatalog, configured: string): string {
-  const trimmed = configured.trim()
-  if (trimmed.length === 0) throw new TypeError('Codex instance requires a default model')
-  if (trimmed === 'default') {
-    if (catalog.defaultModelId === undefined) {
-      throw new TypeError('Codex default model alias has no resolved concrete model')
-    }
-    return catalog.defaultModelId
+function resolveConfiguredDefaultModel(catalog: CodexModelCatalog, configured: string | null): string {
+  if (configured !== null) return resolveCodexModelId(catalog, configured) ?? configured
+  if (catalog.defaultModelId === null) {
+    throw new TypeError('Codex config does not specify a default model')
   }
-  return resolveCodexModelId(catalog, trimmed) ?? trimmed
+  return catalog.defaultModelId
 }
 
-/** 归一实例默认配置：解析默认模型别名；目录外模型按标准档位补进目录。 */
+/** 归一实例默认配置：解析默认模型，并把目录外模型按标准档位补进目录。 */
 export function prepareModelCatalog(
   catalog: CodexModelCatalog,
   options: ModelDefaultOptions,
@@ -271,7 +236,10 @@ export function prepareModelCatalog(
   }
 }
 
-/** 计算模型在 Hub 目录中的具体默认档位；缺少可用默认值时直接报错。 */
+/**
+ * 计算模型在 Hub 目录中的默认档位；null 仅表示该模型没有推理档位概念。
+ * 模型有档位但缺少可用默认值或覆盖值不受支持时直接报错。
+ */
 export function defaultReasoningEffortOf(
   defaults: ReasoningDefaults,
   model: CodexModel,
@@ -285,28 +253,31 @@ export function defaultReasoningEffortOf(
     return override
   }
   if (model.id === defaults.defaultModel) {
-    if (model.defaultReasoningEffort !== undefined && model.reasoningEfforts.includes(model.defaultReasoningEffort)) {
+    if (model.defaultReasoningEffort !== null && model.reasoningEfforts.includes(model.defaultReasoningEffort)) {
       return model.defaultReasoningEffort
     }
     throw new TypeError('Codex default model ' + JSON.stringify(model.id) + ' requires a default reasoning effort')
   }
   const inherited = defaults.defaultReasoningEfforts[defaults.defaultModel]
   if (inherited !== undefined && model.reasoningEfforts.includes(inherited)) return inherited
-  if (model.defaultReasoningEffort !== undefined && model.reasoningEfforts.includes(model.defaultReasoningEffort)) {
+  if (model.defaultReasoningEffort !== null && model.reasoningEfforts.includes(model.defaultReasoningEffort)) {
     return model.defaultReasoningEffort
   }
-  return model.reasoningEfforts[0]!
+  const firstEffort = model.reasoningEfforts[0]
+  if (firstEffort === undefined) {
+    throw new TypeError('Codex model ' + JSON.stringify(model.id) + ' has no reasoning effort')
+  }
+  return firstEffort
 }
 
 function hubModelOf(defaults: ReasoningDefaults, model: CodexModel): HarnessModel {
   const reasoningEfforts: HarnessReasoningEffort[] = model.reasoningEfforts.map(id => ({ id }))
-  const defaultReasoningEffort = defaultReasoningEffortOf(defaults, model)
   return {
     id: model.id,
-    ...(model.name === undefined ? {} : { name: model.name }),
-    ...(model.description === undefined ? {} : { description: model.description }),
+    name: model.name,
+    description: model.description,
     reasoningEfforts,
-    defaultReasoningEffort,
+    defaultReasoningEffort: defaultReasoningEffortOf(defaults, model),
   }
 }
 
@@ -317,12 +288,11 @@ export const PROVIDER_OPTIONS_SCHEMA: ProviderOptionsSchema = {
   additionalProperties: false,
 }
 
-export function catalogFromModels(models: HarnessModel[]): HarnessCatalog {
-  return { models, modes: modeCatalog(), providerOptionsSchema: PROVIDER_OPTIONS_SCHEMA }
-}
-
 /** 由内部模型目录与实例默认值生成 Hub 可用的完整目录。 */
 export function buildHubCatalog(catalog: CodexModelCatalog, defaults: ReasoningDefaults): HarnessCatalog {
-  const models = catalog.models.map(model => hubModelOf(defaults, model))
-  return catalogFromModels(models)
+  return {
+    models: catalog.models.map(model => hubModelOf(defaults, model)),
+    modes: modeCatalog(),
+    providerOptionsSchema: PROVIDER_OPTIONS_SCHEMA,
+  }
 }

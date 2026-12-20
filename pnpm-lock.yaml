@@ -537,6 +537,9 @@ importers:
       '@deepseek-ai/schemastery':
         specifier: ^3.20.0
         version: 3.20.0
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.6
     devDependencies:
       '@deepseek-ai/dsh-agent':
         specifier: 'catalog:'

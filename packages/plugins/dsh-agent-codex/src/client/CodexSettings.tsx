@@ -4,7 +4,13 @@ import { useCallback, useRef, useState, useSyncExternalStore } from 'react'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { EFFORT_LEVELS, MODE_DEFINITIONS, isModeId } from '../catalog.ts'
-import { CATALOG_REQUEST_PATH, parseCatalogQueryResult, type CodexCatalogQueryModel } from '../catalog-route.ts'
+import {
+  CATALOG_REQUEST_PATH,
+  catalogQueryErrorSchema,
+  parseCatalogQueryResult,
+  type CodexCatalogQueryModel,
+  type CodexCatalogQueryResult,
+} from '../catalog-route.ts'
 import { isInstanceId } from '../instance-id.ts'
 import type { InstanceConfig } from '../instances.ts'
 import {
@@ -36,14 +42,13 @@ type Editor =
 
 type SettingsOps = Parameters<ConfigForm<CodexConfigValue>['mutate']>[0]
 
-interface CatalogState {
-  readonly status: 'idle' | 'loading' | 'ready' | 'error'
-  readonly models: readonly CodexCatalogQueryModel[]
-  readonly defaultModel: string | null
-  readonly error: string | undefined
-}
+type CatalogState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading'; readonly models: readonly CodexCatalogQueryModel[]; readonly defaultModel: string | null }
+  | { readonly kind: 'ready'; readonly models: readonly CodexCatalogQueryModel[]; readonly defaultModel: string | null }
+  | { readonly kind: 'error'; readonly message: string }
 
-const EMPTY_CATALOG: CatalogState = { status: 'idle', models: [], defaultModel: null, error: undefined }
+const EMPTY_CATALOG: CatalogState = { kind: 'idle' }
 
 function summaryValue(value: string | null | undefined, fallback: string): string {
   return value ?? fallback
@@ -52,6 +57,14 @@ function summaryValue(value: string | null | undefined, fallback: string): strin
 function summaryEfforts(options: InstanceConfig, noneLabel: string): string {
   const entries = Object.entries(options.defaultReasoningEfforts ?? {})
   return entries.length === 0 ? noneLabel : entries.map(([model, effort]) => model + ': ' + effort).join(', ')
+}
+
+function catalogModelsOf(catalog: CatalogState): readonly CodexCatalogQueryModel[] {
+  return catalog.kind === 'loading' || catalog.kind === 'ready' ? catalog.models : []
+}
+
+function catalogDefaultModelOf(catalog: CatalogState): string | null {
+  return catalog.kind === 'loading' || catalog.kind === 'ready' ? catalog.defaultModel : null
 }
 
 /** 设置页主体：列出实例并提供新增、编辑、删除表单。 */
@@ -74,10 +87,14 @@ export function CodexSettings(props: CodexSettingsProps) {
     const query = buildInstanceQuery(draft)
     const generation = ++queryGeneration.current
     if (!query.ok) {
-      setCatalog({ status: 'error', models: [], defaultModel: null, error: t(query.error) })
+      setCatalog({ kind: 'error', message: t(query.error) })
       return
     }
-    setCatalog(current => ({ status: 'loading', models: current.models, defaultModel: current.defaultModel, error: undefined }))
+    setCatalog(current => ({
+      kind: 'loading',
+      models: catalogModelsOf(current),
+      defaultModel: catalogDefaultModelOf(current),
+    }))
     try {
       const response = await fetch(CATALOG_REQUEST_PATH, {
         method: 'POST',
@@ -85,16 +102,24 @@ export function CodexSettings(props: CodexSettingsProps) {
         body: JSON.stringify(query.value),
         cache: 'no-store',
       })
-      const payload: unknown = await response.json().catch(() => null)
-      if (!response.ok) {
-        const detail = typeof payload === 'object' && payload !== null && 'error' in payload
-          && typeof payload.error === 'string' ? payload.error : 'HTTP ' + String(response.status)
-        throw new Error(detail)
+      let payload: unknown
+      try {
+        payload = await response.json()
+      } catch (cause: unknown) {
+        throw new Error(t('catalogParseFailed'), { cause })
       }
-      const parsed = parseCatalogQueryResult(payload)
-      if (parsed === undefined) throw new Error(t('catalogParseFailed'))
+      if (!response.ok) {
+        const errorPayload = catalogQueryErrorSchema.safeParse(payload)
+        throw new Error(errorPayload.success ? errorPayload.data.error : 'HTTP ' + String(response.status))
+      }
+      let parsed: CodexCatalogQueryResult
+      try {
+        parsed = parseCatalogQueryResult(payload)
+      } catch (cause: unknown) {
+        throw new Error(t('catalogParseFailed'), { cause })
+      }
       if (generation !== queryGeneration.current) return
-      setCatalog({ status: 'ready', models: parsed.models, defaultModel: parsed.defaultModel, error: undefined })
+      setCatalog({ kind: 'ready', models: parsed.models, defaultModel: parsed.defaultModel })
       setEditor(current => {
         if (current.kind === 'none' || current.draft.defaultModel.trim().length > 0) return current
         const suggested = parsed.defaultModel ?? parsed.models[0]?.id
@@ -104,10 +129,8 @@ export function CodexSettings(props: CodexSettingsProps) {
     } catch (cause: unknown) {
       if (generation !== queryGeneration.current) return
       setCatalog({
-        status: 'error',
-        models: [],
-        defaultModel: null,
-        error: cause instanceof Error ? cause.message : String(cause),
+        kind: 'error',
+        message: cause instanceof Error ? cause.message : String(cause),
       })
     }
   }, [t])
@@ -139,7 +162,9 @@ export function CodexSettings(props: CodexSettingsProps) {
   }
   const instances = value.instances
   const writable = snapshot.writable
-  const builtEditor = editor.kind === 'none' ? null : buildInstanceOptions(editor.draft, catalog.models)
+  const catalogModels = catalogModelsOf(catalog)
+  const catalogStatus = catalog.kind
+  const builtEditor = editor.kind === 'none' ? null : buildInstanceOptions(editor.draft, catalogModels)
   const restartPending = editor.kind === 'edit'
     && builtEditor !== null
     && builtEditor.ok
@@ -291,7 +316,7 @@ export function CodexSettings(props: CodexSettingsProps) {
   }
 
   const defaultModelValue = editor.kind === 'none' ? '' : editor.draft.defaultModel.trim()
-  const knownDefault = catalog.models.find(model => model.id === defaultModelValue)
+  const knownDefault = catalogModels.find(model => model.id === defaultModelValue)
   const defaultEfforts: readonly string[] = knownDefault === undefined ? EFFORT_LEVELS : knownDefault.reasoningEfforts
   const defaultEffortValue = editor.kind === 'none'
     ? ''
@@ -301,10 +326,10 @@ export function CodexSettings(props: CodexSettingsProps) {
     : Object.entries(editor.draft.defaultReasoningEfforts).filter(([modelId]) => modelId !== defaultModelValue)
   const candidateModels = editor.kind === 'none'
     ? []
-    : catalog.models.filter(model => model.id !== defaultModelValue
+    : catalogModels.filter(model => model.id !== defaultModelValue
       && model.reasoningEfforts.length > 0
       && editor.draft.defaultReasoningEfforts[model.id] === undefined)
-  const selectedOverrideModel = catalog.models.find(model => model.id === overrideModel)
+  const selectedOverrideModel = catalogModels.find(model => model.id === overrideModel)
   const overrideEffortOptions: readonly string[] = selectedOverrideModel?.reasoningEfforts ?? EFFORT_LEVELS
 
   return (
@@ -353,7 +378,7 @@ export function CodexSettings(props: CodexSettingsProps) {
                   <dt>{t('configDir')}</dt>
                   <dd>{summaryValue(options.configDir, t('defaultConfigDir'))}</dd>
                   <dt>{t('defaultModel')}</dt>
-                  <dd>{options.defaultModel === null || options.defaultModel === undefined || options.defaultModel === 'default'
+                  <dd>{options.defaultModel == null
                     ? t('defaultModelNotSet')
                     : options.defaultModel}</dd>
                   <dt>{t('defaultMode')}</dt>
@@ -433,17 +458,17 @@ export function CodexSettings(props: CodexSettingsProps) {
                   placeholder={t('selectModel')}
                   onChange={(event) => { patchDraft({ defaultModel: event.target.value }) }} />
                 <datalist id='codex-settings-model-options'>
-                  {catalog.models.map(model => <option key={model.id} value={model.id} />)}
+                  {catalogModels.map(model => <option key={model.id} value={model.id} />)}
                 </datalist>
-                <button type='button' className='codex-settings-button' disabled={!writable || busy || catalog.status === 'loading'}
+                <button type='button' className='codex-settings-button' disabled={!writable || busy || catalogStatus === 'loading'}
                   onClick={() => { void loadCatalog(editor.draft) }}>
-                  {catalog.status === 'loading' ? t('queryingModels') : t('queryModels')}
+                  {catalogStatus === 'loading' ? t('queryingModels') : t('queryModels')}
                 </button>
               </div>
               <span className='codex-settings-hint'>{t('defaultModelHint')}</span>
-              {catalog.status === 'ready' ? <span className='codex-settings-muted'>{t('catalogReady')}</span> : null}
-              {catalog.status === 'error'
-                ? <span className='codex-settings-error'>{t('catalogFailed')}{catalog.error ?? ''}</span>
+              {catalogStatus === 'ready' ? <span className='codex-settings-muted'>{t('catalogReady')}</span> : null}
+              {catalog.kind === 'error'
+                ? <span className='codex-settings-error'>{t('catalogFailed')}{catalog.message}</span>
                 : null}
             </div>
             {defaultModelValue.length > 0 && defaultEfforts.length > 0
@@ -465,7 +490,7 @@ export function CodexSettings(props: CodexSettingsProps) {
               <span className='codex-settings-label'>{t('effortOverrides')}</span>
               <span className='codex-settings-hint'>{t('effortOverridesHint')}</span>
               {overrideEntries.map(([modelId, effort]) => {
-                const known = catalog.models.find(model => model.id === modelId)
+                const known = catalogModels.find(model => model.id === modelId)
                 const efforts: readonly string[] = known === undefined ? EFFORT_LEVELS : known.reasoningEfforts
                 const options = efforts.includes(effort) ? efforts : [...efforts, effort]
                 return (
@@ -487,7 +512,7 @@ export function CodexSettings(props: CodexSettingsProps) {
                       onChange={(event) => {
                         const next = event.target.value
                         setOverrideModel(next)
-                        const model = catalog.models.find(candidate => candidate.id === next)
+                        const model = catalogModels.find(candidate => candidate.id === next)
                         setOverrideEffort(model?.reasoningEfforts[0] ?? '')
                       }}>
                       <option value=''>{t('selectModel')}</option>

@@ -1,63 +1,49 @@
-/** Codex 设置页与 Host 共用的模型目录查询路由与数据结构。 */
+/** Codex 设置页与 Host 共用的模型目录查询 schema；HTTP 请求与响应都在此边界用 zod 解析。 */
+
+import { z } from 'zod'
+import { ENV_KEY_PATTERN } from './instance-id.ts'
 
 export const CATALOG_ROUTE = '/api/agent-codex/catalog'
 export const CATALOG_REQUEST_PATH = CATALOG_ROUTE.slice(1)
 
-/** 设置页按草稿实例的连接参数查询 Codex 模型目录。 */
-export interface CodexCatalogQuery {
-  readonly executable: string | null
-  readonly configDir: string | null
-  readonly env: Readonly<Record<string, string>>
-}
+const envKeySchema = z.string().regex(ENV_KEY_PATTERN)
+const envSchema = z.record(envKeySchema, z.string())
 
-export interface CodexCatalogQueryModel {
-  readonly id: string
-  readonly name?: string
-  readonly description?: string
-  readonly reasoningEfforts: readonly string[]
-  readonly defaultReasoningEffort: string | null
-}
-
-export interface CodexCatalogQueryResult {
-  readonly models: readonly CodexCatalogQueryModel[]
-  /** Codex 配置中解析出的默认模型；无法解析时为 null。 */
-  readonly defaultModel: string | null
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/** 校验 Host 返回的模型目录查询结果；不符合结构时返回 undefined。 */
-export function parseCatalogQueryResult(value: unknown): CodexCatalogQueryResult | undefined {
-  if (!isRecord(value) || !Array.isArray(value['models'])) return undefined
-  const models: CodexCatalogQueryModel[] = []
-  for (const raw of value['models']) {
-    if (!isRecord(raw)) return undefined
-    const id = raw['id']
-    if (typeof id !== 'string' || id.length === 0) return undefined
-    const name = raw['name']
-    const description = raw['description']
-    if (name !== undefined && typeof name !== 'string') return undefined
-    if (description !== undefined && typeof description !== 'string') return undefined
-    const rawEfforts = raw['reasoningEfforts']
-    if (!Array.isArray(rawEfforts)) return undefined
-    const reasoningEfforts: string[] = []
-    for (const effort of rawEfforts) {
-      if (typeof effort !== 'string' || effort.length === 0) return undefined
-      reasoningEfforts.push(effort)
-    }
-    const defaultEffort = raw['defaultReasoningEffort']
-    if (defaultEffort !== null && (typeof defaultEffort !== 'string' || defaultEffort.length === 0)) return undefined
-    models.push({
-      id,
-      ...(name === undefined ? {} : { name }),
-      ...(description === undefined ? {} : { description }),
-      reasoningEfforts,
-      defaultReasoningEffort: defaultEffort,
-    })
+const catalogQuerySchema = z.strictObject({
+  /** null 表示自动发现本机 Codex。 */
+  executable: z.string().min(1).nullable(),
+  /** null 表示沿用 Codex 默认配置目录。 */
+  configDir: z.string().min(1).nullable(),
+  env: envSchema,
+}).superRefine((value, context) => {
+  if (value.configDir !== null && Object.keys(value.env).some(key => key.toUpperCase() === 'CODEX_HOME')) {
+    context.addIssue({ code: 'custom', path: ['configDir'], message: 'configDir conflicts with CODEX_HOME in env' })
   }
-  const defaultModel = value['defaultModel']
-  if (defaultModel !== null && (typeof defaultModel !== 'string' || defaultModel.length === 0)) return undefined
-  return { models, defaultModel }
+})
+export type CodexCatalogQuery = z.infer<typeof catalogQuerySchema>
+
+export const codexCatalogQuerySchema = catalogQuerySchema
+
+const catalogQueryModelSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  description: z.string(),
+  reasoningEfforts: z.array(z.string().min(1)),
+  /** null 表示该模型没有可用默认推理档位。 */
+  defaultReasoningEffort: z.string().min(1).nullable(),
+})
+export type CodexCatalogQueryModel = z.infer<typeof catalogQueryModelSchema>
+
+const catalogQueryResultSchema = z.object({
+  models: z.array(catalogQueryModelSchema),
+  /** null 表示 Codex 配置与模型目录都未给出默认模型。 */
+  defaultModel: z.string().min(1).nullable(),
+})
+export type CodexCatalogQueryResult = z.infer<typeof catalogQueryResultSchema>
+
+export const catalogQueryErrorSchema = z.object({ error: z.string().min(1) })
+
+/** 校验 Host 返回的模型目录查询结果；不符合 schema 时抛出 zod 错误。 */
+export function parseCatalogQueryResult(value: unknown): CodexCatalogQueryResult {
+  return catalogQueryResultSchema.parse(value)
 }

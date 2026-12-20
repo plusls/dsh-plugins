@@ -3,10 +3,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentHubService } from '@plusls/dsh-agent-hub'
 import { queryCodexCatalog } from './adapter.ts'
-import type { CodexCatalogQuery } from './catalog-route.ts'
-import { CATALOG_ROUTE } from './catalog-route.ts'
+import { CATALOG_ROUTE, codexCatalogQuerySchema, type CodexCatalogQuery } from './catalog-route.ts'
 import { expandHomePath } from './discovery.ts'
-import { isEnvKey } from './instance-id.ts'
 import type { Config as CodexConfig } from './instances.ts'
 import { installInstances } from './registrar.ts'
 import { messageOfError } from './translate.ts'
@@ -27,39 +25,19 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function optionalPath(value: unknown, field: string): string | null {
-  if (value === null) return null
-  if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new TypeError('Codex catalog query field ' + JSON.stringify(field) + ' must be a path or null')
-  }
-  return expandHomePath(value.trim())
-}
-
 function parseCatalogQuery(body: unknown): CodexCatalogQuery {
-  if (!isRecord(body)) throw new TypeError('Codex catalog query must be an object')
-  const executable = optionalPath(body['executable'], 'executable')
-  const configDir = optionalPath(body['configDir'], 'configDir')
-  const rawEnv = body['env']
-  if (!isRecord(rawEnv)) throw new TypeError('Codex catalog query env must be an object')
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(rawEnv)) {
-    if (!isEnvKey(key) || typeof value !== 'string') {
-      throw new TypeError('Codex catalog query env must map environment variable names to strings')
-    }
-    env[key] = value
+  const parsed = codexCatalogQuerySchema.parse(body)
+  return {
+    executable: parsed.executable === null ? null : expandHomePath(parsed.executable),
+    configDir: parsed.configDir === null ? null : expandHomePath(parsed.configDir),
+    env: parsed.env,
   }
-  if (configDir !== null && Object.keys(env).some(key => key.toUpperCase() === 'CODEX_HOME')) {
-    throw new TypeError('Codex catalog query cannot combine configDir and CODEX_HOME')
-  }
-  return { executable, configDir, env }
 }
 
 export async function apply(ctx: Context, config: CodexConfig): Promise<void> {
   const hub: AgentHubService = ctx.agentHub
+  const routeCwd = process.cwd()
+  const routeBaseEnv = process.env
   ctx.inject(['connection'], (scope) => {
     const connection = scope.connection
     scope.effect(() => connection.fetch.register({
@@ -71,21 +49,32 @@ export async function apply(ctx: Context, config: CodexConfig): Promise<void> {
         try {
           body = await request.json()
         } catch {
-          return Response.json({ error: 'request body is not JSON' }, { status: 400, headers: { 'cache-control': 'no-store' } })
+          return Response.json(
+            { error: 'request body is not JSON' },
+            { status: 400, headers: { 'cache-control': 'no-store' } },
+          )
         }
         let query: CodexCatalogQuery
         try {
           query = parseCatalogQuery(body)
         } catch (error: unknown) {
-          return Response.json({ error: messageOfError(error) }, { status: 400, headers: { 'cache-control': 'no-store' } })
+          return Response.json(
+            { error: messageOfError(error) },
+            { status: 400, headers: { 'cache-control': 'no-store' } },
+          )
         }
         try {
-          const result = await queryCodexCatalog(query, request.signal, undefined, message => {
-            ctx.logger.warn(message)
+          const result = await queryCodexCatalog(query, request.signal, {
+            cwd: routeCwd,
+            warn: message => { ctx.logger.warn(message) },
+            baseEnv: routeBaseEnv,
           })
           return Response.json(result, { headers: { 'cache-control': 'no-store' } })
         } catch (error: unknown) {
-          return Response.json({ error: messageOfError(error) }, { status: 500, headers: { 'cache-control': 'no-store' } })
+          return Response.json(
+            { error: messageOfError(error) },
+            { status: 500, headers: { 'cache-control': 'no-store' } },
+          )
         }
       },
     }), 'agentCodex.catalogRoute')

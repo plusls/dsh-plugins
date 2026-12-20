@@ -338,7 +338,7 @@ describe('Codex server request handling', () => {
           optionalText: { type: 'string' },
           optionalCount: { type: 'number' },
           optionalFlag: { type: 'boolean' },
-          optionalTags: { type: 'array', items: { enum: ['x', 'y'] } },
+          optionalTags: { type: 'array', items: { type: 'string', enum: ['x', 'y'] } },
         },
       },
       _meta: null,
@@ -361,7 +361,7 @@ describe('Codex server request handling', () => {
       _meta: null,
     }, launch.signal)).rejects.toThrow(/finite number/)
 
-    expect(await handleCodexServerRequest(launch, 'mcpServer/elicitation/request', {
+    await expect(handleCodexServerRequest(launch, 'mcpServer/elicitation/request', {
       threadId: 't',
       turnId: 'u',
       serverName: 'other',
@@ -369,7 +369,7 @@ describe('Codex server request handling', () => {
       message: 'Fill the form',
       requestedSchema: { type: 'object', properties: { broken: { type: 'object' } } },
       _meta: null,
-    }, launch.signal)).toEqual({ action: 'decline', content: null, _meta: null })
+    }, launch.signal)).rejects.toThrow()
 
     expect(await handleCodexServerRequest(launch, 'mcpServer/elicitation/request', {
       threadId: 't',
@@ -411,6 +411,36 @@ describe('Codex server request handling', () => {
     expect(await handleCodexServerRequest(launch, 'mcpServer/elicitation/request', params, launch.signal))
       .toEqual({ action: 'cancel', content: null, _meta: null })
     expect(requestKinds).toEqual(['permission', 'permission', 'permission'])
+  })
+
+  it('rejects malformed server request params at the zod boundary', async () => {
+    const launch = makeLaunch(async () => ({ kind: 'permission', decision: 'rejected', actionId: null, reason: null }))
+    await expect(handleCodexServerRequest(launch, 'item/commandExecution/requestApproval', {
+      kind: 'command',
+      threadId: 't',
+      turnId: 'u',
+      itemId: 'i',
+      startedAtMs: 0,
+      command: 123,
+      cwd: '/tmp',
+    }, launch.signal)).rejects.toThrow()
+    await expect(handleCodexServerRequest(launch, 'item/permissions/requestApproval', {
+      threadId: 't',
+      turnId: 'u',
+      itemId: 'i',
+      environmentId: null,
+      startedAtMs: 0,
+      cwd: '/tmp',
+      reason: null,
+      permissions: 'all',
+    }, launch.signal)).rejects.toThrow()
+    await expect(handleCodexServerRequest(launch, 'mcpServer/elicitation/request', {
+      threadId: 't',
+      turnId: 'u',
+      serverName: 'other',
+      mode: 'unknown',
+      message: 'x',
+    }, launch.signal)).rejects.toThrow()
   })
 
   it('answers current time, maps legacy approvals and rejects unknown requests', async () => {
