@@ -126,6 +126,7 @@ export async function queryCodexCatalog(
 }
 
 export class CodexAdapter implements HarnessAdapter {
+  private static readonly EXPERIMENTAL_FEATURES_WARNING = '会话 fork 与对话回退目前为实验性能力，语义尚未最终确定，后续可能调整。'
   readonly type = 'codex'
   readonly id: string
   private instance: CodexInstance
@@ -168,7 +169,7 @@ export class CodexAdapter implements HarnessAdapter {
       const configuredDir = instance.configDir ?? instanceEnvironment(instance, this.baseEnv)['CODEX_HOME'] ?? 'Codex 默认'
       return {
         available: true,
-        warnings: [],
+        warnings: [CodexAdapter.EXPERIMENTAL_FEATURES_WARNING],
         info: [
           { label: '可执行文件', value: discovered.executable, description: null },
           { label: '版本', value: discovered.version, description: null },
@@ -197,6 +198,7 @@ export class CodexAdapter implements HarnessAdapter {
         modelSwitch: true,
         modes: true,
         resume: true,
+        // fork 与 revertConversation 目前是实验性能力，语义尚未最终确定，通过 status warning 向用户标记。
         fork: true,
         revertConversation: true,
         streaming: true,

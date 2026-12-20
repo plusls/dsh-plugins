@@ -18,7 +18,7 @@
 ## 3. 消息级 revert 契约与 Codex 的 turn 级 fork 粒度不匹配
 
 - **现象**：Agent Hub 的 `revertConversation` 按 DSH assistant 消息记录恢复点，并在恢复点所在消息边界创建子 Session；Codex app-server 只提供 `thread/fork` 的 `lastTurnId`/`beforeTurnId` 以及 `thread/revert` 的整 turn 回退，无法在一个 turn 内部（例如 steered 消息或中间 commentary 消息之后）切分原生历史。
-- **当前规避**：插件只在本轮收尾的最后一条 assistant 事件写入 `revertToken = { version: 1, lastTurnId }`，并用 `thread/fork lastTurnId` 创建子 thread。这样 turn 收尾消息和下一轮用户消息的回退都与 DSH 前缀对齐；turn 中间的 assistant 消息不提供恢复点，避免出现 DSH 前缀与 Codex 原生历史不一致的子会话。
+- **当前规避**：插件只在本轮收尾的最后一条 assistant 事件写入 `revertToken = { version: 1, lastTurnId }`，并用 `thread/fork lastTurnId` 创建子 thread。这样 turn 收尾消息和下一轮用户消息的回退都与 DSH 前缀对齐；turn 中间的 assistant 消息不提供恢复点，避免出现 DSH 前缀与 Codex 原生历史不一致的子会话。插件目前将 fork 与对话回退标记为实验性能力。
 - **建议**：Hub 文档可以明确恢复点是 adapter 可选提供的、按原生粒度受限的能力；也可以为只有 turn 粒度的 harness 提供“回退到前一 turn”的显式语义，而不是假设所有 harness 都支持消息级恢复。
 
 ## 4. 插件 live 测试示例缺少 AgentHubService 当前必需的 `sessionQuery` 挂载
