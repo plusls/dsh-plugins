@@ -33,8 +33,11 @@ import {
   resolveRequestedModel,
   sandboxPolicyFor,
   withExplicitModel,
+  type CodexApprovalPolicy,
+  type CodexCollaborationMode,
   type CodexModeId,
   type CodexModelCatalog,
+  type CodexSandboxPolicy,
   type ReasoningDefaults,
 } from './catalog.ts'
 import { instanceEnvironment, type CodexInstance } from './instances.ts'
@@ -254,6 +257,23 @@ interface ExternalToolCallState {
 type CodexUserInput =
   | { readonly type: 'text'; readonly text: string; readonly text_elements: readonly [] }
   | { readonly type: 'localImage'; readonly path: string }
+
+interface CodexTurnStartParams {
+  readonly threadId: string
+  readonly input: readonly CodexUserInput[]
+  readonly model: string
+  readonly effort: string | null
+  readonly approvalPolicy: CodexApprovalPolicy
+  readonly sandboxPolicy: CodexSandboxPolicy
+  readonly collaborationMode: {
+    readonly mode: CodexCollaborationMode
+    readonly settings: {
+      readonly model: string
+      readonly reasoning_effort: string | null
+      readonly developer_instructions: null
+    }
+  }
+}
 
 interface EventQueue extends AsyncIterableIterator<HarnessEvent> {
   push: (event: HarnessEvent) => void
@@ -855,7 +875,7 @@ export class CodexSession implements HarnessSession {
     return inputs
   }
 
-  private turnStartParams(turn: ActiveTurn, input: readonly CodexUserInput[]): Record<string, unknown> {
+  private turnStartParams(turn: ActiveTurn, input: readonly CodexUserInput[]): CodexTurnStartParams {
     const modeDef = modeDefinitionOf(this.configValue.mode)
     return {
       threadId: this.nativeThreadId,
