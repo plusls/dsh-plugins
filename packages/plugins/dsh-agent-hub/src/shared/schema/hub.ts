@@ -6,7 +6,7 @@ import {
   configChangesSchema,
   configStateSchema,
   launchConfigSchema,
-  providerOptionsSchema,
+  providerOptionsValueSchema,
   sessionCatalogSchema,
   persistenceSchema,
   sessionSummarySchema,
@@ -16,7 +16,6 @@ import {
   type HarnessConfigState,
   type HarnessModel,
   type HarnessMode,
-  type HarnessConfigControl,
   type HarnessPersistence,
   type HarnessSessionSummary,
 } from './adapter.ts'
@@ -27,6 +26,8 @@ import type { SessionRuntimeTarget } from './session-runtime.ts'
 
 export const hubAdapterViewSchema = z.strictObject({
   id: nonEmptyStringSchema,
+  /** adapter 实现类型，用于按 adapterType 匹配客户端扩展插槽。 */
+  type: nonEmptyStringSchema,
   displayName: z.string().optional(),
   status: statusSchema,
   capabilities: capabilitiesSchema,
@@ -76,11 +77,10 @@ export type HubDraftSessionView = z.infer<typeof hubDraftSessionViewSchema>
 export const hubActionOkSchema = z.strictObject({ ok: z.literal(true) })
 export type HubActionOk = z.infer<typeof hubActionOkSchema>
 
-/** 创建或查询会话时对目标 Checkout / 目录的互斥定位。 */
+/** 创建或查询会话时对目标 Checkout / 目录的互斥定位；省略表示调用方当前 Checkout。 */
 export const hubTargetLocationSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('caller') }),
   z.strictObject({ kind: z.literal('checkout'), checkoutId: nonEmptyStringSchema }),
-  z.strictObject({ kind: z.literal('directory'), cwd: nonEmptyStringSchema }),
+  z.strictObject({ kind: z.literal('new-checkout'), cwd: nonEmptyStringSchema }),
 ])
 export type HubTargetLocation = z.infer<typeof hubTargetLocationSchema>
 
@@ -328,7 +328,7 @@ const configureDraftActionSchema = z.strictObject({
   model: nonEmptyStringSchema.optional(),
   reasoningEffort: nonEmptyStringSchema.optional(),
   mode: nonEmptyStringSchema.nullable().optional(),
-  providerOptions: providerOptionsSchema.optional(),
+  providerOptions: providerOptionsValueSchema.optional(),
 })
 const describeDraftCatalogActionSchema = z.strictObject({
   type: z.literal('describeDraftCatalog'),
@@ -407,7 +407,6 @@ export type {
   HarnessConfigState,
   HarnessModel,
   HarnessMode,
-  HarnessConfigControl,
   HarnessPersistence,
   HarnessSessionSummary,
   TimelineRecord,

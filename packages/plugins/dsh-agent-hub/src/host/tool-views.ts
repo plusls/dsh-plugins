@@ -3,7 +3,7 @@
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { z } from 'zod'
-import type { HarnessCatalogInfo, HarnessConfigControl } from '../shared/contract.ts'
+import type { HarnessCatalogInfo, HarnessStatusInfoItem, ProviderOptionsSchema } from '../shared/contract.ts'
 import type { AdapterView } from './adapter-registry.ts'
 import { externalToolsOf } from './records.ts'
 import type { JsonValue } from '../shared/schema/common.ts'
@@ -26,12 +26,22 @@ export interface CheckoutOutput {
   readonly createdAt: number
 }
 
-export interface AdapterOutput {
+interface AdapterOutputBase {
   readonly id: string
-  readonly available: boolean
-  readonly reason?: string
-  readonly warnings?: readonly string[]
+  readonly warnings: readonly string[]
+  readonly info: readonly HarnessStatusInfoItem[]
 }
+
+export interface AvailableAdapterOutput extends AdapterOutputBase {
+  readonly available: true
+}
+
+export interface UnavailableAdapterOutput extends AdapterOutputBase {
+  readonly available: false
+  readonly diagnostic: string
+}
+
+export type AdapterOutput = AvailableAdapterOutput | UnavailableAdapterOutput
 
 export type HubSendDisposition = 'started' | 'queued' | 'steered' | 'interrupted'
 export type HubActiveTurnBehavior = 'queue' | 'steer' | 'interrupt'
@@ -115,13 +125,7 @@ export interface InspectAdapterResult {
     readonly description?: string
     readonly isUnattended?: boolean
   }[]
-  readonly providerOptions: readonly {
-    readonly key: string
-    readonly type: HarnessConfigControl['type']
-    readonly defaultValue?: string | boolean
-    readonly description?: string
-    readonly choices?: readonly { readonly value: string; readonly label: string }[]
-  }[]
+  readonly providerOptionsSchema: ProviderOptionsSchema
 }
 
 export function projectAdapterCatalog(info: HarnessCatalogInfo): InspectAdapterResult {
@@ -140,14 +144,7 @@ export function projectAdapterCatalog(info: HarnessCatalogInfo): InspectAdapterR
       ...mode.description === undefined ? {} : { description: mode.description },
       ...mode.isUnattended === undefined ? {} : { isUnattended: mode.isUnattended },
     })),
-    providerOptions: info.catalog.controls.map(control => ({
-      key: control.key,
-      type: control.type,
-      ...control.defaultValue === undefined ? {} : { defaultValue: control.defaultValue },
-      ...control.description === undefined ? {} : { description: control.description },
-      ...control.type !== 'select'
-        ? {} : { choices: control.choices.map(choice => ({ value: choice.value, label: choice.label })) },
-    })),
+    providerOptionsSchema: info.catalog.providerOptionsSchema,
   }
 }
 
@@ -276,16 +273,23 @@ export function selectActivity(
   return bounded.slice(-options.limit)
 }
 
-/** 工具输出只暴露 adapter 可用性与告警，不泄漏内部 capabilities 与显示字段。 */
+/** 工具输出只暴露 adapter 可用性、诊断与状态信息，不泄漏内部 capabilities 与显示字段。 */
 export function projectAdapterList(views: readonly AdapterView[]): { readonly adapters: readonly AdapterOutput[] } {
   return {
-    adapters: views.map(view => ({
-      id: view.id,
-      available: view.status.available,
-      ...view.status.available ? {} : { reason: view.status.diagnostic },
-      ...view.status.warnings === undefined || view.status.warnings.length === 0
-        ? {} : { warnings: view.status.warnings },
-    })),
+    adapters: views.map((view): AdapterOutput => view.status.available
+      ? {
+          id: view.id,
+          available: true,
+          warnings: view.status.warnings,
+          info: view.status.info,
+        }
+      : {
+          id: view.id,
+          available: false,
+          diagnostic: view.status.diagnostic,
+          warnings: view.status.warnings,
+          info: view.status.info,
+        }),
   }
 }
 

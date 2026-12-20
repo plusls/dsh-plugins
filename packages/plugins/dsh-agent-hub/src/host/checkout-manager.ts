@@ -34,7 +34,7 @@ import {
 import type { HubRelations } from './relations.ts'
 import { sessionDirectoryFrom } from './session-directory.ts'
 import { hasOpenForgeWorktreeRequest } from './records.ts'
-import { readStoredSession } from './session-snapshot.ts'
+import { readStoredSession } from './session-snapshot.ts' 
 import {
   canonicalArchivedDirectory,
   canonicalExistingDirectory,
@@ -43,8 +43,9 @@ import {
   type HubHandle,
 } from './session-lifecycle-support.ts'
 import {
-  archiveSessionDirect as archiveRegistrySessionDirect,
+  installWorkspaceArchiveBridge as installRegistryArchiveBridge,
   type ArchiveSessionOptionsLike,
+  type WorkspaceArchiveBridge,
 } from './dsh-compat/index.ts'
 
 export interface RegisterCheckoutOptions {
@@ -130,6 +131,7 @@ function activityView(activity: SessionActivity): HubCheckoutActivity {
 export class CheckoutManager {
   private readonly checkoutCompletions = new Map<string, Promise<void>>()
   private archiveTail: Promise<unknown> = Promise.resolve()
+  private archiveBridge: WorkspaceArchiveBridge | undefined
 
   constructor(private readonly deps: CheckoutManagerDeps) {}
 
@@ -235,26 +237,25 @@ export class CheckoutManager {
     this.ctx.emit('agent-hub/state-changed')
   }
 
-  /** 按互斥目标定位解析新会话或 fork 的 Checkout；未指定时使用调用方会话的 Checkout。 */
+  /** 按目标定位解析新会话或 fork 的 Checkout；省略 target 使用调用方当前 Checkout。 */
   async resolveCheckout(
-    location: HubTargetLocation | undefined,
+    target: HubTargetLocation | undefined,
     callerSessionId: string | undefined,
   ): Promise<{ record: CheckoutDraft; created: boolean }> {
-    const target: HubTargetLocation = location ?? { kind: 'caller' }
+    if (target === undefined) {
+      if (callerSessionId === undefined) {
+        throw new TypeError('target is required when no Session is calling')
+      }
+      const bound = this.relations.checkoutOfSession(callerSessionId)
+      if (bound === undefined) throw new TypeError('calling Session has no checkout; pass target checkout or new-checkout')
+      return { record: await this.requireUsableCheckout(bound.id), created: false }
+    }
     switch (target.kind) {
       case 'checkout':
         return { record: await this.requireUsableCheckout(target.checkoutId), created: false }
-      case 'directory': {
+      case 'new-checkout': {
         const canonical = await canonicalExistingDirectory(target.cwd)
         return { record: await this.buildCheckoutRecord({ path: canonical }), created: true }
-      }
-      case 'caller': {
-        if (callerSessionId === undefined) {
-          throw new TypeError('target checkout or directory is required when no Session is calling')
-        }
-        const bound = this.relations.checkoutOfSession(callerSessionId)
-        if (bound === undefined) throw new TypeError('calling Session has no checkout; pass target checkout or directory')
-        return { record: await this.requireUsableCheckout(bound.id), created: false }
       }
       default: throw new TypeError('unknown hub target location')
     }
@@ -1093,6 +1094,24 @@ export class CheckoutManager {
     return next
   }
 
+  /**
+   * 安装 registry 归档桥；级联归档通过 CheckoutManager 持有的 bridge 直接调用底层 archiveSession，
+   * 绕过首会话重定向，避免再次进入同一个序列化归档队列。
+   */
+  installArchiveBridge(registry: WorkspaceRegistryLike): () => void {
+    const bridge = installRegistryArchiveBridge(registry, {
+      firstSessionCheckout: sessionId => this.firstSessionCheckout(sessionId),
+      archiveFirstSession: async (sessionId, options) => {
+        await this.archiveFirstSessionForRegistry(sessionId, options)
+      },
+    })
+    this.archiveBridge = bridge
+    return () => {
+      bridge.restore()
+      if (this.archiveBridge === bridge) this.archiveBridge = undefined
+    }
+  }
+
   /** 首会话固定放到最后归档，保证 worktree 所有者归档时其他成员已经归档。 */
   private orderCheckoutArchiveSessions(checkoutId: string, candidates: readonly string[]): string[] {
     const first = this.relations.checkout(checkoutId)?.firstSessionId
@@ -1101,7 +1120,15 @@ export class CheckoutManager {
   }
 
   private async archiveSessionDirect(sessionId: SessionId, options?: ArchiveSessionOptionsLike): Promise<void> {
-    await archiveRegistrySessionDirect(this.workspaces(), sessionId, options)
+    const bridge = this.archiveBridge
+    if (bridge !== undefined) {
+      await bridge.archiveSessionDirect(sessionId, options)
+      return
+    }
+    // 桥尚未安装或已恢复时，registry.archiveSession 仍是未包装的原生实现。
+    const registry = this.workspaces()
+    if (registry === undefined) throw new Error('workspace registry is unavailable; cannot archive session')
+    await registry.archiveSession(sessionId, options)
   }
 
   /** 在已序列化的 Checkout 归档流程里归档成员并记录批次；失败回滚已归档成员。 */

@@ -99,7 +99,7 @@ export async function configureDraftSession(
     readonly model?: string
     readonly reasoningEffort?: string
     readonly mode?: string | null
-    readonly providerOptions?: import('../shared/schema/adapter.ts').HarnessProviderOptions
+    readonly providerOptions?: Record<string, import('../shared/schema/common.ts').JsonValue>
   },
 ): Promise<HubDraftSessionView> {
   return await enqueue(sessionId, async () => {

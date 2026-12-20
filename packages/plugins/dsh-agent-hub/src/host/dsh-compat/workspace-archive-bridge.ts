@@ -20,20 +20,6 @@ export interface WorkspaceArchiveBridge {
   restore: () => void
 }
 
-const directArchives = new WeakMap<WorkspaceRegistryLike, WorkspaceArchiveBridge['archiveSessionDirect']>()
-
-/** 绕过首会话归档桥直接调用底层 archiveSession；Checkout 串行归档自身不能再次进入桥。 */
-export async function archiveSessionDirect(
-  registry: WorkspaceRegistryLike | undefined,
-  sessionId: SessionId,
-  options?: ArchiveSessionOptionsLike,
-): Promise<void> {
-  if (registry === undefined) throw new Error('workspace registry is unavailable; cannot archive session')
-  const direct = directArchives.get(registry)
-  if (direct !== undefined) return await direct(sessionId, options)
-  await registry.archiveSession(sessionId, options === undefined ? undefined : { ...options })
-}
-
 function isArchiveMethod(value: unknown): value is WorkspaceRegistryLike['archiveSession'] {
   return typeof value === 'function'
 }
@@ -64,12 +50,8 @@ export function installWorkspaceArchiveBridge(
     }
   }
   const restore = replaceInstanceMethod(registry, 'archiveSession', wrapped)
-  directArchives.set(registry, direct)
   return {
     archiveSessionDirect: direct,
-    restore: () => {
-      restore()
-      if (directArchives.get(registry) === direct) directArchives.delete(registry)
-    },
+    restore,
   }
 }

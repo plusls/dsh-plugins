@@ -11,7 +11,7 @@
 | `packages/plugins/dsh-magpie-stats` | 在会话统计栏只显示 Magpie 今日总 token 消耗（含缓存读写），点击查看订阅额度已用比例、重置时间、近 7 天（可切换到 30 天）的总用量与各 provider 每日图表；只读 magpie 网关接口，插件页配置网关地址与凭证引用，可从 DSH 模型 provider 配置导入。 |
 | `packages/plugins/dsh-human-tokens` | 统计人类实际读入的 AI 文字、自己输入的字数和阅读停留，显示在侧边栏；数据只存本机，测量依赖聊天界面的 DOM 标记。 |
 | `packages/plugins/dsh-hidden-plugins` | 在插件页新增“隐藏插件”标签页，列出默认隐藏与 `HIDDEN_BUNDLES` 中可选的插件，并提供 Host 允许的启停开关。 |
-| `packages/plugins/dsh-agent-hub` | 提供通用 harness adapter 框架，把原生 agent 接入为普通 DSH Session，桥接 Checkout 归属、会话级与创建前模型目录、进程内 DSH 工具直连、命令、交互、持久化、fork/revert 与生命周期。 |
+| `packages/plugins/dsh-agent-hub` | 提供工作目录级多会话分组（Checkout）与通用外部 harness 接入框架，将外部 Agent 接入为标准 DSH Session，统一支持模型与权限目录、进程内工具桥接、交互审批、消息级回退与跨会话管理工具。 |
 | `packages/plugins/dsh-mermaid-pretty` | 在会话中把 Mermaid 代码块渲染成 ChatGPT 风格图表，提供复制图片、源码切换和全屏缩放；装上即生效，在 Plugins 里启用或停用插件即可开关。 |
 
 ## 仓库约定

@@ -30,7 +30,10 @@ import {
 } from '../shared/contract.ts'
 import { buildHistorySeed } from './import.ts'
 import { inboxHasPendingInput } from './inbox.ts'
-import { validateSessionSummaries } from './models.ts'
+import {
+  validateAdapterLaunchConfigBeforeOpen,
+  validateSessionSummaries,
+} from './models.ts'
 import { resolveRevertBoundary, revertableMessageIdsThrough } from './revert.ts'
 import { titleOfEvents } from './tool-views.ts'
 import { appendForgeWorktreeRequest, type PendingForgeWorktreeRequest } from './records.ts'
@@ -127,6 +130,7 @@ export class SessionLifecycle {
     const sessionId = newSessionId(entry.adapter.id)
     let handle: HubHandle | undefined
     try {
+      const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(entry, checkout.record.path, options.config, options.model, options.reasoningEffort, options.signal)
       const presetId = await resolvePresetId(this.ctx, options.agentPreset)
       handle = await this.deps.publisher.publishCreated({
         entry,
@@ -137,6 +141,7 @@ export class SessionLifecycle {
         origin: { kind: 'create' },
         presetId,
         config: options.config,
+        ...initialCatalog === undefined ? {} : { initialCatalog },
         requestedSelection: requestedSelectionOf(options),
         ...title === undefined ? {} : { title },
         signal: options.signal,
@@ -171,6 +176,14 @@ export class SessionLifecycle {
     }
     let handle: HubHandle | undefined
     try {
+      const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(
+        entry,
+        checkout.record.path,
+        launchConfig,
+        input.config.model,
+        input.config.reasoningEffort ?? undefined,
+        input.signal,
+      )
       const presetId = await resolvePresetId(this.ctx, undefined)
       const title = input.title === undefined || input.title === null
         ? undefined
@@ -184,6 +197,7 @@ export class SessionLifecycle {
         origin: { kind: 'create' },
         presetId,
         config: launchConfig,
+        ...initialCatalog === undefined ? {} : { initialCatalog },
         requestedSelection: {
           model: input.config.model,
           ...input.config.reasoningEffort === null
@@ -289,16 +303,21 @@ export class SessionLifecycle {
     let handle: HubHandle | undefined
     try {
       const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout)
+      const workingDirectory = options.workingDirectory ?? checkout.path
+      const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(
+        entry, workingDirectory, config, options.model, options.reasoningEffort, options.signal,
+      )
       const presetId = await resolvePresetId(this.ctx, options.agentPreset)
       handle = await this.deps.publisher.publishCreated({
         entry,
         binding: { kind: 'checkout', checkoutId: checkout.id },
         sessionId,
         cwd: headerCwd,
-        workingDirectory: options.workingDirectory ?? checkout.path,
+        workingDirectory,
         origin: { kind: 'create' },
         presetId,
         config,
+        ...initialCatalog === undefined ? {} : { initialCatalog },
         requestedSelection: requestedSelectionOf(options),
         signal: options.signal,
       })
@@ -380,6 +399,10 @@ export class SessionLifecycle {
     const title = normalizeTitleOption(options.title)
     let handle: HubHandle | undefined
     try {
+      const config = options.config
+      const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(
+        entry, checkout.record.path, config, options.model, options.reasoningEffort, options.signal,
+      )
       const presetId = options.agentPreset === undefined
         ? source.header.agentPreset
         : await resolvePresetId(this.ctx, options.agentPreset)
@@ -391,7 +414,6 @@ export class SessionLifecycle {
         },
       })
       const revertMessageIds = revertableMessageIdsThrough(events, boundary)
-      const config = options.config
       handle = await this.deps.publisher.publishCreated({
         entry,
         binding,
@@ -401,6 +423,7 @@ export class SessionLifecycle {
         origin: { kind: 'fork', parentSessionId: String(sourceId) },
         presetId,
         config,
+        ...initialCatalog === undefined ? {} : { initialCatalog },
         requestedSelection: requestedSelectionOf(options),
         data,
         ...parentHandle === undefined ? {} : { handshakePersistence: parentHandle },
@@ -444,7 +467,7 @@ export class SessionLifecycle {
       throw new Error('event ' + String(boundary) + ' does not exist in session "' + String(sourceId)
         + '" (last seq: ' + String(events.at(-1)?.seq ?? 'none') + ')')
     }
-    const checkout = await this.deps.checkouts.resolveCheckout({ kind: 'caller' }, String(sourceId))
+    const checkout = await this.deps.checkouts.resolveCheckout(undefined, String(sourceId))
     const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout.record)
     const childId = newSessionId(entry.adapter.id)
     let handle: HubHandle | undefined
@@ -524,7 +547,7 @@ export class SessionLifecycle {
         presetId: header.agentPreset,
         config: {
           ...adapterConfig.mode === null ? {} : { mode: adapterConfig.mode },
-          ...Object.keys(adapterConfig.providerOptions).length === 0 ? {} : { providerOptions: adapterConfig.providerOptions },
+          providerOptions: adapterConfig.providerOptions,
         },
         data,
         beforeCommit: async () => {
@@ -561,9 +584,12 @@ export class SessionLifecycle {
     const persistence = options.persistence
     const config = options.config
     if (entry.adapter.readHistory === undefined) throw new Error('adapter has no readHistory()')
-    const history = await entry.adapter.readHistory(persistence)
     const normalizedTitle = normalizeTitleOption(options.title)
     const checkout = await this.deps.checkouts.resolveCheckout(options.target, options.callerSessionId)
+    const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(
+      entry, checkout.record.path, config, options.model, options.reasoningEffort, options.signal,
+    )
+    const history = await entry.adapter.readHistory(persistence)
     const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout.record)
     const binding = this.deps.checkouts.checkoutBinding(checkout)
     const sessionId = newSessionId(entry.adapter.id)
@@ -591,6 +617,7 @@ export class SessionLifecycle {
         origin: { kind: 'import' },
         presetId,
         config,
+        ...initialCatalog === undefined ? {} : { initialCatalog },
         requestedSelection: requestedSelectionOf(options),
         data,
         initialPersistence: persistence,

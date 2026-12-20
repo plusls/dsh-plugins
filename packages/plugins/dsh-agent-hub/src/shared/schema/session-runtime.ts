@@ -1,12 +1,7 @@
-import { z } from 'zod'
-import { nonEmptyStringSchema } from './common.ts'
-
 /** 创建或切换会话时选择的运行时目标。 */
-export const sessionRuntimeTargetSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('dsh') }),
-  z.strictObject({ kind: z.literal('adapter'), adapterId: nonEmptyStringSchema }),
-])
-export type SessionRuntimeTarget = z.infer<typeof sessionRuntimeTargetSchema>
+export type SessionRuntimeTarget =
+  | { readonly kind: 'dsh' }
+  | { readonly kind: 'adapter'; readonly adapterId: string }
 
 /** Hub SQLite sessions 行记录的完整运行时身份。 */
 export type SessionRuntime =

@@ -267,7 +267,8 @@ export function AgentHubPage(props: AgentHubPageProps): ReactNode {
               : (
                 <div className='ahb-pageRows'>
                   {state.adapters.map(adapter => {
-                    const warnings = adapter.status.warnings ?? []
+                    const warnings = adapter.status.warnings
+                    const info = adapter.status.info
                     return (
                       <div className='ahb-pageGroup' key={adapter.id}>
                         <div className='ahb-pageRow'>
@@ -290,6 +291,21 @@ export function AgentHubPage(props: AgentHubPageProps): ReactNode {
                                   <span className='ahb-warning' key={adapter.id + ':warning:' + String(index)}>
                                     {t('warning')}: {warning}
                                   </span>
+                                ))}
+                              </div>
+                            )}
+                          {info.length === 0
+                            ? null
+                            : (
+                              <div className='ahb-pageRowBody ahb-adapterInfoList'>
+                                {info.map((item, index) => (
+                                  <div className='ahb-adapterInfo' key={adapter.id + ':info:' + String(index)}>
+                                    <span className='ahb-adapterInfoLabel'>{item.label}</span>
+                                    <span className='ahb-adapterInfoValue'>{item.value}</span>
+                                    {item.description === null
+                                      ? null
+                                      : <span className='ahb-adapterInfoDescription'>{item.description}</span>}
+                                  </div>
                                 ))}
                               </div>
                             )}

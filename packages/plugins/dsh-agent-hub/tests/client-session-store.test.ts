@@ -56,7 +56,7 @@ function sessionState(sessionId: string, status: HubSessionState['status']): Hub
     ...base,
     status,
     checkoutId: 'checkout',
-    catalog: { models: [], modes: [], controls: [] },
+    catalog: { models: [], modes: [], providerOptionsSchema: { type: 'object', additionalProperties: true } },
   }
 }
 

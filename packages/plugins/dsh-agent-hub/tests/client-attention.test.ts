@@ -130,8 +130,9 @@ describe('sessionEntries', () => {
     const hubWithAdapter = hubStateSchema.parse({
       adapters: [{
         id: 'fake',
+        type: 'fake',
         displayName: 'Fake Harness',
-        status: { available: true },
+        status: { available: true, warnings: [], info: [] },
         capabilities: {
           steer: false, modelSwitch: false, resume: false, fork: false, revertConversation: false,
           streaming: false, timeline: false, externalTools: false, commands: false, skills: false, listSessions: false,

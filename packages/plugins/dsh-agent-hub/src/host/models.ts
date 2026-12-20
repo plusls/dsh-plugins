@@ -1,11 +1,13 @@
 /** adapter 边界语义校验：共享 schema 负责结构，这里只校验方法、能力与跨字段语义。 */
 
+import { assertObjectJsonSchema, validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import type {
   HarnessAdapter,
   HarnessAdapterInfo,
   HarnessCapabilities,
   HarnessConfigChanges,
   HarnessConfigState,
+  HarnessLaunchConfig,
   HarnessEvent,
   HarnessInput,
   HarnessMessage,
@@ -19,7 +21,6 @@ import { ADAPTER_ID_PATTERN, negotiateCapabilities } from '../shared/contract.ts
 import { isRecord, parseSchema } from '../shared/schema/common.ts'
 import {
   activitiesSchema,
-  providerOptionProblems,
   adapterInfoSchema,
   catalogInfoSchema,
   catalogSnapshotSchema,
@@ -31,6 +32,7 @@ import {
   type HarnessActivity,
   type HarnessCatalog,
   type HarnessCatalogInfo,
+  type ProviderOptionsSchema,
 } from '../shared/schema/adapter.ts'
 import { harnessEventSchema } from '../shared/schema/events.ts'
 
@@ -112,52 +114,105 @@ export function selectModel(
   return { model: chosen.id, ...reasoningEffort === undefined || reasoningEffort === null ? {} : { reasoningEffort } }
 }
 
-function validateProviderOptions(
-  options: HarnessProviderOptions,
-  controls: readonly import('../shared/contract.ts').HarnessConfigControl[],
-  name: string,
-): void {
-  const problem = providerOptionProblems(options, controls)[0]
-  if (problem === undefined) return
-  if (problem.kind === 'unknown') {
-    const available = controls.map(control => JSON.stringify(control.key)).join(', ')
-    throw new TypeError(name + ' has unknown key ' + JSON.stringify(problem.key)
-      + '; available: ' + (available.length === 0 ? 'none' : available))
-  }
-  if (problem.kind === 'type') throw new TypeError(name + '.' + problem.key + ' must be a boolean')
-  const control = controls.find(candidate => candidate.key === problem.key)
-  const choices = control?.type === 'select' ? control.choices.map(choice => JSON.stringify(choice.value)).join(', ') : ''
-  throw new TypeError(name + '.' + problem.key + ' is not an advertised choice'
-    + (choices.length === 0 ? '' : '; available: ' + choices))
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
-/** 校验一份目录加配置是否自洽；配置只能引用目录里的模型、模式与控件。 */
+/** 校验 adapter 返回的 providerOptions 结构 schema，并拒绝不在 JSON Schema 子集内的写法。 */
+export function validateProviderOptionsSchema(
+  schema: ProviderOptionsSchema,
+  subject = 'providerOptionsSchema',
+): ProviderOptionsSchema {
+  try {
+    assertObjectJsonSchema(schema)
+  } catch (error: unknown) {
+    throw new TypeError(subject + ': ' + errorMessage(error), { cause: error })
+  }
+  return schema
+}
+
+function validateProviderOptions(
+  options: HarnessProviderOptions,
+  schema: ProviderOptionsSchema,
+  name: string,
+): void {
+  const violations = validateJsonSchemaValue(schema, options, name)
+  if (violations.length > 0) throw new TypeError(violations.join('; '))
+}
+
+/** 校验一份目录加配置是否自洽；配置只能引用目录里的模型、模式与 providerOptions schema。 */
 export function validateConfigAgainstCatalog(
   state: HarnessConfigState,
   catalog: HarnessCatalog,
   subject = 'session config',
 ): void {
+  validateProviderOptionsSchema(catalog.providerOptionsSchema, subject + '.providerOptionsSchema')
   if (catalog.models.length > 0) {
     try {
       selectModel(catalog, state.model, state.reasoningEffort)
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error)
+      const message = errorMessage(error)
       throw new TypeError(subject + ': ' + message, { cause: error })
     }
   }
   if (state.mode !== null && !catalog.modes.some(mode => mode.id === state.mode)) {
     throw new TypeError(subject + ': unknown harness mode ' + JSON.stringify(state.mode))
   }
-  validateProviderOptions(state.providerOptions, catalog.controls, subject + '.providerOptions')
+  validateProviderOptions(state.providerOptions, catalog.providerOptionsSchema, subject + '.providerOptions')
+}
+
+export function validateLaunchConfigAgainstCatalog(
+  config: HarnessLaunchConfig | undefined,
+  catalog: HarnessCatalog,
+  subject = 'launch config',
+): void {
+  validateProviderOptionsSchema(catalog.providerOptionsSchema, subject + '.providerOptionsSchema')
+  if (config === undefined) return
+  if (config.mode !== undefined && !catalog.modes.some(mode => mode.id === config.mode)) {
+    const available = catalog.modes.map(mode => JSON.stringify(mode.id)).join(', ')
+    throw new Error('unknown harness mode ' + JSON.stringify(config.mode) + '; available: ' + (available.length === 0 ? 'none' : available))
+  }
+  if (config.providerOptions !== undefined) {
+    validateProviderOptions(config.providerOptions, catalog.providerOptionsSchema, subject + '.providerOptions')
+  }
+}
+
+export interface LaunchCatalogAdapter {
+  readonly adapter: HarnessAdapter
+  readonly info: RegisteredAdapterInfo
+}
+
+/**
+ * 在创建会话前按 adapter 的目录校验初始 launch config。
+ * 只有没有显式启动配置可校验时返回 undefined，由首次 session.describe() 后的统一校验兜底。
+ */
+export async function validateAdapterLaunchConfigBeforeOpen(
+  entry: LaunchCatalogAdapter,
+  cwd: string,
+  config: HarnessLaunchConfig | undefined,
+  model: string | undefined,
+  reasoningEffort: string | undefined,
+  signal: AbortSignal | undefined,
+): Promise<HarnessCatalogInfo | undefined> {
+  if (config === undefined || (config.mode === null && config.providerOptions === undefined)) return undefined
+  const info = validateCatalogInfo(await entry.adapter.describeCatalog({
+    cwd,
+    ...model === undefined ? {} : { model },
+    ...reasoningEffort === undefined ? {} : { reasoningEffort },
+    config,
+  }, signal ?? new AbortController().signal), entry.info.capabilities)
+  validateLaunchConfigAgainstCatalog(config, info.catalog, 'launch config')
+  return info
 }
 
 export function validateConfigChanges(catalog: HarnessCatalog, changes: HarnessConfigChanges): HarnessConfigChanges {
+  validateProviderOptionsSchema(catalog.providerOptionsSchema, 'providerOptionsSchema')
   if (typeof changes.mode === 'string' && !catalog.modes.some(mode => mode.id === changes.mode)) {
     const available = catalog.modes.map(mode => JSON.stringify(mode.id)).join(', ')
     throw new Error('unknown harness mode ' + JSON.stringify(changes.mode) + '; available: ' + (available.length === 0 ? 'none' : available))
   }
   if (changes.providerOptions !== undefined) {
-    validateProviderOptions(changes.providerOptions, catalog.controls, 'providerOptions')
+    validateProviderOptions(changes.providerOptions, catalog.providerOptionsSchema, 'providerOptions')
   }
   return changes
 }

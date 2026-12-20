@@ -2,7 +2,6 @@
 
 import type {
   HarnessConfigChanges,
-  HarnessConfigControl,
   HarnessSessionSummary,
 } from '../shared/contract.ts'
 import type {
@@ -81,7 +80,6 @@ export function subscribeHubEvents(): () => void {
 }
 
 export type HubConfigChanges = HarnessConfigChanges
-export type HubConfigControl = HarnessConfigControl
 export type HubSessionSummary = HarnessSessionSummary
 export type HubAgentView = HubAgentSummary
 export type { HubCheckoutView }
@@ -236,7 +234,7 @@ export async function configureHubDraft(
     readonly model?: string
     readonly reasoningEffort?: string
     readonly mode?: string | null
-    readonly providerOptions?: import('../shared/schema/adapter.ts').HarnessProviderOptions
+    readonly providerOptions?: Record<string, import('../shared/schema/common.ts').JsonValue>
   },
 ): Promise<HubDraftSessionView> {
   return await postAction<HubDraftSessionView>(

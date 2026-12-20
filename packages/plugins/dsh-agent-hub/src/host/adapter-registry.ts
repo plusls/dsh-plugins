@@ -16,6 +16,7 @@ export interface AdapterEntry {
 
 export interface AdapterView {
   readonly id: string
+  readonly type: string
   readonly displayName?: string | undefined
   readonly status: HarnessStatus
   readonly capabilities: HarnessCapabilities
@@ -96,6 +97,7 @@ export class AdapterRegistry {
   private viewOf(entry: AdapterEntry): AdapterView {
     return {
       id: entry.adapter.id,
+      type: entry.adapter.type,
       ...entry.info.displayName === undefined ? {} : { displayName: entry.info.displayName },
       status: entry.status,
       capabilities: entry.info.capabilities,
@@ -115,7 +117,7 @@ export class AdapterRegistry {
       try {
         await this.refreshStatus(entry)
       } catch (error: unknown) {
-        entry.status = { available: false, diagnostic: errorText(error) }
+        entry.status = { available: false, diagnostic: errorText(error), warnings: [], info: [] }
       }
       if (JSON.stringify(entry.status) !== previous) changed = true
       return this.viewOf(entry)

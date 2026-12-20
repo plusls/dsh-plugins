@@ -191,7 +191,12 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       const draft = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
       await ctx.agentHub.setDraftCheckoutTitle(draft.sessionId, 'My checkout')
       await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
-      await ctx.agentHub.configureDraft(draft.sessionId, { model: 'other-model', mode: 'plan' })
+      const configured = await ctx.agentHub.configureDraft(draft.sessionId, {
+        model: 'other-model',
+        mode: 'plan',
+        providerOptions: { approval: 'ask', nested: { flag: true } },
+      })
+      expect(configured.config?.providerOptions).toEqual({ approval: 'ask', nested: { flag: true } })
       expect(adapter.launches).toHaveLength(0)
       if (controller?.prompt === undefined) throw new Error('missing prompt bridge')
       await controller.prompt({
@@ -211,7 +216,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
         cwd: project,
         model: 'other-model',
         reasoningEffort: 'low',
-        config: { mode: 'plan' },
+        config: { mode: 'plan', providerOptions: { approval: 'ask', nested: { flag: true } } },
       })
       const agent = liveAgent(ctx, adapterSessionId)
       await agent.whenIdle()
@@ -1090,4 +1095,62 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
     }
   })
 
+  it('hides DSH commands in adapter sessions and drafts while keeping adapter commands', async () => {
+    const root = await workspaceDir()
+    const project = await workspaceDir()
+    const env = createWorkspaceEnv(project)
+    const handles: AgentHandle[] = []
+    const cwdBySession = new Map<string, string>()
+    const adapter = new ResumeWritingAdapter('fake-a')
+    configureAdapter(adapter)
+    adapter.capabilities = { ...adapter.capabilities, commands: true, skills: true }
+    adapter.commandList = [{ name: 'review', description: 'Review target' }]
+    adapter.skillList = [{ name: 'helper', description: 'Helper skill' }]
+    let dshCommandRuns = 0
+    const { ctx } = await mount(root, adapter, {
+      workspaceRegistry: env.registry,
+      prepare: async prepareCtx => {
+        provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project)
+      },
+    })
+    try {
+      ctx.commands.register({
+        name: 'dsh-only',
+        description: 'DSH host command',
+        handler: () => {
+          dshCommandRuns += 1
+          return { kind: 'success' }
+        },
+      })
+      const draft = await ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-project' })
+      const placeholder = ctx.agents.get(brandString<SessionId>(draft.sessionId))
+      if (placeholder === undefined) throw new Error('missing placeholder agent')
+      expect(ctx.commands.list(placeholder).map(command => command.name)).toContain('dsh-only')
+      expect(await ctx.commands.execute(placeholder, '/dsh-only', [], new AbortController().signal)).toBeDefined()
+      expect(dshCommandRuns).toBe(1)
+      await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
+      expect(ctx.commands.list(placeholder)).toEqual([])
+      expect(ctx.commands.find(placeholder, 'dsh-only')).toBeUndefined()
+      expect(await ctx.commands.execute(placeholder, '/dsh-only', [], new AbortController().signal)).toBeUndefined()
+      expect(dshCommandRuns).toBe(1)
+      await ctx.agentHub.handleDraftPrompt({
+        requestId: 'commands-draft-request',
+        sessionId: brandString<SessionId>(draft.sessionId),
+        mode: 'queue',
+        content: [{ type: 'text', text: 'start' }],
+      }, new AbortController().signal)
+      await waitFor(() => adapterSessionIdOf(root) !== undefined, 'adapter session record')
+      const adapterSessionId = adapterSessionIdOf(root)
+      if (adapterSessionId === undefined) throw new Error('missing adapter session')
+      const agent = liveAgent(ctx, adapterSessionId)
+      await agent.whenIdle()
+      expect(ctx.commands.list(agent).map(command => command.name)).toEqual(['helper', 'review'])
+      expect(ctx.commands.find(agent, 'dsh-only')).toBeUndefined()
+      expect(ctx.commands.find(agent, 'review')?.name).toBe('review')
+      expect(await ctx.commands.execute(agent, '/dsh-only', [], new AbortController().signal)).toBeUndefined()
+      expect(dshCommandRuns).toBe(1)
+    } finally {
+      await disposeHarness(ctx, handles)
+    }
+  })
 })

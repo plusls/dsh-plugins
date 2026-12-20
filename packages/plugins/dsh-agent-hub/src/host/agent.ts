@@ -49,6 +49,7 @@ import {
   type HarnessAttachments,
   type HarnessCapabilities,
   type HarnessCatalog,
+  type HarnessCatalogInfo,
   type HarnessConfigChanges,
   type HarnessConfigState,
   type HarnessInput,
@@ -106,6 +107,8 @@ export interface HubAgentInit {
   /** 仅新建 Session 时提供；恢复已有 Session 时状态已在 SQLite 中。 */
   readonly sessionOrigin?: SessionOrigin
   readonly initialConfig?: SessionAdapterConfig
+  readonly initialLaunchConfig?: HarnessLaunchConfig
+  readonly initialCatalog?: HarnessCatalogInfo
   readonly initialPersistence?: HarnessPersistence
   /** fork/revert 时只供握手读取的父句柄，不写入子会话的恢复句柄。 */
   readonly handshakePersistence?: HarnessPersistence
@@ -141,6 +144,8 @@ export class HubAgent implements Agent {
   private readonly sessionOrigin: SessionOrigin | undefined
   private readonly origin: HarnessLaunchOrigin
   private readonly initialConfig: SessionAdapterConfig | undefined
+  private initialLaunchConfig: HarnessLaunchConfig | undefined
+  private initialCatalog: HarnessCatalogInfo | undefined
   private readonly initialPersistence: HarnessPersistence | undefined
   private readonly handshakePersistence: HarnessPersistence | undefined
   private handshakePersistenceReadable = true
@@ -181,6 +186,8 @@ export class HubAgent implements Agent {
     this.sessionOrigin = init.sessionOrigin
     this.origin = init.origin
     this.initialConfig = init.initialConfig
+    this.initialLaunchConfig = init.initialLaunchConfig
+    this.initialCatalog = init.initialCatalog
     this.initialPersistence = init.initialPersistence
     this.handshakePersistence = init.handshakePersistence
     this.beforeCommit = init.beforeCommit
@@ -215,7 +222,7 @@ export class HubAgent implements Agent {
       signal: this.lifetime.signal,
       warn: message => { this.ctx.logger.warn(message) },
       isDisposed: () => this.disposed,
-      readConfig: () => this.adapterConfig(),
+      readLaunchConfig: () => this.adapterLaunchConfig(),
       readCwd: () => this.currentCwd(),
       acceptSessionInfo: async info => { await this.acceptSessionInfo(info) },
       handleEvent: async event => { await this.turnDriver.handleHarnessEvent(event) },
@@ -295,6 +302,11 @@ export class HubAgent implements Agent {
     return this.adapter.type
   }
 
+  /** 判断名称是否来自 adapter 自己声明的命令或 skill，而不是 DSH 宿主命令。 */
+  ownsAdapterCommand(name: string): boolean {
+    return this.commands.ownsCommand(name)
+  }
+
   get harnessCapabilities(): HarnessCapabilities {
     return this.adapterInfo.capabilities
   }
@@ -313,6 +325,16 @@ export class HubAgent implements Agent {
     if (this.draftState !== undefined) return this.draftState.config
     if (this.binding.kind === 'draft') return { mode: null, providerOptions: {} }
     return this.relations.adapterConfigOf(String(this.id))
+  }
+
+  /** 首次打开按调用方原始 launch config；之后按 adapter 返回并保存的实际配置。 */
+  private adapterLaunchConfig(): HarnessLaunchConfig {
+    if (this.initialLaunchConfig !== undefined) return this.initialLaunchConfig
+    const record = this.adapterConfig()
+    return {
+      ...record.mode === null ? {} : { mode: record.mode },
+      providerOptions: record.providerOptions,
+    }
   }
 
   private async writeAdapterConfig(config: SessionAdapterConfig): Promise<void> {
@@ -494,10 +516,16 @@ export class HubAgent implements Agent {
           ? {} : { reasoningEffort: brandString<ReasoningEffortId>(requested.reasoningEffort) },
       }
     }
-    const record = this.adapterConfig()
-    const config: HarnessLaunchConfig = {
-      ...record.mode === null ? {} : { mode: record.mode },
-      ...Object.keys(record.providerOptions).length === 0 ? {} : { providerOptions: record.providerOptions },
+    const config = this.adapterLaunchConfig()
+    if (this.initialCatalog !== undefined) {
+      const info = this.initialCatalog
+      this.initialCatalog = undefined
+      return {
+        provider: this.providerId,
+        model: info.config.model,
+        ...info.config.reasoningEffort === null
+          ? {} : { reasoningEffort: brandString<ReasoningEffortId>(info.config.reasoningEffort) },
+      }
     }
     const info = validateCatalogInfo(await this.adapter.describeCatalog({
       cwd: this.currentCwd(),
@@ -716,9 +744,12 @@ export class HubAgent implements Agent {
       providerOptions: info.config.providerOptions,
     }
     const current = this.adapterConfig()
-    if (current.mode === next.mode
-      && JSON.stringify(current.providerOptions) === JSON.stringify(next.providerOptions)) return
-    await this.writeAdapterConfig(next)
+    if (current.mode !== next.mode
+      || JSON.stringify(current.providerOptions) !== JSON.stringify(next.providerOptions)) {
+      await this.writeAdapterConfig(next)
+    }
+    this.initialLaunchConfig = undefined
+    this.initialCatalog = undefined
   }
 
   private selectionFromConfig(config: HarnessConfigState): ModelSelection {

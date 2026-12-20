@@ -2,7 +2,7 @@ import { access, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { LlmAdapter, createUserMessage, expandAssistantStream, type ContentBlock, type GenerateOptions, type ReasoningEffortId, type StreamChunk, type ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -40,7 +40,7 @@ import {
   negotiateCapabilities,
 } from '../../src/shared/contract.ts'
 import { validateInput } from '../../src/host/models.ts'
-import type { RouteRegistration, WorkspaceRegistryLike } from '../../src/host/ambient.ts'
+import type { RouteRegistration, WorkspaceLike, WorkspaceRegistryLike } from '../../src/host/ambient.ts'
 import { HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_STATE_PATH } from '../../src/shared/hub-paths.ts'
 import { hubActionSchema, hubAdapterViewSchema, hubCheckoutSessionCreatedSchema, hubStateSchema } from '../../src/shared/schema/hub.ts'
 import { timelineRecordSchema } from '../../src/shared/schema/timeline.ts'
@@ -52,7 +52,6 @@ import type {
   HarnessCatalogRequest,
   HarnessCommand,
   HarnessConfigChanges,
-  HarnessConfigControl,
   HarnessConfigState,
   HarnessEvent,
   HarnessHistoryMessage,
@@ -64,6 +63,7 @@ import type {
   HarnessModel,
   HarnessMode,
   HarnessPersistence,
+  ProviderOptionsSchema,
   HarnessSendContext,
   HarnessSession,
   HarnessSessionInfo,
@@ -253,7 +253,7 @@ export class FakeSession implements HarnessSession {
       ? this.config
       : this.owner.describeConfigHook(this)
     const catalog = this.owner.describeCatalogHook === undefined
-      ? { models: this.owner.models, modes: this.owner.modes, controls: this.owner.controls }
+      ? { models: this.owner.models, modes: this.owner.modes, providerOptionsSchema: this.owner.providerOptionsSchema }
       : this.owner.describeCatalogHook(this)
     return { config, catalog }
   }
@@ -308,7 +308,7 @@ export class FakeSession implements HarnessSession {
 export class FakeAdapter implements HarnessAdapter {
   constructor(readonly id: string = 'fake', readonly type: string = 'fake') {}
   protocolVersion: HarnessAdapterInfo['protocolVersion'] = HARNESS_PROTOCOL_VERSION
-  statusValue: HarnessStatus = { available: true }
+  statusValue: HarnessStatus = { available: true, warnings: [], info: [] }
   capabilities: HarnessCapabilityRequest = {
     steer: true,
     modelSwitch: true,
@@ -321,7 +321,7 @@ export class FakeAdapter implements HarnessAdapter {
   models: HarnessModel[] = [{ id: 'fake-model', reasoningEfforts: [{ id: 'low' }, { id: 'high' }] }]
   defaultModel = 'fake-model'
   modes: HarnessMode[] = []
-  controls: HarnessConfigControl[] = []
+  providerOptionsSchema: ProviderOptionsSchema = { type: 'object', additionalProperties: true }
   commandList: HarnessCommand[] = []
   skillList: HarnessSkill[] = []
   omitSessionMethods: string[] = []
@@ -362,7 +362,7 @@ export class FakeAdapter implements HarnessAdapter {
       catalog: {
         models: this.models,
         modes: this.modes,
-        controls: this.controls,
+        providerOptionsSchema: this.providerOptionsSchema,
       },
       commands: this.commandList,
       skills: this.skillList,
@@ -596,6 +596,48 @@ export function defaultWorkspaceRegistry(): WorkspaceRegistryLike {
   return testWorkspaceRegistry()
 }
 
+/** 按生产 WorkspaceRegistry 的方式以 Cordis Service 提供注册表，让 ctx.get 返回重新追踪的 Proxy。 */
+class TestWorkspaceRegistryService extends Service implements WorkspaceRegistryLike {
+  constructor(ctx: Context, private readonly inner: WorkspaceRegistryLike) {
+    super(ctx, 'workspaceRegistry')
+  }
+
+  static provide(ctx: Context, registry: WorkspaceRegistryLike): TestWorkspaceRegistryService {
+    return new TestWorkspaceRegistryService(ctx, registry)
+  }
+
+  get archivedSessionIds(): WorkspaceRegistryLike['archivedSessionIds'] {
+    return this.inner.archivedSessionIds
+  }
+
+  archiveSession(
+    sessionId: SessionId,
+    options?: { readonly stopActivity?: boolean },
+  ): Promise<void> {
+    return this.inner.archiveSession(sessionId, options)
+  }
+
+  unarchiveSession(sessionId: SessionId): Promise<void> {
+    return this.inner.unarchiveSession(sessionId)
+  }
+
+  list(): readonly WorkspaceLike[] {
+    return this.inner.list()
+  }
+
+  resolveByPath(path: string): Promise<WorkspaceLike | undefined> {
+    return this.inner.resolveByPath(path)
+  }
+
+  create(path: string): Promise<WorkspaceLike> {
+    return this.inner.create(path)
+  }
+
+  get(id: string): WorkspaceLike | undefined {
+    return this.inner.get?.(brandString<WorkspaceId>(id))
+  }
+}
+
 export interface TestSessionControllerRequest {
   readonly sessionId?: SessionId | undefined
   readonly cwd?: string | undefined
@@ -746,7 +788,7 @@ export async function mount(root: string, adapter?: FakeAdapter, options: MountO
   await ctx.plugin(JsonlSessionPersistence, { root })
   await ctx.plugin(AgentLoop)
   if (options.connection !== undefined) ctx.provide('connection', options.connection)
-  ctx.provide('workspaceRegistry', options.workspaceRegistry ?? defaultWorkspaceRegistry())
+  TestWorkspaceRegistryService.provide(ctx, options.workspaceRegistry ?? defaultWorkspaceRegistry())
   if (options.prepare !== undefined) await options.prepare(ctx)
   await ctx.plugin(AgentHubPlugin, { path: join(root, 'agent-hub.sqlite') })
   if (!isHostTestContext(ctx)) throw new Error('Agent Hub service was not mounted')
@@ -1054,4 +1096,4 @@ export async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
 
 
 export { AgentLoop, AgentRegistry, ApprovalService, CommandRuntime, Context, DSH_SHARED_SKILL_NAME, DatabaseSync, HARNESS_MCP_SERVER_NAME, HARNESS_MCP_TOOL_PREFIX, HARNESS_PROTOCOL_VERSION, HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_STATE_PATH, JsonlSessionPersistence, LlmRuntime, LocalAttachmentStore, NativeToolRegistry, PersistedSessionDataService, PtcToolRegistry, SessionProjectionRegistry, SessionSeq, SessionStore, SystemPrompt, TOOL_CLAIM_TIMEOUT_MS, ToolRuntime, UserQuestionService, access, brandString, checkoutRecordSchema, storedCheckoutRecordSchema, createUserMessage, defineTool, expandAssistantStream, harnessMcpToolName, hubActionSchema, hubAdapterViewSchema, hubCheckoutSessionCreatedSchema, hubStateSchema, join, mkdir, mkdtemp, negotiateCapabilities, pluginRecordOf, readFile, rm, timelineRecordSchema, tmpdir, validateInput }
-export type { AskUserQuestionRequest, AttachmentId, ContentBlock, HarnessAdapter, HarnessAdapterInfo, HarnessCapabilityRequest, HarnessCatalogInfo, HarnessCatalogRequest, HarnessCommand, HarnessConfigChanges, HarnessConfigControl, HarnessConfigState, HarnessEvent, HarnessHistoryMessage, HarnessInput, HarnessInputMode, HarnessInteractionResponse, HarnessLaunch, HarnessListSessionsRequest, HarnessMode, HarnessModel, HarnessPersistence, HarnessSendContext, HarnessSession, HarnessSessionInfo, HarnessSessionSummary, HarnessSkill, HarnessStatus, HarnessToolResult, HarnessTurnEndReason, ReasoningEffortId, RouteRegistration, SessionActivity, SessionEvent, SessionHeaderMeta, SessionId, AdapterCustomTimelineEntry, TimelineRecord, ExternalToolCall, ExternalToolResult, ToolCallId, UserMessage, WorkspaceRegistryLike }
+export type { AskUserQuestionRequest, AttachmentId, ContentBlock, HarnessAdapter, HarnessAdapterInfo, HarnessCapabilityRequest, HarnessCatalogInfo, HarnessCatalogRequest, HarnessCommand, HarnessConfigChanges, HarnessConfigState, ProviderOptionsSchema, HarnessEvent, HarnessHistoryMessage, HarnessInput, HarnessInputMode, HarnessInteractionResponse, HarnessLaunch, HarnessListSessionsRequest, HarnessMode, HarnessModel, HarnessPersistence, HarnessSendContext, HarnessSession, HarnessSessionInfo, HarnessSessionSummary, HarnessSkill, HarnessStatus, HarnessToolResult, HarnessTurnEndReason, ReasoningEffortId, RouteRegistration, SessionActivity, SessionEvent, SessionHeaderMeta, SessionId, AdapterCustomTimelineEntry, TimelineRecord, ExternalToolCall, ExternalToolResult, ToolCallId, UserMessage, WorkspaceRegistryLike }

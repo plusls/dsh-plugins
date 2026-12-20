@@ -36,4 +36,14 @@ export default defineConfig([
       footer: 'return module.exports; } });',
     },
   },
+  {
+    entry: { client: 'src/client/index.tsx' },
+    outDir: 'lib',
+    format: 'es',
+    platform: 'neutral',
+    target: 'es2024',
+    dts: { dtsOnly: true },
+    tsconfig: './tsconfig.client.json',
+    clean: false,
+  },
 ])

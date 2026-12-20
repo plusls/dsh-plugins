@@ -34,7 +34,7 @@ export function checkoutSelectionPayload(
   }
   if (selection.mode === 'create') {
     const cwd = selection.cwd.trim()
-    return cwd.length === 0 ? null : { kind: 'directory', cwd }
+    return cwd.length === 0 ? null : { kind: 'new-checkout', cwd }
   }
   return null
 }

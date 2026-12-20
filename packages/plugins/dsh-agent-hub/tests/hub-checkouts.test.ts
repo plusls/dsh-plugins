@@ -33,7 +33,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     let sessionId = ''
     let checkoutId = ''
     try {
-      const summary = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd } })
+      const summary = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd } })
       sessionId = summary.sessionId
       checkoutId = summary.checkoutId
       await liveAgent(first.ctx, sessionId).whenIdle()
@@ -136,7 +136,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       const nestedSummary = await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
         message: 'nested',
-        target: { kind: 'directory', cwd: nested },
+        target: { kind: 'new-checkout', cwd: nested },
       })
       await liveAgent(ctx, nestedSummary.sessionId).whenIdle()
       expect(ctx.agentHub.listCheckouts().find(record => record.id === nestedSummary.checkoutId)?.workspaceId)
@@ -145,14 +145,14 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       const outsideSummary = await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
         message: 'outside',
-        target: { kind: 'directory', cwd: outside },
+        target: { kind: 'new-checkout', cwd: outside },
       })
       await liveAgent(ctx, outsideSummary.sessionId).whenIdle()
       expect(ctx.agentHub.listCheckouts().find(record => record.id === outsideSummary.checkoutId)?.workspaceId)
         .toBe('workspace-created-1')
       expect(workspaceRegistry.createdPaths).toEqual([outside])
       const missing = join(outside, 'missing')
-      await expect(ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'x', target: { kind: 'directory', cwd: missing } }))
+      await expect(ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'x', target: { kind: 'new-checkout', cwd: missing } }))
         .rejects.toThrow()
       await expect(access(missing)).rejects.toThrow()
     })
@@ -174,7 +174,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     const first = await mount(root, adapter)
     try {
       const summary = await first.ctx.agentHub.startAgent({
-        runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'bound', target: { kind: 'directory', cwd },
+        runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'bound', target: { kind: 'new-checkout', cwd },
       })
       boundCheckoutId = summary.checkoutId
       boundWorkspaceId = first.ctx.agentHub.listCheckouts().find(record => record.id === boundCheckoutId)!.workspaceId
@@ -453,7 +453,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
       },
     })
     try {
-      const summary = await ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'hello', target: { kind: 'directory', cwd } })
+      const summary = await ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'hello', target: { kind: 'new-checkout', cwd } })
       const session = adapter.sessions[0]
       if (session === undefined) throw new Error('missing fake session')
       session.push({ type: 'cwd', cwd: moved })
@@ -485,7 +485,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     }
     const { ctx } = await mount(root, adapter)
     try {
-      const started = ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd } })
+      const started = ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd } })
       await openStarted.promise
       expect(ctx.agentHub.listCheckouts()).toEqual([])
       expect(hubTableRecords(root, 'checkouts').size).toBe(0)
@@ -507,7 +507,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     const failing = new FakeAdapter()
     failing.openSession = async () => { throw new Error('open failed before publish') }
     await withCtx(await mount(failRoot, failing), async failCtx => {
-      await expect(failCtx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: failCwd } }))
+      await expect(failCtx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: failCwd } }))
         .rejects.toThrow(/open failed before publish/)
       expect(failCtx.agentHub.listCheckouts()).toEqual([])
       expect(hubTableRecords(failRoot, 'checkouts').size).toBe(0)
@@ -522,7 +522,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     const adapter = new FakeAdapter()
     adapter.openSession = async () => { throw new Error('native open failed') }
     await withCtx(await mount(root, adapter, { workspaceRegistry }), async (ctx) => {
-      await expect(ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'hello', target: { kind: 'directory', cwd } }))
+      await expect(ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'hello', target: { kind: 'new-checkout', cwd } }))
         .rejects.toThrow(/native open failed/)
       expect(workspaceRegistry.archived.size).toBe(1)
       const archived = [...workspaceRegistry.archived]
@@ -725,7 +725,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     }
     const connection = new FakeConnection()
     await withCtx(await mount(root, adapter, { connection }), async (ctx) => {
-      const summary = await ctx.agentHub.startAgent({ message: 'state', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd } })
+      const summary = await ctx.agentHub.startAgent({ message: 'state', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const extra = await createCheckoutFixture(ctx, { path: await workspaceDir(), title: 'fixture' })
       const serviceState = hubStateSchema.parse(await ctx.agentHub.describe())
@@ -1068,7 +1068,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     try {
       const started = await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'directory', cwd: firstPath },
+        target: { kind: 'new-checkout', cwd: firstPath },
         message: 'start',
       })
       await liveAgent(ctx, started.sessionId).whenIdle()
@@ -1106,7 +1106,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     try {
       const started = await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'directory', cwd: firstPath },
+        target: { kind: 'new-checkout', cwd: firstPath },
         message: 'start',
       })
       await liveAgent(ctx, started.sessionId).whenIdle()
@@ -1135,7 +1135,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     try {
       const started = await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'directory', cwd },
+        target: { kind: 'new-checkout', cwd },
         message: 'start',
       })
       await liveAgent(ctx, started.sessionId).whenIdle()
@@ -1304,7 +1304,7 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
     const workspaceRegistry = testWorkspaceRegistry()
     await withCtx(await mount(root, adapter, { workspaceRegistry }), async (ctx) => {
-      const first = await ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd }, message: 'one' })
+      const first = await ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd }, message: 'one' })
       const checkout = ctx.agentHub.listCheckouts().find(record => record.id === first.checkoutId)!
       const second = await ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'checkout', checkoutId: checkout.id }, message: 'two' })
       await liveAgent(ctx, first.sessionId).whenIdle()

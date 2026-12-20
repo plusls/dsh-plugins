@@ -123,13 +123,22 @@ describe('agent hub tools', () => {
       { id: 'two', name: 'Two', reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high', description: 'ignored' },
     ]
     adapter.modes = [{ id: 'plan', name: 'Plan', description: 'Read only', isUnattended: false }]
-    adapter.controls = [
-      { type: 'toggle', key: 'fast', label: 'Fast', description: 'Fast mode', defaultValue: false },
-      { type: 'select', key: 'style', label: 'Style', defaultValue: 'a', choices: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] },
-    ]
+    adapter.statusValue = {
+      available: true,
+      warnings: ['slow startup'],
+      info: [{ label: '版本', value: '2.0.0', description: null }],
+    }
+    adapter.providerOptionsSchema = {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        fast: { type: 'boolean', description: 'Fast mode', default: false },
+        style: { type: 'string', enum: ['a', 'b'], default: 'a' },
+      },
+    }
     const info: HarnessCatalogInfo = {
       config: { model: 'one', reasoningEffort: null, mode: null, providerOptions: {} },
-      catalog: { models: adapter.models, modes: adapter.modes, controls: adapter.controls },
+      catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
       commands: [{ name: 'review', description: 'Review' }],
       skills: [{ name: 'helper', description: 'Helper' }],
     }
@@ -137,10 +146,15 @@ describe('agent hub tools', () => {
     const mounted = await mount(root, adapter)
     try {
       expect(await callHubTool(mounted.ctx, 'hub_list_adapters', {})).toEqual({
-        adapters: [{ id: 'fake', available: true }],
+        adapters: [{
+          id: 'fake',
+          available: true,
+          warnings: ['slow startup'],
+          info: [{ label: '版本', value: '2.0.0', description: null }],
+        }],
       })
       expect(mounted.ctx.tools.get('hub_describe_catalog')).toBeUndefined()
-      const inspected = await callHubTool(mounted.ctx, 'hub_inspect_adapter', { adapterId: 'fake', cwd })
+      const inspected = await callHubTool(mounted.ctx, 'hub_inspect_adapter', { adapterId: 'fake', target: { kind: 'new-checkout', cwd } })
       expect(inspected).toEqual({
         defaults: { model: 'one', reasoningEffort: null, mode: null, providerOptions: {} },
         models: [
@@ -148,24 +162,38 @@ describe('agent hub tools', () => {
           { id: 'two', name: 'Two', reasoningEfforts: ['high'], defaultReasoningEffort: 'high' },
         ],
         modes: [{ id: 'plan', name: 'Plan', description: 'Read only', isUnattended: false }],
-        providerOptions: [
-          { key: 'fast', type: 'toggle', defaultValue: false, description: 'Fast mode' },
-          {
-            key: 'style',
-            type: 'select',
-            defaultValue: 'a',
-            choices: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }],
-          },
-        ],
+        providerOptionsSchema: adapter.providerOptionsSchema,
       })
       expect(adapter.catalogRequests).toEqual([{ cwd, config: {} }])
       const unavailable = new FakeAdapter('down')
-      unavailable.statusValue = { available: false, diagnostic: 'missing binary', warnings: ['test warning'] }
+      unavailable.statusValue = {
+        available: false,
+        diagnostic: 'missing binary',
+        warnings: ['test warning'],
+        info: [
+          { label: '配置路径', value: '/bad/claude', description: null },
+          { label: '默认模型', value: '', description: '新会话未显式指定模型时使用' },
+        ],
+      }
       await mounted.ctx.agentHub.registerAdapter(unavailable)
       expect(await callHubTool(mounted.ctx, 'hub_list_adapters', {})).toEqual({
         adapters: [
-          { id: 'fake', available: true },
-          { id: 'down', available: false, reason: 'missing binary', warnings: ['test warning'] },
+          {
+            id: 'fake',
+            available: true,
+            warnings: ['slow startup'],
+            info: [{ label: '版本', value: '2.0.0', description: null }],
+          },
+          {
+            id: 'down',
+            available: false,
+            diagnostic: 'missing binary',
+            warnings: ['test warning'],
+            info: [
+              { label: '配置路径', value: '/bad/claude', description: null },
+              { label: '默认模型', value: '', description: '新会话未显式指定模型时使用' },
+            ],
+          },
         ],
       })
     } finally {
@@ -190,7 +218,7 @@ describe('agent hub tools', () => {
         runtime: { kind: 'adapter', adapterId: 'fake' },
         message: 'first task',
         title: 'First Agent',
-        cwd: cwdA,
+        target: { kind: 'new-checkout', cwd: cwdA },
       }))
       firstId = expectString(started['sessionId'])
       await liveAgent(first.ctx, firstId).whenIdle()
@@ -198,7 +226,7 @@ describe('agent hub tools', () => {
         runtime: { kind: 'adapter', adapterId: 'fake' },
         message: 'second task',
         title: 'Second Agent',
-        target: { kind: 'directory', cwd: cwdA },
+        target: { kind: 'new-checkout', cwd: cwdA },
         createdBy: 'parent-session',
       })
       secondId = second.sessionId
@@ -207,7 +235,7 @@ describe('agent hub tools', () => {
         runtime: { kind: 'adapter', adapterId: 'fake' },
         message: 'archived task',
         title: 'Archived Agent',
-        target: { kind: 'directory', cwd: cwdB },
+        target: { kind: 'new-checkout', cwd: cwdB },
       })
       archivedId = archived.sessionId
       archivedCheckoutId = archived.checkoutId
@@ -257,7 +285,7 @@ describe('agent hub tools', () => {
       const missingModel = await callHubToolError(first.ctx, 'hub_start_agent', {
         runtime: { kind: 'adapter', adapterId: 'fake' },
         message: 'bad',
-        cwd: cwdA,
+        target: { kind: 'new-checkout', cwd: cwdA },
         model: 'missing',
       })
       expect(missingModel).toContain('unknown harness model')
@@ -345,7 +373,7 @@ describe('agent hub tools', () => {
         runtime: { kind: 'adapter', adapterId: 'fake' },
         message: 'initial',
         title: 'Target',
-        target: { kind: 'directory', cwd },
+        target: { kind: 'new-checkout', cwd },
       })
       targetId = target.sessionId
       targetCheckoutId = target.checkoutId
@@ -393,7 +421,7 @@ describe('agent hub tools', () => {
       const archivedTarget = await first.ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
         message: 'archive me',
-        target: { kind: 'directory', cwd: await workspaceDir() },
+        target: { kind: 'new-checkout', cwd: await workspaceDir() },
       })
       await liveAgent(first.ctx, archivedTarget.sessionId).whenIdle()
       await registry.archiveSession(brandString<SessionId>(archivedTarget.sessionId))
@@ -437,7 +465,7 @@ describe('agent hub tools', () => {
     const { adapter, held, setHold } = createHoldingAdapter()
     const mounted = await mount(root, adapter)
     try {
-      const target = await mounted.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'directory', cwd } })
+      const target = await mounted.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'new-checkout', cwd } })
       const sender = await mounted.ctx.agentHub.startBlankAgent({ adapterId: 'fake', checkoutId: target.checkoutId })
       await waitFor(() => held.length === 1, 'first held turn')
       const targetAgent = liveAgent(mounted.ctx, target.sessionId)
@@ -462,7 +490,7 @@ describe('agent hub tools', () => {
     const steering = createHoldingAdapter()
     const steerCtx = await mount(steerRoot, steering.adapter)
     try {
-      const target = await steerCtx.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'directory', cwd: steerCwd } })
+      const target = await steerCtx.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'new-checkout', cwd: steerCwd } })
       const sender = await steerCtx.ctx.agentHub.startBlankAgent({ adapterId: 'fake', checkoutId: target.checkoutId })
       await waitFor(() => steering.held.length === 1, 'steer held turn')
       const steered = await steerCtx.ctx.agentHub.sendAgentMessage({
@@ -483,7 +511,7 @@ describe('agent hub tools', () => {
     fallback.adapter.capabilities = { ...fallback.adapter.capabilities, steer: false }
     const fallbackCtx = await mount(fallbackRoot, fallback.adapter)
     try {
-      const target = await fallbackCtx.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'directory', cwd: fallbackCwd } })
+      const target = await fallbackCtx.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'new-checkout', cwd: fallbackCwd } })
       const sender = await fallbackCtx.ctx.agentHub.startBlankAgent({ adapterId: 'fake', checkoutId: target.checkoutId })
       await waitFor(() => fallback.held.length === 1, 'fallback held turn')
       const queued = await fallbackCtx.ctx.agentHub.sendAgentMessage({
@@ -503,7 +531,7 @@ describe('agent hub tools', () => {
     const interrupting = createHoldingAdapter()
     const interruptCtx = await mount(interruptRoot, interrupting.adapter)
     try {
-      const target = await interruptCtx.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'directory', cwd: interruptCwd } })
+      const target = await interruptCtx.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'new-checkout', cwd: interruptCwd } })
       const sender = await interruptCtx.ctx.agentHub.startBlankAgent({ adapterId: 'fake', checkoutId: target.checkoutId })
       await waitFor(() => interrupting.held.length === 1, 'interrupt held turn')
       interrupting.setHold(false)
@@ -527,12 +555,12 @@ describe('agent hub tools', () => {
     adapter.capabilities = { ...adapter.capabilities, configure: true }
     adapter.models = [{ id: 'fake-model' }, { id: 'two', reasoningEfforts: [{ id: 'high' }] }]
     adapter.modes = [{ id: 'plan', name: 'Plan' }]
-    adapter.controls = [{ type: 'toggle', key: 'fast', label: 'Fast', defaultValue: false }]
+    adapter.providerOptionsSchema = { type: 'object', additionalProperties: false, properties: { fast: { type: 'boolean' } } }
     adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'done') }
     const first = await mount(root, adapter)
     let sessionId = ''
     try {
-      const started = await first.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'start', target: { kind: 'directory', cwd } })
+      const started = await first.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'start', target: { kind: 'new-checkout', cwd } })
       sessionId = started.sessionId
       await liveAgent(first.ctx, sessionId).whenIdle()
       const updated = expectRecord(await callHubTool(first.ctx, 'hub_configure_agent', {
@@ -541,7 +569,7 @@ describe('agent hub tools', () => {
         model: 'two',
         reasoningEffort: 'high',
         mode: 'plan',
-        providerOptions: '{"fast":true}',
+        providerOptions: { fast: true },
       }))
       expect(updated).toMatchObject({
         sessionId,
@@ -566,11 +594,10 @@ describe('agent hub tools', () => {
       expect(fake.modelChanges).toHaveLength(beforeChanges)
       const invalidOptions = await callHubToolError(first.ctx, 'hub_configure_agent', {
         sessionId,
-        providerOptions: '{"missing":true}',
+        providerOptions: { missing: true },
       })
-      expect(invalidOptions).toContain('unknown key')
-      expect(invalidOptions).toContain('available:')
-      expect(invalidOptions).toContain('"fast"')
+      expect(invalidOptions).toContain('providerOptions.missing')
+      expect(invalidOptions).toContain('additionalProperties: false')
     } finally {
       await first.ctx.fiber.dispose()
     }
@@ -579,7 +606,7 @@ describe('agent hub tools', () => {
     secondAdapter.capabilities = { ...secondAdapter.capabilities, configure: true }
     secondAdapter.models = [{ id: 'fake-model' }, { id: 'two' }]
     secondAdapter.modes = [{ id: 'plan', name: 'Plan' }]
-    secondAdapter.controls = [{ type: 'toggle', key: 'fast', label: 'Fast', defaultValue: false }]
+    secondAdapter.providerOptionsSchema = { type: 'object', additionalProperties: false, properties: { fast: { type: 'boolean' } } }
     const second = await mount(root, secondAdapter)
     try {
       const renamed = expectRecord(await callHubTool(second.ctx, 'hub_configure_agent', {
@@ -609,6 +636,64 @@ describe('agent hub tools', () => {
     }
   })
 
+  it('starts adapter agents with runtime providerOptions and defaults omitted target to caller checkout', async () => {
+    const root = await workspaceDir()
+    const cwd = await workspaceDir()
+    const adapter = new FakeAdapter('fake')
+    adapter.capabilities = { ...adapter.capabilities, describeCatalog: true }
+    adapter.providerOptionsSchema = {
+      type: 'object',
+      additionalProperties: false,
+      properties: { fast: { type: 'boolean' } },
+    }
+    const catalogInfo: HarnessCatalogInfo = {
+      config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: {} },
+      catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
+      commands: [],
+      skills: [],
+    }
+    adapter.describeCatalogImpl = async request => ({
+      ...catalogInfo,
+      config: { ...catalogInfo.config, providerOptions: request.config.providerOptions ?? {} },
+    })
+    adapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
+    const mounted = await mount(root, adapter)
+    try {
+      const parent = expectRecord(await callHubTool(mounted.ctx, 'hub_start_agent', {
+        runtime: { kind: 'adapter', adapterId: 'fake', providerOptions: { fast: true } },
+        message: 'parent',
+        target: { kind: 'new-checkout', cwd },
+      }))
+      const parentId = expectString(parent['sessionId'])
+      const parentCheckoutId = expectString(parent['checkoutId'])
+      await liveAgent(mounted.ctx, parentId).whenIdle()
+      expect(adapter.launches.at(-1)?.config).toEqual({ providerOptions: { fast: true } })
+
+      const parentAgent = liveAgent(mounted.ctx, parentId)
+      const child = expectRecord(await callHubTool(mounted.ctx, 'hub_start_agent', {
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        message: 'child',
+      }, parentAgent))
+      expect(child['checkoutId']).toBe(parentCheckoutId)
+      await liveAgent(mounted.ctx, expectString(child['sessionId'])).whenIdle()
+
+      const launches = adapter.launches.length
+      expect(await callHubToolError(mounted.ctx, 'hub_start_agent', {
+        runtime: { kind: 'adapter', adapterId: 'fake', providerOptions: { missing: true } },
+        message: 'bad',
+        target: { kind: 'new-checkout', cwd: await workspaceDir() },
+      })).toContain('providerOptions.missing')
+      expect(adapter.launches).toHaveLength(launches)
+
+      expect(await callHubToolError(mounted.ctx, 'hub_start_agent', {
+        runtime: { kind: 'dsh', providerOptions: {} },
+        message: 'bad runtime',
+      })).toMatch(/runtime|oneOf/)
+    } finally {
+      await mounted.ctx.fiber.dispose()
+    }
+  })
+
   it('rejects archived-session configuration changes including title-only updates', async () => {
     const root = await workspaceDir()
     const cwd = await workspaceDir()
@@ -618,7 +703,7 @@ describe('agent hub tools', () => {
     try {
       const summary = await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'directory', cwd },
+        target: { kind: 'new-checkout', cwd },
         message: 'start',
         title: 'Original',
       })
@@ -654,7 +739,7 @@ describe('agent hub tools', () => {
       } finally {
         await native.handle.dispose()
       }
-      const target = await mounted.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'directory', cwd: root } })
+      const target = await mounted.ctx.agentHub.startAgent({ runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'run', target: { kind: 'new-checkout', cwd: root } })
       await waitFor(() => held.length === 1, 'held hub turn')
       expect(liveAgent(mounted.ctx, target.sessionId).status).toBe('running')
       expect(await callHubTool(mounted.ctx, 'hub_cancel_agent', { sessionId: target.sessionId }))
@@ -700,7 +785,7 @@ describe('agent hub tools', () => {
         runtime: { kind: 'adapter', adapterId: 'fake' },
         message: 'first prompt',
         title: 'Activity Target',
-        target: { kind: 'directory', cwd },
+        target: { kind: 'new-checkout', cwd },
         createdBy: 'creator-session',
       })
       await liveAgent(mounted.ctx, summary.sessionId).whenIdle()
@@ -777,7 +862,7 @@ describe('agent hub tools', () => {
     }
   })
 
-  it('rejects invalid pagination and conflicting flat target arguments before storage access', async () => {
+  it('rejects invalid pagination and malformed target arguments before storage access', async () => {
     const root = await workspaceDir()
     const mounted = await mount(root, new FakeAdapter('fake'))
     try {
@@ -791,25 +876,58 @@ describe('agent hub tools', () => {
       expect(openSpy).not.toHaveBeenCalled()
       listSpy.mockRestore()
       openSpy.mockRestore()
+      const invalidTarget = { kind: 'checkout', checkoutId: 'checkout', cwd: root }
       const cases = [
-        ['hub_inspect_adapter', { adapterId: 'fake', checkoutId: 'checkout', cwd: root }],
+        ['hub_inspect_adapter', { adapterId: 'fake', target: invalidTarget }],
         ['hub_start_agent', {
           runtime: { kind: 'adapter', adapterId: 'fake' },
           message: 'x',
-          checkoutId: 'checkout',
-          cwd: root,
+          target: invalidTarget,
         }],
         ['hub_import_session', {
           adapterId: 'fake',
           persistence: JSON.stringify({ version: 1, data: null }),
-          checkoutId: 'checkout',
-          cwd: root,
+          target: invalidTarget,
         }],
       ] as const
       for (const [name, args] of cases) {
         expect(await callHubToolError(mounted.ctx, name, args))
-          .toContain('checkoutId and cwd cannot be used together')
+          .toMatch(/target|oneOf/)
       }
+    } finally {
+      await mounted.ctx.fiber.dispose()
+    }
+  })
+
+  it('rejects removed top-level target, fork and providerOptions arguments before service calls', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter('fake')
+    adapter.capabilities = { ...adapter.capabilities, describeCatalog: true }
+    adapter.describeCatalogImpl = async () => ({
+      config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: {} },
+      catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
+      commands: [],
+      skills: [],
+    })
+    const mounted = await mount(root, adapter)
+    try {
+      const persistence = JSON.stringify({ version: 1, data: null })
+      const cases: readonly (readonly [string, Record<string, unknown>])[] = [
+        ['hub_start_agent', { runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'x', cwd: root }],
+        ['hub_start_agent', { runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'x', checkoutId: 'checkout' }],
+        ['hub_start_agent', { runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'x', fork: true }],
+        ['hub_start_agent', { runtime: { kind: 'dsh' }, message: 'x', providerOptions: { fast: true } }],
+        ['hub_inspect_adapter', { adapterId: 'fake', cwd: root }],
+        ['hub_inspect_adapter', { adapterId: 'fake', checkoutId: 'checkout' }],
+        ['hub_import_session', { adapterId: 'fake', persistence, cwd: root }],
+        ['hub_import_session', { adapterId: 'fake', persistence, checkoutId: 'checkout' }],
+      ]
+      for (const [name, args] of cases) {
+        expect(await callHubToolError(mounted.ctx, name, args)).toMatch(/unknown arguments?/)
+      }
+      expect(adapter.launches).toHaveLength(0)
+      expect(adapter.catalogRequests).toHaveLength(0)
+      expect(mounted.ctx.agentHub.listCheckouts()).toEqual([])
     } finally {
       await mounted.ctx.fiber.dispose()
     }

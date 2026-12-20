@@ -15,7 +15,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       completeTurn(session, context, 'ok')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const summary = await ctx.agentHub.startAgent({ message: 'metadata', runtime: { kind: 'adapter', adapterId: 'fake-id' }, target: { kind: 'directory', cwd: root } })
+      const summary = await ctx.agentHub.startAgent({ message: 'metadata', runtime: { kind: 'adapter', adapterId: 'fake-id' }, target: { kind: 'new-checkout', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const state = await ctx.agentHub.describe()
       expect(state.sessionAdapters).toContainEqual({
@@ -29,7 +29,18 @@ describe('agent hub: agent hub 会话生命周期', () => {
   it('forks a same-adapter peer with parent history, persistence and an initial message', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter()
-    adapter.capabilities = { ...adapter.capabilities, fork: true }
+    adapter.capabilities = { ...adapter.capabilities, fork: true, describeCatalog: true }
+    adapter.providerOptionsSchema = {
+      type: 'object',
+      additionalProperties: false,
+      properties: { fast: { type: 'boolean' } },
+    }
+    adapter.describeCatalogImpl = async request => ({
+      config: { model: 'fake-model', reasoningEffort: null, mode: null, providerOptions: request.config.providerOptions ?? {} },
+      catalog: { models: adapter.models, modes: adapter.modes, providerOptionsSchema: adapter.providerOptionsSchema },
+      commands: [],
+      skills: [],
+    })
     adapter.models = [
       { id: 'fake-model', reasoningEfforts: [{ id: 'low' }, { id: 'high' }] },
       { id: 'other-model' },
@@ -47,12 +58,21 @@ describe('agent hub: agent hub 会话生命周期', () => {
       }
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const parent = await ctx.agentHub.startAgent({ message: 'parent prompt', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const parent = await ctx.agentHub.startAgent({ message: 'parent prompt', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       const parentAgent = liveAgent(ctx, parent.sessionId)
       await parentAgent.whenIdle()
       parentAgent.followup(userMessage('second prompt'))
       await parentAgent.whenIdle()
       const parentEvents = await storedEvents(ctx, parent.sessionId)
+      const launchesBeforeInvalidFork = adapter.launches.length
+      await expect(ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        fork: true,
+        callerSessionId: parent.sessionId,
+        message: 'bad fork options',
+        config: { providerOptions: { missing: true } },
+      })).rejects.toThrow(/providerOptions\.missing/)
+      expect(adapter.launches).toHaveLength(launchesBeforeInvalidFork)
       const child = await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
         fork: true,
@@ -108,7 +128,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const parent = await ctx.agentHub.startAgent({
-        runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'parent', target: { kind: 'directory', cwd: root },
+        runtime: { kind: 'adapter', adapterId: 'fake' }, message: 'parent', target: { kind: 'new-checkout', cwd: root },
       })
       await liveAgent(ctx, parent.sessionId).whenIdle()
       const child = await ctx.agentHub.startAgent({
@@ -116,7 +136,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
         fork: true,
         callerSessionId: parent.sessionId,
         message: 'child',
-        target: { kind: 'directory', cwd: root },
+        target: { kind: 'new-checkout', cwd: root },
       })
       await liveAgent(ctx, child.sessionId).whenIdle()
       expect(adapter.persistenceReads).toEqual([null, parentHandle])
@@ -133,7 +153,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       completeTurn(session, context, 'ok')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const parent = await ctx.agentHub.startAgent({ message: 'parent', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const parent = await ctx.agentHub.startAgent({ message: 'parent', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       await liveAgent(ctx, parent.sessionId).whenIdle()
       await expect(ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' }, fork: true, callerSessionId: parent.sessionId, message: 'fork',
@@ -301,7 +321,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     const adapter = new FakeAdapter()
     adapter.capabilities = { ...adapter.capabilities, revertConversation: true, configure: true }
     adapter.modes = [{ id: 'plan', name: 'Plan' }]
-    adapter.controls = [{ type: 'toggle', key: 'fast', label: 'Fast', defaultValue: false }]
+    adapter.providerOptionsSchema = { type: 'object', additionalProperties: false, properties: { fast: { type: 'boolean' } } }
     adapter.behavior = (session, input, _mode, context) => {
       const textInput = inputText(input)
       const turn = session.turn(context.turnId)
@@ -324,7 +344,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     let parentFirstUserId = ''
     let parentExpectedIds: string[] = []
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const parent = await ctx.agentHub.startAgent({ message: 'revert me', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const parent = await ctx.agentHub.startAgent({ message: 'revert me', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       parentSessionId = parent.sessionId
       const agent = liveAgent(ctx, parent.sessionId)
       await agent.whenIdle()
@@ -430,7 +450,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
         .toEqual(expect.arrayContaining([parent.sessionId, atAssistant.sessionId, atUser.sessionId, atSecondAssistant.sessionId]))
       expect(await storedEvents(ctx, parent.sessionId)).toEqual(parentAfterConfig)
 
-      const single = await ctx.agentHub.startAgent({ message: 'single', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const single = await ctx.agentHub.startAgent({ message: 'single', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       await liveAgent(ctx, single.sessionId).whenIdle()
       const singleEvents = await storedEvents(ctx, single.sessionId)
       const singleAssistant = singleEvents.find(event => event.type === 'assistant/message' && eventText(event) === 'single answer')
@@ -443,7 +463,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       expect(singleChildEvents.filter(event => event.type === 'step/end')).toHaveLength(1)
       expect(singleChildEvents.some(event => event.type === 'turn/end' && event.data.reason.kind === 'forked')).toBe(false)
 
-      const multi = await ctx.agentHub.startAgent({ message: 'multi', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const multi = await ctx.agentHub.startAgent({ message: 'multi', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       await liveAgent(ctx, multi.sessionId).whenIdle()
       const multiEvents = await storedEvents(ctx, multi.sessionId)
       const firstStep = multiEvents.find(event => event.type === 'assistant/message' && eventText(event) === 'first step')
@@ -477,7 +497,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     firstAdapter.behavior = (session, _input, _mode, context) => { completeTurn(session, context, 'ok') }
     const first = await mount(root, firstAdapter)
     try {
-      const summary = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const summary = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       await liveAgent(first.ctx, summary.sessionId).whenIdle()
       await expect(first.ctx.agentHub.revertAgent(summary.sessionId, { messageId: 'missing' }))
         .rejects.toThrow(/does not support conversation revert/)
@@ -498,7 +518,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       endTurn = () => { turn.end('completed') }
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const noToken = await ctx.agentHub.startAgent({ message: 'no token', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const noToken = await ctx.agentHub.startAgent({ message: 'no token', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       await liveAgent(ctx, noToken.sessionId).whenIdle()
       const noTokenEvents = await storedEvents(ctx, noToken.sessionId)
       const user = noTokenEvents.find(event => event.type === 'user/message' && eventText(event) === 'no token')
@@ -511,7 +531,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
         .rejects.toThrow(/no revert point/)
 
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'run', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const summary = await ctx.agentHub.startAgent({ message: 'run', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       const agent = liveAgent(ctx, summary.sessionId)
       await waitFor(() => events.some(event => event.type === 'assistant/message' && eventText(event) === 'partial'), 'assistant message')
       agent.steer(userMessage('mid steer'))
@@ -543,7 +563,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     const first = await mount(root, new FakeAdapter())
     let sessionId = ''
     try {
-      const summary = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd } })
+      const summary = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd } })
       sessionId = summary.sessionId
     } finally {
       await first.ctx.fiber.dispose()
@@ -636,7 +656,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     const first = await mount(root, new FakeAdapter())
     let sessionId = ''
     try {
-      const summary = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd } })
+      const summary = await first.ctx.agentHub.startAgent({ message: 'start', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd } })
       sessionId = summary.sessionId
     } finally {
       await first.ctx.fiber.dispose()
@@ -737,7 +757,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       const summary = await first.ctx.agentHub.importSession({
         adapterId: 'fake',
         persistence,
-        target: { kind: 'directory', cwd: root },
+        target: { kind: 'new-checkout', cwd: root },
         title: 'Imported native title',
       })
       sessionId = summary.sessionId
@@ -813,7 +833,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     const persistence: HarnessPersistence = { version: 1, data: { native: 'empty' } }
     const first = await mount(root, new FakeAdapter())
     try {
-      await expect(first.ctx.agentHub.importSession({ adapterId: 'fake', persistence, target: { kind: 'directory', cwd: root } }))
+      await expect(first.ctx.agentHub.importSession({ adapterId: 'fake', persistence, target: { kind: 'new-checkout', cwd: root } }))
         .rejects.toThrow(/does not support reading native history during import/)
     } finally {
       await first.ctx.fiber.dispose()
@@ -823,7 +843,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     adapter.readHistoryImpl = async () => []
     const second = await mount(root, adapter)
     try {
-      await expect(second.ctx.agentHub.importSession({ adapterId: 'fake', persistence, target: { kind: 'directory', cwd: root } }))
+      await expect(second.ctx.agentHub.importSession({ adapterId: 'fake', persistence, target: { kind: 'new-checkout', cwd: root } }))
         .rejects.toThrow(/empty/)
     } finally {
       await second.ctx.fiber.dispose()
@@ -842,7 +862,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       completeTurn(session, context, 'archivable')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const summary = await ctx.agentHub.startAgent({ message: 'archive', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const summary = await ctx.agentHub.startAgent({ message: 'archive', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       await ctx.parallel('workspace/session-archived', { sessionId: brandString<SessionId>(summary.sessionId) })
       expect(adapter.archiveCalls).toEqual([persistence])
@@ -865,7 +885,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     const first = await mount(root, adapter)
     let sessionId = ''
     try {
-      const summary = await first.ctx.agentHub.startAgent({ message: 'archive', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const summary = await first.ctx.agentHub.startAgent({ message: 'archive', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       sessionId = summary.sessionId
       await liveAgent(first.ctx, sessionId).whenIdle()
     } finally {
@@ -962,7 +982,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       const summary = await first.ctx.agentHub.startAgent({
         message: 'resume me',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'directory', cwd },
+        target: { kind: 'new-checkout', cwd },
       })
       sessionId = summary.sessionId
       await liveAgent(first.ctx, sessionId).whenIdle()

@@ -2,11 +2,11 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { z } from 'zod'
 import type { HarnessLaunchConfig, HarnessProviderOptions } from '../shared/contract.ts'
 import { nonEmptyStringSchema, parseSchema } from '../shared/schema/common.ts'
-import { launchConfigSchema, persistenceSchema, providerOptionsSchema } from '../shared/schema/adapter.ts'
+import { launchConfigSchema, persistenceSchema, providerOptionsValueSchema } from '../shared/schema/adapter.ts'
 import { hubTargetLocationSchema, type HubTargetLocation } from '../shared/schema/hub.ts'
-import { sessionRuntimeTargetSchema } from '../shared/schema/session-runtime.ts'
 import type { AgentHubService } from './service.ts'
 import {
   projectAdapterCatalog,
@@ -17,32 +17,85 @@ import {
   prepareCheckoutListPage,
 } from './tool-views.ts'
 
-function parseProviderOptions(json: string | undefined, name: string): HarnessProviderOptions | undefined {
-  if (json === undefined) return undefined
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(json)
-  } catch (error: unknown) {
-    throw new TypeError(name + ' must be JSON', { cause: error })
-  }
-  return parseSchema(providerOptionsSchema, parsed, name)
+const toolRuntimeSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('dsh') }),
+  z.strictObject({
+    kind: z.literal('adapter'),
+    adapterId: nonEmptyStringSchema,
+    providerOptions: providerOptionsValueSchema.optional(),
+  }),
+])
+
+const targetParameter = {
+  description: 'Target checkout or working directory. Omit to use the calling session Checkout.',
+  oneOf: [
+    {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        kind: { type: 'string', const: 'checkout', required: true, description: 'Use an existing checkout.' },
+        checkoutId: { type: 'string', required: true, description: 'Existing checkout id.' },
+      },
+    },
+    {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        kind: { type: 'string', const: 'new-checkout', required: true, description: 'Create a new checkout at an existing directory.' },
+        cwd: { type: 'string', required: true, description: 'Existing working directory for the new checkout.' },
+      },
+    },
+  ],
+} as const
+
+const runtimeParameter = {
+  required: true,
+  description: 'Session runtime. Choose dsh for a native DSH session or adapter with adapterId for a registered harness adapter.',
+  oneOf: [
+    {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        kind: { type: 'string', const: 'dsh', required: true, description: 'Native DSH runtime.' },
+      },
+    },
+    {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        kind: { type: 'string', const: 'adapter', required: true, description: 'External harness adapter runtime.' },
+        adapterId: { type: 'string', required: true, description: 'Registered harness adapter id.' },
+        providerOptions: {
+          type: 'object',
+          additionalProperties: true,
+          description: 'Opaque adapter-defined provider options object. Read hub_inspect_adapter providerOptionsSchema for the accepted shape; omit when no overrides are needed.',
+        },
+      },
+    },
+  ],
+} as const
+
+function parseProviderOptions(value: unknown, name = 'providerOptions'): HarnessProviderOptions | undefined {
+  if (value === undefined) return undefined
+  return parseSchema(providerOptionsValueSchema, value, name)
 }
 
-function targetLocation(checkoutId: string | undefined, cwd: string | undefined): HubTargetLocation | undefined {
-  if (checkoutId !== undefined && cwd !== undefined) {
-    throw new TypeError('checkoutId and cwd cannot be used together')
+/** 工具参数根对象默认开放，显式拒绝未声明的顶层字段，避免旧参数被静默忽略。 */
+function assertKnownArguments(toolName: string, args: object, allowed: readonly string[]): void {
+  const unknown = Object.keys(args).filter(key => !allowed.includes(key))
+  if (unknown.length > 0) {
+    throw new TypeError(toolName + ' received unknown argument' + (unknown.length === 1 ? '' : 's') + ': ' + unknown.join(', '))
   }
-  if (checkoutId !== undefined) {
-    return parseSchema(hubTargetLocationSchema, { kind: 'checkout', checkoutId }, 'target')
-  }
-  if (cwd !== undefined) {
-    return parseSchema(hubTargetLocationSchema, { kind: 'directory', cwd }, 'target')
-  }
-  return undefined
 }
 
-function launchConfig(mode: string | undefined, optionsJson: string | undefined): HarnessLaunchConfig | undefined {
-  const providerOptions = parseProviderOptions(optionsJson, 'providerOptions')
+function parseTarget(value: unknown): HubTargetLocation | undefined {
+  return value === undefined ? undefined : parseSchema(hubTargetLocationSchema, value, 'target')
+}
+
+function launchConfig(
+  mode: string | undefined,
+  providerOptions: HarnessProviderOptions | undefined,
+): HarnessLaunchConfig | undefined {
   if (mode === undefined && providerOptions === undefined) return undefined
   return parseSchema(launchConfigSchema, {
     ...mode === undefined ? {} : { mode },
@@ -61,7 +114,7 @@ function configHintError(error: unknown, args: {
   readonly model?: string
   readonly reasoningEffort?: string
   readonly mode?: string
-  readonly providerOptions?: string
+  readonly providerOptions?: unknown
 }): unknown {
   if (args.model === undefined && args.reasoningEffort === undefined
     && args.mode === undefined && args.providerOptions === undefined) return error
@@ -75,7 +128,7 @@ function configHintError(error: unknown, args: {
 export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   ctx.tools.register(defineTool({
     name: 'hub_list_adapters',
-    description: 'List registered Agent Hub adapters and whether each is currently available.',
+    description: 'List registered Agent Hub adapters with availability, diagnostic when unavailable, warnings, and structured info rows.',
     parameters: {},
     output: stringOutput(),
     async execute() {
@@ -84,15 +137,15 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   }))
   ctx.tools.register(defineTool({
     name: 'hub_inspect_adapter',
-    description: 'Read the default launch configuration and selectable models, modes, and provider options for one adapter in a working directory. Call only when non-default launch or configuration values are needed; no Session or Checkout is created.',
+    description: 'Read the default launch configuration, selectable models and modes, and providerOptionsSchema for one adapter in a working directory. Call only when non-default launch or configuration values are needed; no Session or Checkout is created.',
     parameters: {
       adapterId: { type: 'string', required: true, description: 'Registered harness adapter id.' },
-      checkoutId: { type: 'string', description: 'Existing checkout id; defaults to the calling Hub Session checkout.' },
-      cwd: { type: 'string', description: 'Existing working directory to inspect instead of a checkout.' },
+      target: targetParameter,
     },
     output: stringOutput(),
     async execute(args, exec) {
-      const target = targetLocation(args.checkoutId, args.cwd)
+      assertKnownArguments('hub_inspect_adapter', args, ['adapterId', 'target'])
+      const target = parseTarget(args.target)
       const info = await hub.describeCatalog({
         adapterId: args.adapterId,
         ...target === undefined ? {} : { target },
@@ -105,44 +158,24 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   }))
   ctx.tools.register(defineTool({
     name: 'hub_start_agent',
-    description: 'Start a new peer agent with an initial message. It can run in the caller checkout, an existing checkout, or a new checkout for an existing directory. Choose runtime kind dsh for a native DSH session, or kind adapter with adapterId for a registered harness adapter. fork=true is adapter-only and asks the same adapter to fork its native context from the calling Hub Session.',
+    description: 'Start a new peer agent with an initial message. Omit target to run in the calling session Checkout, or pass checkout for an existing Checkout or new-checkout to create one at an existing directory. Choose runtime kind dsh for a native DSH session, or kind adapter with adapterId for a registered harness adapter. providerOptions is adapter-only and defined by the adapter providerOptionsSchema.',
     parameters: {
-      runtime: {
-        required: true,
-        description: 'Session runtime: { kind: "dsh" } for native DSH, or { kind: "adapter", adapterId } for a registered harness adapter.',
-        oneOf: [
-          {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              kind: { type: 'string', const: 'dsh', required: true, description: 'Native DSH runtime.' },
-            },
-          },
-          {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              kind: { type: 'string', const: 'adapter', required: true, description: 'External harness adapter runtime.' },
-              adapterId: { type: 'string', required: true, description: 'Registered harness adapter id.' },
-            },
-          },
-        ],
-      },
+      runtime: runtimeParameter,
       message: { type: 'string', required: true, description: 'Initial user message that starts the new agent.' },
       title: { type: 'string', description: 'Optional session title shown immediately in listings.' },
-      fork: { type: 'boolean', description: 'Fork native context from a completed turn of the calling Hub Session; adapter runtime only.' },
-      checkoutId: { type: 'string', description: 'Existing checkout id; defaults to the calling Hub Session checkout.' },
-      cwd: { type: 'string', description: 'Create a new checkout at this working directory instead of using an existing checkout.' },
+      target: targetParameter,
       model: { type: 'string', description: 'Adapter model id, or for dsh runtime a <provider>/<model> route or model id within the default provider.' },
       reasoningEffort: { type: 'string', description: 'Model reasoning effort id.' },
       agentPreset: { type: 'string', description: 'DSH agent preset id; defaults to the configured default.' },
       mode: { type: 'string', description: 'Initial adapter mode id, or DSH permission preset name for dsh runtime.' },
-      providerOptions: { type: 'string', description: 'JSON object of initial adapter provider option values; rejected for dsh runtime.' },
     },
     output: stringOutput(),
     async execute(args, exec) {
-      const runtime = parseSchema(sessionRuntimeTargetSchema, args.runtime, 'runtime')
-      const target = targetLocation(args.checkoutId, args.cwd)
+      assertKnownArguments('hub_start_agent', args, [
+        'runtime', 'message', 'title', 'target', 'model', 'reasoningEffort', 'agentPreset', 'mode',
+      ])
+      const runtime = parseSchema(toolRuntimeSchema, args.runtime, 'runtime')
+      const target = parseTarget(args.target)
       const common = {
         message: args.message,
         ...args.title === undefined ? {} : { title: args.title },
@@ -154,26 +187,27 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
         signal: exec.signal,
       }
       if (runtime.kind === 'dsh') {
-        if (args.providerOptions !== undefined) {
-          throw new TypeError('providerOptions is only supported for adapter sessions')
-        }
-        if (args.fork === true) throw new TypeError('fork is not supported for dsh runtime')
         return JSON.stringify(await hub.startAgent({
           runtime: { kind: 'dsh' },
           ...common,
           ...args.mode === undefined ? {} : { mode: parseSchema(nonEmptyStringSchema, args.mode, 'mode') },
         }))
       }
-      const config = launchConfig(args.mode, args.providerOptions)
+      const providerOptions = runtime.providerOptions
+      const config = launchConfig(args.mode, providerOptions)
       try {
         return JSON.stringify(await hub.startAgent({
-          runtime,
+          runtime: { kind: 'adapter', adapterId: runtime.adapterId },
           ...common,
-          ...args.fork === undefined ? {} : { fork: args.fork },
           ...config === undefined ? {} : { config },
         }))
       } catch (error: unknown) {
-        throw configHintError(error, args)
+        throw configHintError(error, {
+          ...args.model === undefined ? {} : { model: args.model },
+          ...args.reasoningEffort === undefined ? {} : { reasoningEffort: args.reasoningEffort },
+          ...args.mode === undefined ? {} : { mode: args.mode },
+          ...providerOptions === undefined ? {} : { providerOptions },
+        })
       }
     },
   }))
@@ -243,11 +277,15 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
       model: { type: 'string', description: 'New model id; for bound native DSH sessions use <provider>/<model> to switch provider, or a model id within the current provider.' },
       reasoningEffort: { type: 'string', description: 'New reasoning effort id for the selected or current model.' },
       mode: { type: 'string', description: 'New harness mode id for adapter sessions, or DSH permission preset name for native sessions.' },
-      providerOptions: { type: 'string', description: 'JSON object replacing all provider options; rejected for native DSH sessions.' },
+      providerOptions: {
+        type: 'object',
+        additionalProperties: true,
+        description: 'Opaque adapter-defined provider options object forwarded to the adapter configure() call. Read hub_inspect_adapter providerOptionsSchema for the accepted shape; omitted means do not change provider options.',
+      },
     },
     output: stringOutput(),
     async execute(args) {
-      const providerOptions = parseProviderOptions(args.providerOptions, 'providerOptions')
+      const providerOptions = parseProviderOptions(args.providerOptions)
       return JSON.stringify(await hub.configureSession({
         sessionId: args.sessionId,
         ...args.title === undefined ? {} : { title: args.title },
@@ -322,17 +360,23 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     parameters: {
       adapterId: { type: 'string', required: true, description: 'Registered harness adapter id.' },
       persistence: { type: 'string', required: true, description: 'Harness persistence handle as JSON, from list output.' },
-      checkoutId: { type: 'string', description: 'Existing checkout id.' },
-      cwd: { type: 'string', description: 'Create a new checkout at this working directory.' },
+      target: targetParameter,
       title: { type: 'string', description: 'Optional Session title.' },
       model: { type: 'string', description: 'Harness-native model id.' },
       reasoningEffort: { type: 'string', description: 'Harness reasoning effort id.' },
       agentPreset: { type: 'string', description: 'DSH agent preset id.' },
       mode: { type: 'string', description: 'Initial harness mode id.' },
-      providerOptions: { type: 'string', description: 'JSON object of initial provider option values.' },
+      providerOptions: {
+        type: 'object',
+        additionalProperties: true,
+        description: 'Opaque initial provider options object. Read hub_inspect_adapter providerOptionsSchema for the accepted shape; omit when no initial values are needed.',
+      },
     },
     output: stringOutput(),
     async execute(args, exec) {
+      assertKnownArguments('hub_import_session', args, [
+        'adapterId', 'persistence', 'target', 'title', 'model', 'reasoningEffort', 'agentPreset', 'mode', 'providerOptions',
+      ])
       let persistenceValue: unknown
       try {
         persistenceValue = JSON.parse(args.persistence)
@@ -340,8 +384,9 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
         throw new TypeError('persistence must be JSON', { cause: error })
       }
       const persistence = parseSchema(persistenceSchema, persistenceValue, 'persistence')
-      const config = launchConfig(args.mode, args.providerOptions)
-      const target = targetLocation(args.checkoutId, args.cwd)
+      const providerOptions = parseProviderOptions(args.providerOptions)
+      const config = launchConfig(args.mode, providerOptions)
+      const target = parseTarget(args.target)
       return JSON.stringify(await hub.importSession({
         adapterId: args.adapterId,
         persistence,

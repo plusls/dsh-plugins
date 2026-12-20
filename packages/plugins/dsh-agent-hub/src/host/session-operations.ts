@@ -643,20 +643,19 @@ export class SessionOperations {
     target: HubTargetLocation | undefined,
     callerSessionId: string | undefined,
   ): Promise<string> {
-    const location: HubTargetLocation = target ?? { kind: 'caller' }
-    switch (location.kind) {
-      case 'checkout':
-        return (await this.deps.checkouts.requireUsableCheckout(location.checkoutId)).path
-      case 'directory':
-        return await canonicalExistingDirectory(location.cwd)
-      case 'caller': {
-        if (callerSessionId === undefined) {
-          throw new TypeError('target checkout or directory is required when no Session is calling')
-        }
-        const bound = this.deps.relations.checkoutOfSession(callerSessionId)
-        if (bound === undefined) throw new TypeError('calling Session has no checkout; pass target checkout or directory')
-        return (await this.deps.checkouts.requireUsableCheckout(bound.id)).path
+    if (target === undefined) {
+      if (callerSessionId === undefined) {
+        throw new TypeError('target is required when no Session is calling')
       }
+      const bound = this.deps.relations.checkoutOfSession(callerSessionId)
+      if (bound === undefined) throw new TypeError('calling Session has no checkout; pass target checkout or new-checkout')
+      return (await this.deps.checkouts.requireUsableCheckout(bound.id)).path
+    }
+    switch (target.kind) {
+      case 'checkout':
+        return (await this.deps.checkouts.requireUsableCheckout(target.checkoutId)).path
+      case 'new-checkout':
+        return await canonicalExistingDirectory(target.cwd)
       default: throw new TypeError('unknown hub target location')
     }
   }

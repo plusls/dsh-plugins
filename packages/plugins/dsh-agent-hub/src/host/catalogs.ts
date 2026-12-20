@@ -15,6 +15,7 @@ export interface CatalogCallbacks {
 export class HarnessCatalog {
   private disposers: (() => void)[] = []
   private closed = false
+  private ownedNames = new Set<string>()
 
   constructor(
     private readonly ctx: Context,
@@ -35,6 +36,7 @@ export class HarnessCatalog {
     ]
     const previous = this.disposers
     this.disposers = []
+    this.ownedNames.clear()
     for (const dispose of previous) dispose()
     try {
       this.disposers = definitions.map(definition => this.ctx.commands.register(definition))
@@ -43,12 +45,22 @@ export class HarnessCatalog {
       this.disposers = []
       throw error
     }
+    this.ownedNames = new Set([
+      ...snapshot.commands.map(command => command.name),
+      ...snapshot.skills.map(skill => skill.name),
+    ])
   }
 
   dispose(): void {
     this.closed = true
+    this.ownedNames.clear()
     for (const dispose of this.disposers) dispose()
     this.disposers = []
+  }
+
+  /** 当前目录中的命令或 skill 是否由 adapter 声明。 */
+  owns(name: string): boolean {
+    return this.ownedNames.has(name)
   }
 
   private definition(

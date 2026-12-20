@@ -127,6 +127,8 @@ export class LiveAgentPublisher {
       ...input.data === undefined ? { meta } : { data: input.data },
       origin: input.origin,
       ...config === undefined ? {} : { initialConfig: config },
+      initialLaunchConfig: input.config ?? {},
+      ...input.initialCatalog === undefined ? {} : { initialCatalog: input.initialCatalog },
       ...input.initialPersistence === undefined ? {} : { initialPersistence: input.initialPersistence },
       ...input.handshakePersistence === undefined ? {} : { handshakePersistence: input.handshakePersistence },
       ...input.beforeCommit === undefined ? {} : { beforeCommit: input.beforeCommit },
@@ -235,6 +237,10 @@ export class LiveAgentPublisher {
           ? { requestedSelection: params.requestedSelection } : {},
         ...params.mode === 'create' && params.initialConfig !== undefined
           ? { initialConfig: params.initialConfig } : {},
+        ...params.mode === 'create' && params.initialLaunchConfig !== undefined
+          ? { initialLaunchConfig: params.initialLaunchConfig } : {},
+        ...params.mode === 'create' && params.initialCatalog !== undefined
+          ? { initialCatalog: params.initialCatalog } : {},
         ...params.mode === 'create' && params.initialPersistence !== undefined
           ? { initialPersistence: params.initialPersistence } : {},
         ...params.mode === 'create' && params.handshakePersistence !== undefined

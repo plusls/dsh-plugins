@@ -52,6 +52,11 @@ export class HubCommandHost {
     await this.catalog.refresh()
   }
 
+  /** 该 adapter 是否声明了指定名称的命令或 skill。 */
+  ownsCommand(name: string): boolean {
+    return this.catalog.owns(name)
+  }
+
   dispose(): void {
     this.catalog.dispose()
   }

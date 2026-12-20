@@ -21,6 +21,7 @@ import {
   HUB_SESSION_PREFIX,
   type HarnessAdapter,
   type HarnessCapabilities,
+  type HarnessCatalogInfo,
   type HarnessConfigState,
   type HarnessCreateOrigin,
   type HarnessLaunchConfig,
@@ -128,6 +129,8 @@ export interface PublishCreateParams extends PublishBaseParams {
   readonly binding: HubCheckoutBinding
   readonly workingDirectory?: string
   readonly initialConfig?: SessionAdapterConfig
+  readonly initialLaunchConfig?: HarnessLaunchConfig
+  readonly initialCatalog?: HarnessCatalogInfo
   readonly initialPersistence?: HarnessPersistence
   readonly handshakePersistence?: HarnessPersistence
   readonly beforeCommit?: () => Promise<void>
@@ -154,6 +157,7 @@ export interface PublishCreatedInput {
   readonly origin: HarnessCreateOrigin
   readonly presetId: string | undefined
   readonly config: HarnessLaunchConfig | undefined
+  readonly initialCatalog?: HarnessCatalogInfo | undefined
   readonly requestedSelection?: RequestedSelection | undefined
   readonly data?: SessionData | undefined
   readonly initialPersistence?: HarnessPersistence | undefined

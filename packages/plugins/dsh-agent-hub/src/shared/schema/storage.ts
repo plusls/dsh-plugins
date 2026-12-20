@@ -2,7 +2,7 @@
 
 import { z } from 'zod'
 import { jsonValueSchema, nonEmptyStringSchema, nonNullJsonValueSchema, positiveIntegerSchema, timestampSchema } from './common.ts'
-import { providerOptionsSchema } from './adapter.ts'
+import { providerOptionsValueSchema } from './adapter.ts'
 
 export const birthRecordSchema = z.strictObject({
   creatorSessionId: z.string(),
@@ -122,14 +122,14 @@ export type StoredSessionRecord = z.infer<typeof storedSessionRecordSchema>
 /** adapter Session 的配置：permission_mode 为 null 表示使用 adapter 默认值。 */
 export const storedSessionAdapterConfigSchema = z.strictObject({
   permission_mode: nonEmptyStringSchema.nullable(),
-  options_json: providerOptionsSchema,
+  options_json: providerOptionsValueSchema,
 })
 export type StoredSessionAdapterConfig = z.infer<typeof storedSessionAdapterConfigSchema>
 
 export interface SessionAdapterConfig {
   /** mode 为 null 表示使用 adapter 默认模式。 */
   readonly mode: string | null
-  readonly providerOptions: z.infer<typeof providerOptionsSchema>
+  readonly providerOptions: z.infer<typeof providerOptionsValueSchema>
 }
 
 /** adapter 原生会话恢复句柄：data_json 结构由 adapter 自行解释。 */

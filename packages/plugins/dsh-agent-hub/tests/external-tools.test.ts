@@ -84,7 +84,7 @@ describe('agent hub: external harness tools', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'tools', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const summary = await ctx.agentHub.startAgent({ message: 'tools', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(events.some(event => event.type === 'tool/call')).toBe(false)
       expect(events.some(event => event.type === 'tool/result')).toBe(false)
@@ -124,7 +124,7 @@ describe('agent hub: external harness tools', () => {
       turn.end('aborted')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const summary = await ctx.agentHub.startAgent({ message: 'abort', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const summary = await ctx.agentHub.startAgent({ message: 'abort', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const stored = await storedEvents(ctx, summary.sessionId)
       expect(timelineRecordEvents(stored).map(entry => entry.record)).toEqual([
@@ -153,7 +153,7 @@ describe('agent hub: external harness tools', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'no capability', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const summary = await ctx.agentHub.startAgent({ message: 'no capability', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const turnEnd = events.findLast(event => event.type === 'turn/end')
       if (turnEnd?.type !== 'turn/end') throw new Error('missing turn/end')
@@ -192,7 +192,7 @@ describe('agent hub: external harness tools', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
-      const summary = await ctx.agentHub.startAgent({ message: 'invalid', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'directory', cwd: root } })
+      const summary = await ctx.agentHub.startAgent({ message: 'invalid', runtime: { kind: 'adapter', adapterId: 'fake' }, target: { kind: 'new-checkout', cwd: root } })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const turnEnd = events.findLast(event => event.type === 'turn/end')
       if (turnEnd?.type !== 'turn/end') throw new Error('missing turn/end')

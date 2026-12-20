@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 700" width="1120" height="700" font-family="system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#64748b"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; }
+      .title { font-size: 18px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-size: 12px; fill: #475569; }
+      .group-title { font-size: 13.5px; font-weight: 700; }
+      .card-title { font-size: 12.5px; font-weight: 700; fill: #0f172a; }
+      .card-text { font-size: 11.2px; fill: #334155; }
+      .tag-text { font-size: 11px; font-weight: 600; fill: #475569; }
+      .edge { stroke: #64748b; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+      .edge-bi { stroke: #64748b; stroke-width: 1.5; fill: none; marker-start: url(#arrow); marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1120" height="700" rx="12"/>
+
+  <text class="title" x="32" y="34">dsh-agent-hub 模块分层与数据权威边界</text>
+  <text class="subtitle" x="32" y="55">外部信任边界做一次性 Zod 校验，内部通过单向模块组合与判别联合类型维护 Checkout 分组与双运行时会话</text>
+
+  <!-- Layer 1: Entry Surfaces -->
+  <rect x="32" y="74" width="516" height="106" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+  <text class="group-title" x="48" y="97" fill="#1e3a8a">Web 客户端层（src/client/ · 无运行时 Zod）</text>
+  <text class="card-text" x="48" y="119">• 侧栏导航：接管侧栏槽位，渲染注意力队列与 Workspace → Checkout 树</text>
+  <text class="card-text" x="48" y="140">• 会话槽位：草稿运行时下拉、模型与权限选择器，消息回退按钮与右侧面板</text>
+  <text class="card-text" x="48" y="161">• 状态同步：共享 HubState 合并刷新与按 sessionId 索引的 SSE 订阅</text>
+
+  <rect x="572" y="74" width="516" height="106" rx="10" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.5"/>
+  <text class="group-title" x="588" y="97" fill="#4c1d95">管理工具与公开 SDK 契约（src/host/tools.ts · index.ts）</text>
+  <text class="card-text" x="588" y="119">• 15 个 hub_* 工具：统一管理外部 adapter 与绑定 Checkout 的原生会话</text>
+  <text class="card-text" x="588" y="140">• 入口转换：扁平工具入参在边界一次性校验并转换为 HubTargetLocation 等判别联合</text>
+  <text class="card-text" x="588" y="161">• 窄化包导出：仅向外部插件暴露 Adapter SDK 契约、MCP 命名常量与共享 dsh skill</text>
+
+  <!-- Connectors Layer 1 -> Layer 2 -->
+  <path class="edge-bi" d="M 290 180 L 290 216"/>
+  <text class="tag-text" x="300" y="202">同源 HTTP 与 SSE 事件流</text>
+  <path class="edge" d="M 830 180 L 830 216"/>
+  <text class="tag-text" x="840" y="202">强类型领域调用</text>
+
+  <!-- Layer 2: Host Orchestration -->
+  <rect x="32" y="218" width="1056" height="156" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text class="group-title" x="48" y="242" fill="#1e293b">AgentHubService 宿主门面与平级领域模块（src/host/service.ts · 单向无环依赖）</text>
+
+  <rect x="48" y="256" width="246" height="102" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="card-title" x="62" y="277">CheckoutManager</text>
+  <text class="card-text" x="62" y="298">• 分组增删、路径与工作区解析</text>
+  <text class="card-text" x="62" y="318">• 内存草稿提交与启动历史收编</text>
+  <text class="card-text" x="62" y="338">• 整组归档串行锁与首会话尾置</text>
+
+  <rect x="308" y="256" width="246" height="102" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="card-title" x="322" y="277">SessionIdentity</text>
+  <text class="card-text" x="322" y="298">• 按在线实例与 Hub 记录判定类型</text>
+  <text class="card-text" x="322" y="318">• hub- 前缀仅限早期残留与边界</text>
+  <text class="card-text" x="322" y="338">• 保留命名空间与客户端显式运行时</text>
+
+  <rect x="568" y="256" width="246" height="102" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="card-title" x="582" y="277">SessionLifecycle</text>
+  <text class="card-text" x="582" y="298">• 原生与外部会话创建、导入</text>
+  <text class="card-text" x="582" y="318">• 同 adapter 分叉与消息级回退</text>
+  <text class="card-text" x="582" y="338">• 冷会话恢复校验与单飞去重</text>
+
+  <rect x="828" y="256" width="244" height="102" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="card-title" x="842" y="277">SessionOperations</text>
+  <text class="card-text" x="842" y="298">• 在线与冷态快照列表、活动分页</text>
+  <text class="card-text" x="842" y="318">• 单次前置 describe 配置变更</text>
+  <text class="card-text" x="842" y="338">• 跨会话消息投递与受管取消</text>
+
+  <!-- Connectors Layer 2 -> Layer 3 -->
+  <path class="edge" d="M 260 374 L 260 410"/>
+  <path class="edge" d="M 790 374 L 790 410"/>
+
+  <!-- Layer 3: Host Bridges & HubAgent Engine -->
+  <rect x="32" y="412" width="464" height="124" rx="10" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.5"/>
+  <text class="group-title" x="48" y="435" fill="#92400e">DSH 宿主桥接与原生会话接入</text>
+  <text class="card-text" x="48" y="457">• RegistryBridge：拦截 adapter 记录与 hub-* 前缀，隔离原生恢复</text>
+  <text class="card-text" x="48" y="478">• WorkspaceArchiveBridge：按首会话 ID 隔离重入，触发整组级联归档</text>
+  <text class="card-text" x="48" y="499">• SessionForkBridge：将原生界面分叉导向同 Checkout 归属绑定</text>
+  <text class="card-text" x="48" y="520">• NativeSession：经 typert 查找唤醒冷原生会话并保留 preset</text>
+
+  <rect x="520" y="412" width="568" height="124" rx="10" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.5"/>
+  <text class="group-title" x="536" y="435" fill="#065f46">HubAgent 单会话引擎与外部 HarnessAdapter</text>
+  <text class="card-text" x="536" y="457">• HarnessConnection：管理 openSession、首轮目录变更重连与 turnId 隔离投递</text>
+  <text class="card-text" x="536" y="478">• HubTurnDriver 与 TurnStream：翻译流式消息、外部工具时间线与轮次独立取消信号</text>
+  <text class="card-text" x="536" y="499">• HubToolHost 与 ToolClaims：进程内直连 launch.tools（mcp__dsh__*）与声明屏障</text>
+  <text class="card-text" x="536" y="520">• HubInteractions：桥接权限审批、计划审阅与表单问答（独立于宿主默认审批策略）</text>
+
+  <!-- Connectors Layer 3 -> Layer 4 -->
+  <path class="edge" d="M 150 536 L 150 572"/>
+  <path class="edge" d="M 410 536 L 410 572"/>
+  <path class="edge" d="M 680 536 L 680 572"/>
+  <path class="edge" d="M 955 536 L 955 572"/>
+
+  <!-- Layer 4: Four Data Boundaries -->
+  <rect x="32" y="574" width="236" height="104" rx="8" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text class="card-title" x="46" y="596">1. 内存草稿态（瞬态）</text>
+  <text class="card-text" x="46" y="617">• DraftCoordinator 草稿状态</text>
+  <text class="card-text" x="46" y="637">• 首轮前空白 DSH 占位会话</text>
+  <text class="card-text" x="46" y="657">• 进程重启后空白会话由 DSH 管理</text>
+
+  <rect x="284" y="574" width="276" height="104" rx="8" fill="#eef2ff" stroke="#818cf8"/>
+  <text class="card-title" x="298" y="596">2. Hub 自有 SQLite（agent_hub 域）</text>
+  <text class="card-text" x="298" y="617">• checkouts 与 archive_batches</text>
+  <text class="card-text" x="298" y="637">• sessions（checkout_id 恒非空）</text>
+  <text class="card-text" x="298" y="657">• 配置、恢复句柄与消息恢复点表</text>
+
+  <rect x="576" y="574" width="248" height="104" rx="8" fill="#f0f9ff" stroke="#7dd3fc"/>
+  <text class="card-title" x="590" y="596">3. DSH 会话日志（展示投影）</text>
+  <text class="card-text" x="590" y="617">• 标准轮次、步骤与消息事件</text>
+  <text class="card-text" x="590" y="637">• 模型选择与审批审计事件</text>
+  <text class="card-text" x="590" y="657">• 统一时间线插件展示记录</text>
+
+  <rect x="840" y="574" width="248" height="104" rx="8" fill="#ecfdf5" stroke="#34d399"/>
+  <text class="card-title" x="854" y="596">4. 外部 Harness 存储（权威源）</text>
+  <text class="card-text" x="854" y="617">• 外部推理上下文与完整原生历史</text>
+  <text class="card-text" x="854" y="637">• 固定唯一 adapterId 不可跨器接续</text>
+  <text class="card-text" x="854" y="657">• 由持久化 resumeHandle 定位恢复</text>
+</svg>

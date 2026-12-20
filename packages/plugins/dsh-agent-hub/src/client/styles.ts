@@ -36,6 +36,11 @@ export const PANEL_STYLES = SHARED_STYLES + `
 .ahb-pageRowMeta { color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 17px; }
 .ahb-pageRowActions { display: inline-flex; flex: none; align-items: center; gap: 6px; }
 .ahb-pageRowBody { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-left: 2px; }
+.ahb-adapterInfoList { gap: 2px; }
+.ahb-adapterInfo { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 2px 10px; align-items: baseline; min-width: 0; font-size: 12px; line-height: 18px; }
+.ahb-adapterInfoLabel { min-width: 0; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
+.ahb-adapterInfoValue { min-width: 0; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ahb-adapterInfoDescription { grid-column: 2; min-width: 0; color: var(--dsw-alias-label-tertiary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ahb-pageRowTags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ahb-importList { display: flex; flex-direction: column; gap: 6px; }
 .ahb-importItem { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; color: var(--dsw-alias-label-primary); font-size: 13px; cursor: pointer; }
@@ -176,22 +181,10 @@ export const CHECKOUT_DIALOG_STYLES = SHARED_STYLES + `
 .ahb-runtimeOption:focus-visible { box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline: none; }
 `
 
-/** Session Panel Harness section：状态行与配置表单，字段规格对齐原生 ConfigField 与 Checkbox。 */
+/** Session Panel Harness section：状态行。 */
 export const SESSION_PANEL_STYLES = SHARED_STYLES + SESSION_MARK_STYLES + `
 .ahb-harness { display: flex; flex-direction: column; min-width: 0; color: var(--dsw-alias-label-primary); }
-.ahb-harnessFields { display: flex; flex-direction: column; min-width: 0; }
 .ahb-harnessStatus { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ahb-harnessSection { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 10px; margin-top: 2px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
-.ahb-harnessField { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 0; }
-.ahb-harnessField + .ahb-harnessField { border-top: 0.5px solid var(--dsw-alias-border-l2); }
-.ahb-harnessFieldLabel { color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 18px; font-weight: 500; }
-.ahb-harnessSelectWrap { position: relative; display: flex; align-items: center; min-width: 0; }
-.ahb-harnessSelectChevron { position: absolute; right: 10px; display: inline-flex; pointer-events: none; color: var(--dsw-alias-label-caption); }
-.ahb-harnessSelect { appearance: none; box-sizing: border-box; width: 100%; padding: 6px 12px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); font-family: inherit; font-size: 13px; line-height: 20px; outline: none; }
-.ahb-harnessSelect:focus-visible { border-color: var(--dsw-alias-state-business-primary); }
-.ahb-harnessSelect:disabled { opacity: 0.55; cursor: default; }
-.ahb-harnessHint { margin: 0; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; }
-.ahb-harnessCheck { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 `
 
 /** Composer 控件：模型、权限与运行时 dropdown chip 的统一外观；菜单对齐原生 MenuSurface。 */

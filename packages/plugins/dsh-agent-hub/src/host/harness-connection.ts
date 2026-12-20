@@ -10,6 +10,7 @@ import type {
   HarnessInput,
   HarnessInputMode,
   HarnessInteractions,
+  HarnessLaunchConfig,
   HarnessLaunchOrigin,
   HarnessPersistenceStore,
   HarnessSession,
@@ -19,11 +20,11 @@ import type {
 import {
   validateActivities,
   validateEvent,
+  validateLaunchConfigAgainstCatalog,
   validateSession,
   validateSessionInfo,
   type RegisteredAdapterInfo,
 } from './models.ts'
-import type { SessionAdapterConfig } from '../shared/schema/storage.ts'
 import { errorText } from '../shared/error-text.ts'
 
 export interface HarnessRuntimeFailure {
@@ -46,7 +47,7 @@ export interface HarnessConnectionHost {
   readonly signal: AbortSignal
   warn: (message: string) => void
   isDisposed: () => boolean
-  readConfig: () => SessionAdapterConfig
+  readLaunchConfig: () => HarnessLaunchConfig
   readCwd: () => string | undefined
   acceptSessionInfo: (info: HarnessSessionInfo) => Promise<void>
   handleEvent: (event: HarnessEvent) => Promise<void>
@@ -134,7 +135,7 @@ export class HarnessConnection {
     if (origin.kind === 'import') this.requireCapability('resume', 'importing a native session')
     if (origin.kind === 'fork') this.requireCapability('fork', 'forking from a native session')
     if (origin.kind === 'revert') this.requireCapability('revertConversation', 'conversation revert')
-    const recordsConfig = this.host.readConfig()
+    const launchConfig = this.host.readLaunchConfig()
     const opening = (async (): Promise<HarnessSession> => {
       const cwd = this.host.readCwd() ?? process.cwd()
       const harness = await this.host.adapter.openSession({
@@ -143,8 +144,8 @@ export class HarnessConnection {
         ...launchSelection?.model === undefined ? {} : { model: launchSelection.model },
         ...launchSelection?.reasoningEffort === undefined ? {} : { reasoningEffort: launchSelection.reasoningEffort },
         config: {
-          ...recordsConfig.mode === null ? {} : { mode: recordsConfig.mode },
-          ...Object.keys(recordsConfig.providerOptions).length === 0 ? {} : { providerOptions: recordsConfig.providerOptions },
+          ...launchConfig.mode === undefined ? {} : { mode: launchConfig.mode },
+          ...launchConfig.providerOptions === undefined ? {} : { providerOptions: launchConfig.providerOptions },
         },
         origin,
         systemPrompt,
@@ -158,6 +159,7 @@ export class HarnessConnection {
         if (this.host.isDisposed()) throw new Error(`agent ${this.host.agentId} disposed while opening harness`)
         validateSession(harness, this.capabilities)
         const info = validateSessionInfo(await harness.describe())
+        validateLaunchConfigAgainstCatalog(launchConfig, info.catalog, 'launch config')
         this.harness = harness
         await this.host.acceptSessionInfo(info)
         this.opened = true

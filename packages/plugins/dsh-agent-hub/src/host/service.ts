@@ -9,7 +9,6 @@ import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { AttachmentAdmissionPart, ImageMediaType } from '@deepseek-ai/dsh-attachment/types'
 import { HubRelations, hubDomainSpec, type CheckoutRecord, type HubDomain } from './relations.ts'
 import { DraftCoordinator } from './draft-coordinator.ts'
-import { installWorkspaceArchiveBridge, type WorkspaceArchiveBridge } from './dsh-compat/index.ts'
 import { registerHubTools } from './tools.ts'
 import { registerHubHttp } from './host-http.ts'
 import type {
@@ -27,6 +26,7 @@ import type { AgentHubService as AgentHubServiceContract } from './public-servic
 import { readSharedSkill } from './shared-skill.ts'
 import { isFileUploadsLike, type WorkspaceRegistryLike } from './ambient.ts'
 import {
+  installHostAdapterCommandFilter,
   installRegistryBridge,
   installSessionForkBridge,
   installSessionPromptBridge,
@@ -103,7 +103,6 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
   private checkouts: CheckoutManager | undefined
   private lifecycle: SessionLifecycle | undefined
   private operations: SessionOperations | undefined
-  private workspaceArchiveBridge: WorkspaceArchiveBridge | undefined
 
   constructor(ctx: Context) {
     super(ctx, 'agentHub')
@@ -252,18 +251,16 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
       scope.effect(() => {
         const registry = scope.get('workspaceRegistry')
         if (registry === undefined) return () => undefined
-        const bridge = installWorkspaceArchiveBridge(registry, {
-          firstSessionCheckout: sessionId => checkouts.firstSessionCheckout(sessionId),
-          archiveFirstSession: async (sessionId, options) => {
-            await checkouts.archiveFirstSessionForRegistry(sessionId, options)
-          },
-        })
-        this.workspaceArchiveBridge = bridge
-        return () => {
-          bridge.restore()
-          if (this.workspaceArchiveBridge === bridge) this.workspaceArchiveBridge = undefined
-        }
+        return checkouts.installArchiveBridge(registry)
       }, 'agentHub.workspaceArchiveBridge')
+    })
+    this.host.ctx.inject(['commands'], (scope) => {
+      scope.effect(() => installHostAdapterCommandFilter(scope, {
+        isAdapterRuntime: sessionId => isAdapterSession(sessionId)
+          || this.drafts.get(sessionId)?.runtime.kind === 'adapter',
+        ownsAdapterCommand: (sessionId, name) =>
+          publisher.hubAgent(brandString<SessionId>(sessionId))?.ownsAdapterCommand(name) === true,
+      }), 'agentHub.adapterCommandFilter')
     })
     this.host.ctx.effect(() => async () => { await publisher.disposeAll() }, 'agentHub.lifecycle')
     registerArchiveHooks({
@@ -459,7 +456,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     if (target.kind === 'existing-checkout') return { kind: 'checkout', checkoutId: target.checkoutId }
     const workspace = this.workspaces()?.list().find(candidate => candidate.id === target.workspaceId)
     if (workspace === undefined) throw new TypeError('unknown workspace ' + target.workspaceId)
-    return { kind: 'directory', cwd: workspace.path }
+    return { kind: 'new-checkout', cwd: workspace.path }
   }
 
   private async describeAdapterDraftCatalog(

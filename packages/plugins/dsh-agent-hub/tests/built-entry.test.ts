@@ -66,3 +66,16 @@ it('builds the browser client without the Zod runtime', () => {
   expect(source).not.toContain('ZodError')
   expect(source).not.toContain('@deepseek-ai/dsh-util-crypto')
 })
+
+it('publishes client declarations for typed client API imports', () => {
+  const packageRoot = new URL('..', import.meta.url)
+  const dts = readFileSync(new URL('lib/client.d.ts', packageRoot), 'utf8')
+  expect(dts).toContain('configureHubSession')
+  expect(dts).toContain('fetchHubSession')
+  expect(dts).toContain('HUB_DRAFT_PROVIDER_OPTIONS_SLOT')
+  expect(dts).toContain('DraftProviderOptionsOwnerProps')
+  expect(dts).toContain('agentHub.draft.providerOptions')
+  const manifest = readFileSync(new URL('package.json', packageRoot), 'utf8')
+  expect(manifest).toContain('"types": "./lib/client.d.ts"')
+  expect(manifest).toContain('"lib/client.d.ts"')
+})

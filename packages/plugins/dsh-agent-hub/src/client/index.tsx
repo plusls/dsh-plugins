@@ -48,8 +48,8 @@ import { en, zh } from './locales.ts'
 import { TIMELINE_NODE_KIND } from './timeline.ts'
 import { MessageRevertAction, type MessageRevertActionInjected } from './MessageRevertAction.tsx'
 import { createMessageRevertController } from './message-revert.ts'
-import { installDraftSendBridge } from './dsh-compat/index.ts'
-import { installDraftCommandGuard } from './dsh-compat/draft-command-guard.ts'
+import { installAdapterCommandGuard, installDraftSendBridge } from './dsh-compat/index.ts'
+import { DraftProviderOptionsDock, HUB_DRAFT_PROVIDER_OPTIONS_SLOT } from './draft-provider-options.tsx'
 
 export {
   registerHarnessExternalToolRenderer,
@@ -61,6 +61,11 @@ export type {
   HarnessTimelineRenderProps,
   HarnessTimelineRenderer,
 } from './timeline.ts'
+
+export { configureHubSession, fetchHubSession } from './api.ts'
+export type { HubConfigChanges, HubSessionState } from './api.ts'
+export { HUB_DRAFT_PROVIDER_OPTIONS_SLOT } from './draft-provider-options.tsx'
+export type { DraftProviderOptionsOwnerProps } from './draft-provider-options.tsx'
 
 export const inject = ['slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'contextMenus', 'uiSession', 'uiSession.sessionStatus', 'uiConversation']
 
@@ -90,10 +95,13 @@ export function apply(ctx: Context): void {
     scope.effect(() => installDraftSendBridge(scope, openCommittedSession), 'agentHub:draftSendBridge')
   })
   ctx.inject(['commandUi'], (scope) => {
-    scope.effect(() => installDraftCommandGuard(
-      scope,
-      sessionId => draftRuntimeIsAdapter(currentHubState(), sessionId),
-    ), 'agentHub:draftCommandGuard')
+    scope.effect(() => installAdapterCommandGuard(
+      scope.get('commandUi'),
+      {
+        isAdapterDraft: sessionId => draftRuntimeIsAdapter(currentHubState(), sessionId),
+        isAdapterSession: sessionId => isHubAdapterSession(currentHubState(), sessionId),
+      },
+    ), 'agentHub:commandGuard')
   })
   const revertController = createMessageRevertController({
     sessions,
@@ -137,6 +145,14 @@ export function apply(ctx: Context): void {
     order: 1,
     locale: NS,
   }, NewCheckoutFields))
+  exposeSlot('conversation.input.dock', () => slots.register({
+    name: 'conversation.input.dock',
+    id: 'agent-hub-draft-provider-options',
+    order: 2,
+    children: {
+      [HUB_DRAFT_PROVIDER_OPTIONS_SLOT]: { kind: 'keyed', scope: 'session' },
+    },
+  }, DraftProviderOptionsDock))
   ctx.effect(() => ctx.uiConversation.events.register(timelineNodeDefinition), 'agentHub:timelineDefinition')
   exposeSlot('conversation.chat.node', () => slots.register({
     name: 'conversation.chat.node',

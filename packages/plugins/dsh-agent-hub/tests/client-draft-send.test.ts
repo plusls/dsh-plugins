@@ -9,8 +9,8 @@ import {
   waitForDraftMutations,
 } from '../src/client/draft-session.ts'
 import {
-  installConversationDraftCommandGuard,
-} from '../src/client/dsh-compat/draft-command-guard.ts'
+  installAdapterCommandGuard,
+} from '../src/client/dsh-compat/index.ts'
 import {
   installConversationDraftSendBridge,
   type DraftSendBridgeHooks,
@@ -321,10 +321,23 @@ describe('client draft send bridge', () => {
   })
 })
 
-describe('client draft command guard', () => {
-  it('disables slash commands on adapter drafts and preserves native command handling', async () => {
+describe('client adapter command guard', () => {
+  it('disables slash commands on adapter drafts and hides client contributions on adapter sessions', async () => {
     const calls: string[] = []
+    const live = {
+      contributions: new Map<string, { name: string; available: (session: { readonly sessionId: string }) => boolean }>(),
+      decorations: new Map<string, { name: string; available: (session: { readonly sessionId: string }) => boolean }>(),
+    }
     const commandUi = {
+      live,
+      register(entry: { name: string; available: (session: { readonly sessionId: string }) => boolean }) {
+        live.contributions.set(entry.name, entry)
+        return () => { live.contributions.delete(entry.name) }
+      },
+      decorate(entry: { name: string; available: (session: { readonly sessionId: string }) => boolean }) {
+        live.decorations.set(entry.name, entry)
+        return () => { live.decorations.delete(entry.name) }
+      },
       async candidates(session: { readonly sessionId: string }): Promise<readonly { readonly name: string }[]> {
         calls.push('candidates:' + session.sessionId)
         return [{ name: 'plan' }]
@@ -350,7 +363,14 @@ describe('client draft command guard', () => {
         return { claim: { name: 'plan' } }
       },
     }
-    const restore = installConversationDraftCommandGuard(commandUi, sessionId => sessionId === 'session-draft')
+    const existingContribution = { name: 'model', available: () => true }
+    const existingDecoration = { name: 'goal', available: () => true }
+    commandUi.register(existingContribution)
+    commandUi.decorate(existingDecoration)
+    const restore = installAdapterCommandGuard(commandUi, {
+      isAdapterDraft: sessionId => sessionId === 'session-draft',
+      isAdapterSession: sessionId => sessionId === 'session-adapter',
+    })
     try {
       expect(await commandUi.candidates({ sessionId: 'session-draft' })).toEqual([])
       expect(commandUi.dispatch({ session: { sessionId: 'session-draft' } })).toBe('handled')
@@ -360,9 +380,21 @@ describe('client draft command guard', () => {
       expect(calls).toEqual([])
       await commandUi.matchEnter({ sessionId: 'session-native' }, '/plan', new AbortController().signal)
       expect(calls).toEqual(['matchEnter:session-native'])
+      await commandUi.matchEnter({ sessionId: 'session-adapter' }, '/plan', new AbortController().signal)
+      expect(calls).toEqual(['matchEnter:session-native', 'matchEnter:session-adapter'])
+      expect(live.contributions.get('model')?.available({ sessionId: 'session-adapter' })).toBe(false)
+      expect(live.decorations.get('goal')?.available({ sessionId: 'session-adapter' })).toBe(false)
+      expect(live.contributions.get('model')?.available({ sessionId: 'session-native' })).toBe(true)
+      const registered = { name: 'theme', available: () => true }
+      commandUi.register(registered)
+      expect(live.contributions.get('theme')?.available({ sessionId: 'session-draft' })).toBe(false)
+      expect(live.contributions.get('theme')?.available({ sessionId: 'session-native' })).toBe(true)
     } finally {
       restore()
     }
     expect(Object.hasOwn(commandUi, 'matchEnter')).toBe(true)
+    expect(live.contributions.get('model')?.available({ sessionId: 'session-adapter' })).toBe(true)
+    expect(live.decorations.get('goal')?.available({ sessionId: 'session-adapter' })).toBe(true)
+    expect(live.contributions.get('theme')?.available({ sessionId: 'session-draft' })).toBe(true)
   })
 })

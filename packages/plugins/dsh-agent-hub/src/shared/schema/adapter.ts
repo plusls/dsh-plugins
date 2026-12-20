@@ -1,11 +1,15 @@
 /** adapter 协议数据 schema：状态、能力、模型、配置、持久化、历史和命令目录。 */
 
 import { z } from 'zod'
+import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
+import { isJsonValue } from '@deepseek-ai/dsh-util-values'
 import { HARNESS_PROTOCOL_VERSION } from '../contract.ts'
 import {
   contentBlocksSchema,
   historyContentBlocksSchema,
+  isRecord,
   jsonValueSchema,
+  type JsonValue,
   nonEmptyStringSchema,
   positiveIntegerSchema,
   timestampSchema,
@@ -66,15 +70,25 @@ export const capabilitiesSchema = z.strictObject({
 })
 export type HarnessCapabilities = z.infer<typeof capabilitiesSchema>
 
+/** adapter 展示给管理页与工具的结构化只读事实；description 为 null 表示没有补充说明。 */
+export const statusInfoItemSchema = z.strictObject({
+  label: nonEmptyStringSchema,
+  value: z.string(),
+  description: nonEmptyStringSchema.nullable(),
+})
+export type HarnessStatusInfoItem = z.infer<typeof statusInfoItemSchema>
+
 export const statusSchema = z.discriminatedUnion('available', [
   z.strictObject({
     available: z.literal(true),
-    warnings: z.array(nonEmptyStringSchema).optional(),
+    warnings: z.array(nonEmptyStringSchema),
+    info: z.array(statusInfoItemSchema),
   }),
   z.strictObject({
     available: z.literal(false),
     diagnostic: nonEmptyStringSchema,
-    warnings: z.array(nonEmptyStringSchema).optional(),
+    warnings: z.array(nonEmptyStringSchema),
+    info: z.array(statusInfoItemSchema),
   }),
 ])
 export type HarnessStatus = z.infer<typeof statusSchema>
@@ -135,81 +149,20 @@ export const modesSchema = z.array(modeSchema).superRefine((modes, context) => {
   }
 })
 
-const choiceSchema = z.strictObject({
-  value: nonEmptyStringSchema,
-  label: nonEmptyStringSchema,
-  description: z.string().optional(),
-})
+/** adapter 的 providerOptions 结构 schema：复用 DSH 的 JSON Schema 子集，根必须是 object。 */
+export type ProviderOptionsSchema = ObjectJsonSchema
+export const providerOptionsJsonSchemaSchema: z.ZodType<ProviderOptionsSchema> = z.custom<ProviderOptionsSchema>(
+  (value): value is ProviderOptionsSchema => isRecord(value),
+  { message: 'providerOptionsSchema must be a JSON object' },
+)
 
-export const toggleControlSchema = z.strictObject({
-  type: z.literal('toggle'),
-  key: z.string().regex(/^[A-Za-z][A-Za-z0-9._-]*$/),
-  label: nonEmptyStringSchema,
-  description: z.string().optional(),
-  defaultValue: z.boolean().optional(),
-})
+export type HarnessProviderOptions = Record<string, JsonValue>
 
-export const selectControlSchema = z.strictObject({
-  type: z.literal('select'),
-  key: z.string().regex(/^[A-Za-z][A-Za-z0-9._-]*$/),
-  label: nonEmptyStringSchema,
-  description: z.string().optional(),
-  defaultValue: z.string().optional(),
-  choices: z.array(choiceSchema).min(1, 'select control needs choices'),
-})
-
-export const controlSchema = z.discriminatedUnion('type', [toggleControlSchema, selectControlSchema])
-export type HarnessConfigControl = z.infer<typeof controlSchema>
-
-export const controlsSchema = z.array(controlSchema).superRefine((controls, context) => {
-  const keys = new Set<string>()
-  for (const [index, control] of controls.entries()) {
-    if (keys.has(control.key)) {
-      context.addIssue({ code: 'custom', path: [index, 'key'], message: 'invalid or duplicate config control key ' + JSON.stringify(control.key) })
-    }
-    keys.add(control.key)
-    if (control.type === 'select') {
-      const values = control.choices.map(choice => choice.value)
-      const duplicate = values.find((value, choiceIndex) => values.indexOf(value) !== choiceIndex)
-      if (duplicate !== undefined) {
-        context.addIssue({ code: 'custom', path: [index, 'choices'], message: 'duplicate choice ' + JSON.stringify(duplicate) })
-      }
-      if (control.defaultValue !== undefined && !values.includes(control.defaultValue)) {
-        context.addIssue({ code: 'custom', path: [index, 'defaultValue'], message: 'select control default must be a choice' })
-      }
-    }
-  }
-})
-
-export const providerOptionsSchema = z.record(z.string(), z.union([z.string(), z.boolean()]))
-export type HarnessProviderOptions = z.infer<typeof providerOptionsSchema>
-
-export interface ProviderOptionProblem {
-  readonly key: string
-  readonly kind: 'unknown' | 'type' | 'choice'
-}
-
-/** 校验 providerOptions 是否匹配控件目录；schema 与配置变更校验共用同一规则。 */
-export function providerOptionProblems(
-  options: HarnessProviderOptions,
-  controls: readonly HarnessConfigControl[],
-): ProviderOptionProblem[] {
-  const byKey = new Map(controls.map(control => [control.key, control]))
-  const problems: ProviderOptionProblem[] = []
-  for (const [key, value] of Object.entries(options)) {
-    const control = byKey.get(key)
-    if (control === undefined) {
-      problems.push({ key, kind: 'unknown' })
-      continue
-    }
-    if (control.type === 'toggle') {
-      if (typeof value !== 'boolean') problems.push({ key, kind: 'type' })
-    } else if (typeof value !== 'string' || !control.choices.some(choice => choice.value === value)) {
-      problems.push({ key, kind: 'choice' })
-    }
-  }
-  return problems
-}
+/** 直接用 JSON 值谓词校验原对象，避免 Zod 重建对象时丢弃自有键 __proto__。 */
+export const providerOptionsValueSchema: z.ZodType<HarnessProviderOptions> = z.custom<HarnessProviderOptions>(
+  (value): value is HarnessProviderOptions => isRecord(value) && Object.values(value).every(isJsonValue),
+  { message: 'providerOptions must be a JSON object' },
+)
 
 export const configStateSchema = z.strictObject({
   model: nonEmptyStringSchema,
@@ -217,7 +170,7 @@ export const configStateSchema = z.strictObject({
   reasoningEffort: nonEmptyStringSchema.nullable(),
   /** mode 为 null 表示使用 adapter 默认模式。 */
   mode: nonEmptyStringSchema.nullable(),
-  providerOptions: providerOptionsSchema,
+  providerOptions: providerOptionsValueSchema,
 })
 export type HarnessConfigState = z.infer<typeof configStateSchema>
 
@@ -225,19 +178,19 @@ export type HarnessConfigState = z.infer<typeof configStateSchema>
 export const sessionCatalogSchema = z.strictObject({
   models: modelsSchema,
   modes: modesSchema,
-  controls: controlsSchema,
+  providerOptionsSchema: providerOptionsJsonSchemaSchema,
 })
 export type HarnessCatalog = z.infer<typeof sessionCatalogSchema>
 
 export const configChangesSchema = z.strictObject({
   mode: z.union([nonEmptyStringSchema, z.null()]).optional(),
-  providerOptions: providerOptionsSchema.optional(),
+  providerOptions: providerOptionsValueSchema.optional(),
 })
 export type HarnessConfigChanges = z.infer<typeof configChangesSchema>
 
 export const launchConfigSchema = z.strictObject({
   mode: nonEmptyStringSchema.optional(),
-  providerOptions: providerOptionsSchema.optional(),
+  providerOptions: providerOptionsValueSchema.optional(),
 })
 export type HarnessLaunchConfig = z.infer<typeof launchConfigSchema>
 
