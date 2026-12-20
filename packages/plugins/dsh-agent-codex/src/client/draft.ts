@@ -1,8 +1,9 @@
 /** Codex 设置页的表单草稿与校验辅助；不依赖 React 或 DSH 客户端运行时。 */
 
+import { z } from 'zod'
 import { isEffortLevel, type CodexModeId, type EffortLevelName } from '../catalog.ts'
 import type { CodexCatalogQuery, CodexCatalogQueryModel } from '../catalog-route.ts'
-import { isEnvKey } from '../instance-id.ts'
+import { ENV_KEY_PATTERN } from '../instance-id.ts'
 import type { InstanceConfig, InstanceOptions } from '../instances.ts'
 
 export interface InstanceDraft {
@@ -29,11 +30,12 @@ export const EMPTY_DRAFT: InstanceDraft = {
 export type DraftErrorKey =
   | 'displayNameRequired'
   | 'defaultModelRequired'
-  | 'defaultModelInvalid'
   | 'configDirConflict'
   | 'envInvalid'
   | 'effortRequired'
   | 'effortInvalid'
+
+const draftEnvSchema = z.record(z.string().regex(ENV_KEY_PATTERN), z.string())
 
 export type DraftBuildResult =
   | { readonly ok: true; readonly value: InstanceOptions }
@@ -44,8 +46,7 @@ export type DraftQueryResult =
   | { readonly ok: false; readonly error: DraftErrorKey }
 
 export function draftFromInstance(options: InstanceConfig): InstanceDraft {
-  const configuredModel = (options.defaultModel ?? '').trim()
-  const defaultModel = configuredModel === 'default' ? '' : configuredModel
+  const defaultModel = (options.defaultModel ?? '').trim()
   const efforts: Record<string, string> = options.defaultReasoningEfforts === undefined ? {} : { ...options.defaultReasoningEfforts }
   return {
     displayName: options.displayName,
@@ -67,26 +68,18 @@ function optionalPath(value: string): string | null {
   return trimmed.length === 0 ? null : trimmed
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 function parseEnv(text: string): { readonly ok: true; readonly value: Record<string, string> } | { readonly ok: false; readonly error: 'envInvalid' } {
   const trimmed = text.trim()
   if (trimmed.length === 0) return { ok: true, value: {} }
   let raw: unknown
   try {
-    raw = JSON.parse(trimmed)
+    raw = JSON.parse(trimmed) as unknown
   } catch {
     return { ok: false, error: 'envInvalid' }
   }
-  if (!isPlainRecord(raw)) return { ok: false, error: 'envInvalid' }
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(raw)) {
-    if (!isEnvKey(key) || typeof value !== 'string') return { ok: false, error: 'envInvalid' }
-    env[key] = value
-  }
-  return { ok: true, value: env }
+  const parsed = draftEnvSchema.safeParse(raw)
+  if (!parsed.success) return { ok: false, error: 'envInvalid' }
+  return { ok: true, value: parsed.data }
 }
 
 /** 把草稿里的连接参数解析成 Host 查询模型目录的请求体。 */
@@ -122,7 +115,6 @@ export function buildInstanceOptions(
   }
   const defaultModel = draft.defaultModel.trim()
   if (defaultModel.length === 0) return { ok: false, error: 'defaultModelRequired' }
-  if (defaultModel === 'default') return { ok: false, error: 'defaultModelInvalid' }
 
   const rawEfforts: Record<string, string> = { ...draft.defaultReasoningEfforts }
   for (const [modelId, effort] of Object.entries(rawEfforts)) {

@@ -2,7 +2,8 @@
 
 import Schema from '@deepseek-ai/schemastery'
 import type { Volatile } from '@deepseek-ai/cordis'
-import { EFFORT_LEVELS, MODE_DEFINITIONS, type CodexModeId, type EffortLevelName } from './catalog.ts'
+import { z } from 'zod'
+import { EFFORT_LEVELS, MODE_DEFINITIONS, codexModeIdSchema, type CodexModeId, type EffortLevelName } from './catalog.ts'
 import { expandHomePath } from './discovery.ts'
 import { ENV_KEY_PATTERN, ENV_KEY_WITHOUT_CODEX_HOME_PATTERN, INSTANCE_ID_PATTERN } from './instance-id.ts'
 
@@ -15,8 +16,8 @@ export interface InstanceOptions {
   readonly configDir: string | null
   /** 实例级环境变量覆盖；没有覆盖时为空对象。 */
   readonly env: Readonly<Record<string, string>>
-  /** 新会话默认使用的具体模型 id；为 default 时由 adapter 解析 Codex 配置中的模型。 */
-  readonly defaultModel: string
+  /** 新会话默认使用的具体模型 id；null 表示按 Codex 配置解析默认模型。 */
+  readonly defaultModel: string | null
   readonly defaultMode: CodexModeId
   /** 按模型 id 覆盖默认推理强度；不存在的键表示沿用模型自身默认档位。 */
   readonly defaultReasoningEfforts: Readonly<Record<string, EffortLevelName>>
@@ -25,9 +26,12 @@ export interface InstanceOptions {
 /** 配置 schema 解析出的实例值。 */
 export interface InstanceConfig {
   readonly displayName: string
+  /** null 表示自动发现本机 Codex。 */
   readonly executable?: string | null
+  /** null 表示沿用 Codex 默认配置目录。 */
   readonly configDir?: string | null
   readonly env: Readonly<Record<string, string>>
+  /** null 表示按 Codex 配置解析默认模型。 */
   readonly defaultModel?: string | null
   readonly defaultMode?: CodexModeId
   readonly defaultReasoningEfforts?: Readonly<Record<string, EffortLevelName>>
@@ -46,7 +50,7 @@ const effortsSchema = Schema.dict(effortLevelSchema.required(), nonEmptyString).
 const commonInstanceFields = {
   displayName: nonEmptyString.required().description('实例显示名。'),
   executable: nullableNonEmptyString.description('Codex 可执行文件路径；null 表示自动发现。'),
-  defaultModel: nullableNonEmptyString.description('新会话默认模型的具体 id；null 时按 Codex 配置中的模型解析。'),
+  defaultModel: nullableNonEmptyString.description('新会话默认模型的具体 id；null 表示按 Codex 配置解析。'),
   defaultMode: modeSchema.description('新会话默认权限模式。'),
   defaultReasoningEfforts: effortsSchema.description('按模型 id 覆盖默认推理强度；没有覆盖的模型沿用模型自身默认档位。'),
 }
@@ -75,28 +79,47 @@ export const Config = Schema.object({
     .description('Codex 实例表；键为实例 id，空对象表示不注册任何实例。'),
 })
 
+const zodEffortLevelSchema = z.enum(EFFORT_LEVELS)
+const zodNonEmptyStringSchema = z.string().refine(value => value.trim().length > 0, 'must not be blank')
+
+const instanceConfigSchema = z.strictObject({
+  displayName: zodNonEmptyStringSchema,
+  /** null 表示自动发现本机 Codex。 */
+  executable: z.string().min(1).nullable().default(null),
+  /** null 表示沿用 Codex 默认配置目录。 */
+  configDir: z.string().min(1).nullable().default(null),
+  env: z.record(z.string().regex(ENV_KEY_PATTERN), z.string()).default({}),
+  /** null 表示按 Codex 配置解析默认模型。 */
+  defaultModel: z.string().min(1).nullable().default(null),
+  defaultMode: codexModeIdSchema.default('default'),
+  defaultReasoningEfforts: z.record(z.string(), zodEffortLevelSchema).default({}),
+}).superRefine((value, context) => {
+  if (value.configDir !== null && Object.keys(value.env).some(key => key.toUpperCase() === 'CODEX_HOME')) {
+    context.addIssue({ code: 'custom', path: ['configDir'], message: 'configDir conflicts with CODEX_HOME in env' })
+  }
+})
+
 function normalizePath(value: string | null): string | null {
   return value === null ? null : expandHomePath(value.trim())
 }
 
-/** 把已通过 Config schema 的实例表归一成运行期完整的实例列表。 */
+/** 把实例表按运行期 schema 解析并归一成完整实例列表。 */
 export function resolveInstances(raw: Readonly<Record<string, InstanceConfig>>): readonly CodexInstance[] {
   return Object.entries(raw).map(([id, options]) => {
-    const executable = normalizePath(options.executable ?? null)
-    const configDir = normalizePath(options.configDir ?? null)
-    const env = { ...options.env }
-    const configuredModel = (options.defaultModel ?? '').trim()
-    const defaultModel = configuredModel.length === 0 ? 'default' : configuredModel
-    const defaultReasoningEfforts: Record<string, EffortLevelName> = options.defaultReasoningEfforts === undefined ? {} : { ...options.defaultReasoningEfforts }
+    const parsed = instanceConfigSchema.safeParse(options)
+    if (!parsed.success) {
+      throw new TypeError('invalid Codex instance ' + JSON.stringify(id) + ': ' + parsed.error.message, { cause: parsed.error })
+    }
+    const value = parsed.data
     return {
       id,
-      displayName: options.displayName,
-      executable,
-      configDir,
-      env,
-      defaultModel,
-      defaultMode: options.defaultMode ?? 'default',
-      defaultReasoningEfforts,
+      displayName: value.displayName,
+      executable: normalizePath(value.executable),
+      configDir: normalizePath(value.configDir),
+      env: { ...value.env },
+      defaultModel: value.defaultModel,
+      defaultMode: value.defaultMode,
+      defaultReasoningEfforts: { ...value.defaultReasoningEfforts },
     }
   })
 }

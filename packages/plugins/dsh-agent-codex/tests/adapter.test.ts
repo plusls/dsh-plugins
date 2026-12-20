@@ -33,6 +33,7 @@ class FakeCatalogServer implements CodexAppServer {
               id: 'sol',
               displayName: 'Sol',
               description: 'fast',
+              hidden: false,
               supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }, { reasoningEffort: 'high', description: '' }],
               defaultReasoningEffort: 'low',
               isDefault: true,
@@ -42,6 +43,7 @@ class FakeCatalogServer implements CodexAppServer {
               displayName: 'Hidden',
               description: '',
               hidden: true,
+              isDefault: false,
               supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }],
               defaultReasoningEffort: 'low',
             },
@@ -60,7 +62,7 @@ class FakeCatalogServer implements CodexAppServer {
           }
         }
         return {
-          data: [{ id: 'thread-b', cwd: '/tmp/b', preview: 'second prompt', updatedAt: 200 }],
+          data: [{ id: 'thread-b', cwd: '/tmp/b', name: null, preview: 'second prompt', updatedAt: 200 }],
           nextCursor: null,
         }
       }
@@ -72,8 +74,8 @@ class FakeCatalogServer implements CodexAppServer {
               turns: [{
                 id: 'turn-1',
                 items: [
-                  { type: 'userMessage', content: [{ type: 'text', text: 'legacy question' }] },
-                  { type: 'agentMessage', text: 'legacy answer' },
+                  { type: 'userMessage', id: 'u-legacy', content: [{ type: 'text', text: 'legacy question' }] },
+                  { type: 'agentMessage', id: 'a-legacy', text: 'legacy answer', phase: 'final_answer' },
                 ],
               }],
             },
@@ -84,9 +86,19 @@ class FakeCatalogServer implements CodexAppServer {
       case 'thread/items/list':
         return {
           data: [
-            { item: { type: 'userMessage', content: [{ type: 'text', text: 'hello' }] } },
-            { item: { type: 'commandExecution', id: 'c' } },
-            { item: { type: 'agentMessage', text: 'world' } },
+            { item: { type: 'userMessage', id: 'u-1', content: [{ type: 'text', text: 'hello' }] } },
+            {
+              item: {
+                type: 'commandExecution',
+                id: 'c',
+                command: 'ls',
+                cwd: '/tmp',
+                status: 'inProgress',
+                aggregatedOutput: null,
+                exitCode: null,
+              },
+            },
+            { item: { type: 'agentMessage', id: 'a-1', text: 'world', phase: 'final_answer' } },
           ],
           nextCursor: null,
         }
@@ -130,7 +142,7 @@ function makeInstance(overrides: Partial<CodexInstance> = {}): CodexInstance {
     executable: null,
     configDir: null,
     env: {},
-    defaultModel: 'default',
+    defaultModel: null,
     defaultMode: 'default',
     defaultReasoningEfforts: {},
     ...overrides,
@@ -145,9 +157,7 @@ describe('Codex adapter', () => {
     const result = await queryCodexCatalog(
       { executable: null, configDir: null, env: {} },
       new AbortController().signal,
-      runtime,
-      () => undefined,
-      DISCOVER,
+      { cwd: '/tmp', runtime, warn: () => undefined, discover: DISCOVER },
     )
     expect(result.defaultModel).toBe('custom-default')
     expect(result.models.find(model => model.id === 'custom-default')).toMatchObject({
@@ -193,14 +203,14 @@ describe('Codex adapter', () => {
     const summaries = await adapter.listSessions({})
     expect(summaries).toEqual([
       {
-        persistence: { version: 1, data: { threadId: 'thread-a' } },
+        persistence: { version: 1, data: { threadId: 'thread-a', models: [] } },
         cwd: '/tmp/a',
         title: 'First',
         description: 'first prompt',
         updatedAt: new Date(100_000).toISOString(),
       },
       {
-        persistence: { version: 1, data: { threadId: 'thread-b' } },
+        persistence: { version: 1, data: { threadId: 'thread-b', models: [] } },
         cwd: '/tmp/b',
         title: 'second prompt',
         description: 'second prompt',
@@ -222,7 +232,7 @@ describe('Codex adapter', () => {
   it('reads paginated and legacy thread history, and archives threads', async () => {
     const runtime = new FakeRuntime()
     const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER })
-    const persistence = { version: 1, data: { threadId: 'thread-a' } }
+    const persistence = { version: 1, data: { threadId: 'thread-a', models: [] } }
     expect(await adapter.readHistory(persistence)).toEqual([
       { role: 'user', content: [{ type: 'text', text: 'hello' }] },
       { role: 'assistant', content: [{ type: 'text', text: 'world' }] },
@@ -245,6 +255,46 @@ describe('Codex adapter', () => {
     expect(archiveRuntime.servers.flatMap(server => server.requests.map(request => request.method))).toEqual([
       'initialize', 'thread/archive', 'initialize', 'thread/unarchive',
     ])
+  })
+
+  it('rejects malformed thread/list entries, timestamps and unsupported history shapes', async () => {
+    const runtime = new FakeRuntime()
+    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER })
+    const originalStart = runtime.start.bind(runtime)
+    runtime.start = async (options) => {
+      const server = await originalStart(options)
+      const originalRequest = server.request.bind(server)
+      server.request = async (method, params) => {
+        if (method === 'thread/list') {
+          return { data: [{ id: 'x' }], nextCursor: null }
+        }
+        if (method === 'thread/read') {
+          return { thread: { id: 'thread-a', historyMode: 'paginated' } }
+        }
+        if (method === 'thread/items/list') {
+          return { data: [{ wrong: true }], nextCursor: null }
+        }
+        return originalRequest(method, params)
+      }
+      return server
+    }
+    await expect(adapter.listSessions({})).rejects.toThrow()
+    await expect(adapter.readHistory({ version: 1, data: { threadId: 'thread-a', models: [] } })).rejects.toThrow()
+    const runtime2 = new FakeRuntime()
+    const adapter2 = new CodexAdapter({ instance: makeInstance(), runtime: runtime2, discover: DISCOVER })
+    const originalStart2 = runtime2.start.bind(runtime2)
+    runtime2.start = async (options) => {
+      const server = await originalStart2(options)
+      const originalRequest2 = server.request.bind(server)
+      server.request = async (method, params) => {
+        if (method === 'thread/list') {
+          return { data: [{ id: 'x', cwd: '/tmp', name: null, preview: 'p', updatedAt: 1e20 }], nextCursor: null }
+        }
+        return originalRequest2(method, params)
+      }
+      return server
+    }
+    await expect(adapter2.listSessions({})).rejects.toThrow(/updatedAt/)
   })
 
   it('propagates config/read failures instead of silently using model/list defaults', async () => {

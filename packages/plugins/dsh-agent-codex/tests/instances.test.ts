@@ -34,7 +34,7 @@ describe('Codex instance configuration', () => {
         executable: null,
         configDir: null,
         env: {},
-        defaultModel: 'default',
+        defaultModel: null,
         defaultMode: 'default',
         defaultReasoningEfforts: {},
       },

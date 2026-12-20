@@ -1,39 +1,56 @@
-/** Codex 子进程内的 stdio MCP 桥：把 MCP 请求转发给 adapter 进程的本地 socket。 */
+/** Codex 子进程内的 stdio MCP 桥：把 MCP 请求转发给 adapter 进程的本地 socket，边界全部用 zod 解析。 */
 
 import net from 'node:net'
+import {
+  bridgeCallToolResultSchema,
+  bridgeChildMessageSchema,
+  bridgeEnvSchema,
+  bridgeParentMessageSchema,
+  bridgeToolsListResultSchema,
+  bridgeJsonObjectSchema,
+  mcpCancelledNotificationSchema,
+  mcpIncomingMessageSchema,
+  mcpInitializeParamsSchema,
+  mcpToolCallParamsSchema,
+  type BridgeChildMessage,
+  type McpIncomingMessage,
+  type McpRequestId,
+} from './bridge-protocol.ts'
 
 interface ParentPending {
   readonly resolve: (value: unknown) => void
   readonly reject: (error: Error) => void
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-const host = process.env['DSH_CODEX_BRIDGE_HOST'] ?? '127.0.0.1'
-const port = Number(process.env['DSH_CODEX_BRIDGE_PORT'])
-const token = process.env['DSH_CODEX_BRIDGE_TOKEN'] ?? ''
-
-if (!Number.isInteger(port) || port <= 0 || port > 65535 || token.length === 0) {
-  process.stderr.write('dsh-agent-codex MCP bridge: missing DSH_CODEX_BRIDGE_PORT or DSH_CODEX_BRIDGE_TOKEN\n')
+const parsedEnv = bridgeEnvSchema.safeParse(process.env)
+if (!parsedEnv.success) {
+  process.stderr.write('dsh-agent-codex MCP bridge: invalid environment: ' + parsedEnv.error.message + '\n')
   process.exit(1)
 }
+const env = parsedEnv.data
+const host = env.DSH_CODEX_BRIDGE_HOST
+const port = Number(env.DSH_CODEX_BRIDGE_PORT)
+const token = env.DSH_CODEX_BRIDGE_TOKEN
 
 const pending = new Map<string, ParentPending>()
 const queued: string[] = []
 let socket: net.Socket | undefined
 let ready = false
+let ending = false
 let inputBuffer = ''
 let parentBuffer = ''
-let requestCounter = 0
 
 function writeMcp(message: unknown): void {
   process.stdout.write(JSON.stringify(message) + '\n')
 }
 
-function sendParent(message: unknown): void {
-  const line = JSON.stringify(message) + '\n'
+function writeMcpError(id: McpRequestId | null, code: number, message: string): void {
+  writeMcp({ jsonrpc: '2.0', id, error: { code, message } })
+}
+
+function sendParent(message: BridgeChildMessage): void {
+  const validated = bridgeChildMessageSchema.parse(message)
+  const line = JSON.stringify(validated) + '\n'
   if (socket !== undefined && ready && !socket.destroyed) socket.write(line)
   else queued.push(line)
 }
@@ -43,77 +60,132 @@ function flushQueued(): void {
   for (const line of queued.splice(0)) socket.write(line)
 }
 
-function requestParent(type: string, payload: Record<string, unknown>): Promise<unknown> {
-  const requestId = 'bridge-' + String(++requestCounter)
+function mcpRequestKey(id: McpRequestId): string {
+  return typeof id === 'number' ? 'n:' + String(id) : 's:' + id
+}
+
+function failBridge(message: string): never {
+  process.stderr.write('dsh-agent-codex MCP bridge: ' + message + '\n')
+  for (const waiter of pending.values()) waiter.reject(new Error(message))
+  pending.clear()
+  process.exit(1)
+}
+
+let bridgeRequestCounter = 0
+
+function nextBridgeRequestId(): string {
+  bridgeRequestCounter += 1
+  return 'bridge-' + String(bridgeRequestCounter)
+}
+
+function listToolsParent(): Promise<unknown> {
+  const requestId = nextBridgeRequestId()
   return new Promise((resolve, reject) => {
     pending.set(requestId, { resolve, reject })
-    sendParent({ type, requestId, ...payload })
+    sendParent({ type: 'listTools', requestId })
   })
 }
 
-function respondError(id: unknown, message: string): void {
-  if (id === undefined) return
-  writeMcp({ jsonrpc: '2.0', id, error: { code: -32603, message } })
+function callToolParent(payload: {
+  readonly mcpRequestId: string
+  readonly callId: string
+  readonly name: string
+  readonly arguments: Readonly<Record<string, unknown>>
+}): Promise<unknown> {
+  const requestId = nextBridgeRequestId()
+  const parsedArguments = bridgeJsonObjectSchema.parse(payload.arguments)
+  return new Promise((resolve, reject) => {
+    pending.set(requestId, { resolve, reject })
+    sendParent({
+      type: 'callTool',
+      requestId,
+      mcpRequestId: payload.mcpRequestId,
+      callId: payload.callId,
+      name: payload.name,
+      arguments: parsedArguments,
+    })
+  })
 }
 
-async function handleMcpRequest(message: Record<string, unknown>): Promise<void> {
-  const id = message['id']
-  const method = message['method']
-  const params = isRecord(message['params']) ? message['params'] : {}
+async function handleMcpRequest(message: Extract<McpIncomingMessage, { readonly kind: 'request' }>): Promise<void> {
+  const { id, method, params } = message
   try {
-    if (method === 'initialize') {
-      writeMcp({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          protocolVersion: typeof params['protocolVersion'] === 'string' ? params['protocolVersion'] : '2025-06-18',
-          capabilities: { tools: {} },
-          serverInfo: { name: 'dsh-agent-hub', version: '1' },
-        },
-      })
-      return
-    }
-    if (method === 'ping') {
-      writeMcp({ jsonrpc: '2.0', id, result: {} })
-      return
-    }
-    if (method === 'tools/list') {
-      const result = await requestParent('listTools', {})
-      writeMcp({ jsonrpc: '2.0', id, result })
-      return
-    }
-    if (method === 'tools/call') {
-      const result = await requestParent('callTool', {
-        mcpRequestId: String(id),
-        name: typeof params['name'] === 'string' ? params['name'] : '',
-        arguments: params['arguments'] ?? {},
-        meta: params['_meta'] ?? null,
-      })
-      if (isRecord(result)) {
-        const error = typeof result['error'] === 'string' ? result['error'] : undefined
-        if (error !== undefined) respondError(id, error)
-        else writeMcp({ jsonrpc: '2.0', id, result })
-      } else {
-        respondError(id, 'Codex MCP bridge received an invalid response')
+    switch (method) {
+      case 'initialize': {
+        const parsed = mcpInitializeParamsSchema.parse(params)
+        writeMcp({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion: parsed.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: 'dsh-agent-hub', version: '1' },
+          },
+        })
+        return
       }
-      return
+      case 'ping':
+        writeMcp({ jsonrpc: '2.0', id, result: {} })
+        return
+      case 'tools/list': {
+        const result = await listToolsParent()
+        const validated = bridgeToolsListResultSchema.parse(result)
+        writeMcp({ jsonrpc: '2.0', id, result: validated })
+        return
+      }
+      case 'tools/call': {
+        const parsed = mcpToolCallParamsSchema.parse(params)
+        const result = await callToolParent({
+          mcpRequestId: mcpRequestKey(id),
+          callId: parsed.meta.callId,
+          name: parsed.name,
+          arguments: parsed.arguments,
+        })
+        const validated = bridgeCallToolResultSchema.parse(result)
+        writeMcp({ jsonrpc: '2.0', id, result: validated })
+        return
+      }
+      default:
+        writeMcpError(id, -32601, 'unsupported MCP method: ' + method)
     }
-    respondError(id, 'unsupported MCP method: ' + String(method))
   } catch (error: unknown) {
-    respondError(id, error instanceof Error ? error.message : String(error))
+    writeMcpError(id, -32603, error instanceof Error ? error.message : String(error))
   }
 }
 
-function handleMcpMessage(message: Record<string, unknown>): void {
-  const method = message['method']
+function handleMcpNotification(method: string, params: unknown): void {
   if (method === 'notifications/initialized') return
   if (method === 'notifications/cancelled') {
-    const params = isRecord(message['params']) ? message['params'] : {}
-    sendParent({ type: 'cancelCall', mcpRequestId: String(params['requestId']) })
+    const parsed = mcpCancelledNotificationSchema.parse(params)
+    sendParent({ type: 'cancelCall', mcpRequestId: mcpRequestKey(parsed.requestId) })
+  }
+}
+
+function handleMcpLine(line: string): void {
+  let value: unknown
+  try {
+    value = JSON.parse(line) as unknown
+  } catch (error: unknown) {
+    process.stderr.write('dsh-agent-codex MCP bridge: invalid JSON from Codex: ' + String(error) + '\n')
+    writeMcpError(null, -32700, 'Parse error')
     return
   }
-  if (message['id'] === undefined) return
-  void handleMcpRequest(message)
+  const parsed = mcpIncomingMessageSchema.safeParse(value)
+  if (!parsed.success) {
+    process.stderr.write('dsh-agent-codex MCP bridge: invalid MCP request: ' + parsed.error.message + '\n')
+    writeMcpError(null, -32600, 'Invalid Request')
+    return
+  }
+  if (parsed.data.kind === 'request') {
+    void handleMcpRequest(parsed.data)
+    return
+  }
+  const message = parsed.data
+  try {
+    handleMcpNotification(message.method, message.params)
+  } catch (error: unknown) {
+    failBridge('invalid MCP notification ' + message.method + ': ' + (error instanceof Error ? error.message : String(error)))
+  }
 }
 
 function consumeStdin(chunk: string): void {
@@ -122,32 +194,33 @@ function consumeStdin(chunk: string): void {
   while ((index = inputBuffer.indexOf('\n')) >= 0) {
     const line = inputBuffer.slice(0, index).trim()
     inputBuffer = inputBuffer.slice(index + 1)
-    if (line.length === 0) continue
-    let parsed: unknown
-    try { parsed = JSON.parse(line) } catch { continue }
-    if (!isRecord(parsed)) continue
-    handleMcpMessage(parsed)
+    if (line.length > 0) handleMcpLine(line)
   }
 }
 
 function handleParentLine(line: string): void {
-  let parsed: unknown
-  try { parsed = JSON.parse(line) } catch { return }
-  if (!isRecord(parsed)) return
-  if (parsed['type'] === 'toolsChanged') {
+  let value: unknown
+  try {
+    value = JSON.parse(line) as unknown
+  } catch (error: unknown) {
+    failBridge('invalid JSON from adapter: ' + String(error))
+  }
+  const parsed = bridgeParentMessageSchema.safeParse(value)
+  if (!parsed.success) {
+    failBridge('invalid bridge message from adapter: ' + parsed.error.message)
+  }
+  const message = parsed.data
+  if (message.kind === 'toolsChanged') {
     writeMcp({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
     return
   }
-  if (parsed['type'] === 'response') {
-    const requestId = parsed['requestId']
-    if (typeof requestId !== 'string') return
-    const waiter = pending.get(requestId)
-    if (waiter === undefined) return
-    pending.delete(requestId)
-    const error = parsed['error']
-    if (typeof error === 'string') waiter.reject(new Error(error))
-    else waiter.resolve(parsed['result'])
+  const waiter = pending.get(message.requestId)
+  if (waiter === undefined) {
+    failBridge('received response for unknown bridge request ' + message.requestId)
   }
+  pending.delete(message.requestId)
+  if (message.kind === 'error') waiter.reject(new Error(message.message))
+  else waiter.resolve(message.result)
 }
 
 function consumeSocket(chunk: string): void {
@@ -168,12 +241,23 @@ function connect(): void {
   })
   socket.setEncoding('utf8')
   socket.on('data', (chunk: string) => { consumeSocket(chunk) })
-  socket.on('error', () => { process.exit(0) })
-  socket.on('close', () => { process.exit(0) })
+  socket.on('error', error => {
+    failBridge('bridge socket error: ' + error.message)
+  })
+  socket.on('close', () => {
+    if (ending) process.exit(0)
+    failBridge('bridge socket closed unexpectedly')
+  })
 }
 
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk: string) => { consumeStdin(chunk) })
-process.stdin.on('end', () => { process.exit(0) })
-process.on('SIGTERM', () => { process.exit(0) })
+process.stdin.on('end', () => {
+  ending = true
+  process.exit(0)
+})
+process.on('SIGTERM', () => {
+  ending = true
+  process.exit(0)
+})
 connect()

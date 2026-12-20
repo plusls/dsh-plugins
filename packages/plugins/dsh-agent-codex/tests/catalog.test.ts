@@ -1,20 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildHubCatalog,
+  catalogFromModelEntries,
   isEffortLevel,
   isModeId,
   modeDefinitionOf,
-  parseModelCatalog,
   prepareModelCatalog,
   sandboxPolicyFor,
   withExplicitModel,
 } from '../src/catalog.ts'
-import { withConfiguredDefaultModel } from '../src/query.ts'
+import { modelListResponseSchema } from '../src/protocol.ts'
 
 const RAW_MODELS = [
   {
     id: 'sol',
     displayName: 'Sol',
+    hidden: false,
     description: 'fast',
     supportedReasoningEfforts: [
       { reasoningEffort: 'low', description: 'low' },
@@ -26,6 +27,8 @@ const RAW_MODELS = [
   {
     id: 'haiku',
     displayName: 'Haiku',
+    hidden: false,
+    isDefault: false,
     description: '',
     supportedReasoningEfforts: [],
     defaultReasoningEffort: 'low',
@@ -35,30 +38,41 @@ const RAW_MODELS = [
     displayName: 'Hidden',
     description: '',
     hidden: true,
+    isDefault: false,
     supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'low' }],
     defaultReasoningEffort: 'low',
   },
 ]
 
+const noConfig = { model: null, reasoningEffort: null }
+
+function catalogOf(raw: unknown, config = noConfig) {
+  const entries = raw === undefined ? [] : (modelListResponseSchema.parse(raw).data)
+  return catalogFromModelEntries(entries, config)
+}
+
 describe('Codex catalog', () => {
   it('normalizes the model catalog and filters hidden models', () => {
-    const parsed = parseModelCatalog(RAW_MODELS)
+    const parsed = catalogOf({ data: RAW_MODELS, nextCursor: null })
     expect(parsed).toEqual({
       models: [
         { id: 'sol', name: 'Sol', description: 'fast', reasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'low' },
-        { id: 'haiku', name: 'Haiku', description: '', reasoningEfforts: [] },
+        { id: 'haiku', name: 'Haiku', description: '', reasoningEfforts: [], defaultReasoningEffort: null },
       ],
       defaultModelId: 'sol',
     })
     expect(withExplicitModel(parsed, 'custom').models.at(-1)).toEqual({
       id: 'custom',
+      name: 'custom',
+      description: '',
       reasoningEfforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      defaultReasoningEffort: null,
     })
     expect(withExplicitModel(parsed, 'sol')).toBe(parsed)
   })
 
   it('builds the Hub catalog with modes and default efforts', () => {
-    const parsed = parseModelCatalog(RAW_MODELS)
+    const parsed = catalogOf({ data: RAW_MODELS, nextCursor: null })
     const prepared = prepareModelCatalog(parsed, {
       defaultModel: 'sol',
       defaultReasoningEfforts: { sol: 'high' },
@@ -85,7 +99,7 @@ describe('Codex catalog', () => {
   })
 
   it('uses model defaults and rejects missing or unsupported overrides', () => {
-    const parsed = parseModelCatalog(RAW_MODELS)
+    const parsed = catalogOf({ data: RAW_MODELS, nextCursor: null })
     const derived = prepareModelCatalog(parsed, { defaultModel: 'sol', defaultReasoningEfforts: {} })
     const catalog = buildHubCatalog(derived.catalog, derived.defaults)
     expect(catalog.models.find(model => model.id === 'sol')?.defaultReasoningEffort).toBe('low')
@@ -95,65 +109,59 @@ describe('Codex catalog', () => {
     expect(() => buildHubCatalog(missing.catalog, missing.defaults)).toThrow(/requires a default reasoning effort/)
     const invalid = prepareModelCatalog(parsed, { defaultModel: 'sol', defaultReasoningEfforts: { sol: 'max' } })
     expect(() => buildHubCatalog(invalid.catalog, invalid.defaults)).toThrow(/does not support default reasoning effort/)
-    const inherited = prepareModelCatalog(parsed, { defaultModel: 'sol', defaultReasoningEfforts: { sol: 'high' } })
-    expect(buildHubCatalog(inherited.catalog, inherited.defaults).models.find(model => model.id === 'haiku')?.reasoningEfforts).toEqual([])
   })
 
-  it('rejects malformed model catalogs strictly', () => {
-    expect(() => parseModelCatalog([])).toThrow(/any usable models/)
-    expect(() => parseModelCatalog([{ id: 'x' }])).toThrow(/displayName/)
-    expect(() => parseModelCatalog([
-      { ...RAW_MODELS[0] },
-      { ...RAW_MODELS[0] },
-    ])).toThrow(/duplicate model/)
-    expect(() => parseModelCatalog([{
-      id: 'x',
-      displayName: 'X',
-      description: '',
-      supportedReasoningEfforts: [{ reasoningEffort: 'low' }],
-      defaultReasoningEffort: 'high',
-    }])).toThrow(/not supported/)
-    expect(() => parseModelCatalog([{
-      id: 'x',
-      displayName: 'X',
-      description: '',
-      supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'low' }],
-      defaultReasoningEffort: 'low',
-    }])).toThrow(/repeats reasoning effort/)
-    expect(() => parseModelCatalog([{
-      id: 'x',
-      displayName: 'X',
-      description: '',
-      supportedReasoningEfforts: [],
-    }])).toThrow(/defaultReasoningEffort/)
-    expect(() => parseModelCatalog([{ displayName: 'No id' }])).toThrow(/no usable id/)
+  it('rejects malformed model lists strictly at the zod boundary', () => {
+    expect(() => modelListResponseSchema.parse({ data: [], nextCursor: null })).not.toThrow()
+    expect(() => catalogOf({ data: [], nextCursor: null })).toThrow(/any usable models/)
+    expect(() => modelListResponseSchema.parse({ data: [{ id: 'x' }], nextCursor: null })).toThrow()
+    expect(() => modelListResponseSchema.parse({
+      data: [{ ...RAW_MODELS[0] }, { ...RAW_MODELS[0] }],
+      nextCursor: null,
+    })).not.toThrow()
+    expect(() => catalogOf({ data: [{ ...RAW_MODELS[0] }, { ...RAW_MODELS[0] }], nextCursor: null }))
+      .toThrow(/duplicate model/)
+    expect(() => modelListResponseSchema.parse({
+      data: [{
+        id: 'x',
+        displayName: 'X',
+        description: '',
+        hidden: false,
+        isDefault: false,
+        supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }],
+        defaultReasoningEffort: 'high',
+      }],
+      nextCursor: null,
+    })).toThrow(/defaultReasoningEffort/)
+    expect(() => modelListResponseSchema.parse({
+      data: [{ id: 'x', displayName: 'X', description: '', supportedReasoningEfforts: [] }],
+      nextCursor: null,
+    })).toThrow()
   })
 
-  it('fills a configured default model missing from model/list and keeps configured effort', () => {
-    const raw = [{
-      id: 'sol',
-      displayName: 'Sol',
-      description: '',
-      isDefault: true,
-      supportedReasoningEfforts: [{ reasoningEffort: 'low' }],
-      defaultReasoningEffort: 'low',
-    }]
-    const filled = withConfiguredDefaultModel(raw, { model: 'custom-model', reasoningEffort: 'high' })
-    expect(filled).toHaveLength(2)
-    expect(filled[1]).toMatchObject({
+  it('adds the configured default model with configured effort', () => {
+    const entries = modelListResponseSchema.parse({
+      data: [RAW_MODELS[0]],
+      nextCursor: null,
+    }).data
+    const config = { model: 'custom-model', reasoningEffort: 'high' }
+    const catalog = catalogFromModelEntries(entries, config)
+    expect(catalog.defaultModelId).toBe('custom-model')
+    expect(catalog.models.find(model => model.id === 'custom-model')).toEqual({
       id: 'custom-model',
+      name: 'custom-model',
+      description: '',
+      reasoningEfforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
       defaultReasoningEffort: 'high',
-      isDefault: false,
     })
-    expect(withConfiguredDefaultModel(raw, { model: 'sol', reasoningEffort: 'high' })).toHaveLength(1)
-    const empty = withConfiguredDefaultModel([], { model: 'only', reasoningEffort: undefined })
-    expect(empty[0]).toMatchObject({ id: 'only', defaultReasoningEffort: 'medium', isDefault: true })
-    const custom = withConfiguredDefaultModel([], { model: 'only', reasoningEffort: 'custom-level' })
-    expect(custom[0]).toMatchObject({
-      id: 'only',
-      defaultReasoningEffort: 'custom-level',
-      supportedReasoningEfforts: expect.arrayContaining([{ reasoningEffort: 'custom-level', description: '' }]),
-    })
+    const customEffort = catalogFromModelEntries(entries, { model: 'custom-model', reasoningEffort: 'custom-level' })
+    expect(customEffort.models.find(model => model.id === 'custom-model')?.reasoningEfforts)
+      .toContain('custom-level')
+    const noEffort = catalogFromModelEntries(entries, { model: 'custom-model', reasoningEffort: null })
+    expect(noEffort.models.find(model => model.id === 'custom-model')?.defaultReasoningEffort).toBeNull()
+    const prepared = prepareModelCatalog(noEffort, { defaultModel: 'custom-model', defaultReasoningEfforts: {} })
+    expect(() => buildHubCatalog(prepared.catalog, prepared.defaults))
+      .toThrow(/requires a default reasoning effort/)
   })
 
   it('maps modes to Codex approval and sandbox policies', () => {
