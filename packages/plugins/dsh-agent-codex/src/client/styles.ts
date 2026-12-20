@@ -26,6 +26,8 @@ export const SETTINGS_STYLES = `
 .codex-settings-editorHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .codex-settings-field { display: flex; flex-direction: column; gap: 4px; }
 .codex-settings-label { color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 18px; }
+.codex-settings-checkbox { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px; cursor: pointer; }
+.codex-settings-checkbox input { margin: 0; accent-color: var(--dsw-alias-state-business-primary); }
 .codex-settings-hint { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
 .codex-settings-input, .codex-settings-select, .codex-settings-textarea { box-sizing: border-box; width: 100%; padding: 6px 8px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; line-height: 20px; outline: none; }
 .codex-settings-input:focus-visible, .codex-settings-select:focus-visible, .codex-settings-textarea:focus-visible { border-color: var(--dsw-alias-state-business-primary); }

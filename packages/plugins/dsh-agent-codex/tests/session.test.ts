@@ -171,6 +171,7 @@ function makeInstance(overrides: Partial<CodexInstance> = {}): CodexInstance {
     defaultModel: 'gpt-6.2-sol',
     defaultMode: 'default',
     defaultReasoningEfforts: { 'gpt-6.2-sol': 'high' },
+    disableNativeSubagents: true,
     ...overrides,
   }
 }
@@ -309,6 +310,7 @@ describe('Codex session', () => {
       sandbox: 'workspace-write',
     })
     const config = paramsOf(startParams['config'])
+    expect(config).toMatchObject({ agents: { enabled: false }, features: { multi_agent_v2: false } })
     const mcpServers = paramsOf(config['mcp_servers'])
     const dsh = paramsOf(mcpServers['dsh'])
     expect(dsh).toMatchObject({ default_tools_approval_mode: 'approve' })
@@ -582,6 +584,7 @@ describe('Codex session', () => {
     }))
     const server = runtime.server
     const fork = paramsOf(server.requests.find(request => request.method === 'thread/fork')?.params)
+    expect(paramsOf(fork['config'])).toMatchObject({ agents: { enabled: false }, features: { multi_agent_v2: false } })
     expect(fork).toMatchObject({
       threadId: 'parent-thread',
       cwd: '/tmp',
@@ -602,6 +605,7 @@ describe('Codex session', () => {
     }))
     const resumeRequest = paramsOf(resumeRuntime.server.requests.find(request => request.method === 'thread/resume')?.params)
     expect(resumeRequest).toMatchObject({ threadId: 'existing-thread', cwd: '/tmp' })
+    expect(paramsOf(resumeRequest['config'])).toMatchObject({ agents: { enabled: false }, features: { multi_agent_v2: false } })
     expect((await resumed.describe()).config.model).toBe('gpt-6.2-sol')
     expect(readNativeSession({ version: 1, data: { threadId: 't', models: [] } })).toEqual({ threadId: 't', explicitModels: [] })
     expect(readNativeThreadId({ version: 1, data: { threadId: 't', models: [] } })).toBe('t')
@@ -767,6 +771,16 @@ describe('Codex session', () => {
     ])
     server.emit('turn/completed', { threadId: 'thread-1', turn: { id: 'native-1', status: 'completed', error: null } })
     await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
+  })
+
+  it('omits Codex subagent overrides when the instance allows native subagents', async () => {
+    const runtime = new FakeRuntime()
+    const persistence = makePersistence()
+    await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }), makeInstance({ disableNativeSubagents: false }))
+    const startParams = paramsOf(runtime.server.requests.find(request => request.method === 'thread/start')?.params)
+    const config = paramsOf(startParams['config'])
+    expect(config['agents']).toBeUndefined()
+    expect(config['features']).toBeUndefined()
   })
 
   it('rejects invalid launch reasoning before creating a native thread', async () => {

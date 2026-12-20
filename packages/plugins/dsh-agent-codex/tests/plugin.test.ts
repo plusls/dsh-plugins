@@ -71,6 +71,7 @@ function options(overrides: Partial<InstanceOptions> = {}): InstanceOptions {
     defaultModel: 'gpt-6.2-sol',
     defaultMode: 'default',
     defaultReasoningEfforts: { 'gpt-6.2-sol': 'low' },
+    disableNativeSubagents: true,
     ...overrides,
   }
 }

@@ -296,6 +296,7 @@ export function CodexSettings(props: CodexSettingsProps) {
         defaultModel: next.defaultModel,
         defaultMode: next.defaultMode,
         defaultReasoningEfforts: { ...next.defaultReasoningEfforts },
+        disableNativeSubagents: next.disableNativeSubagents,
       },
     }], editor.revision, () => {
       setEditor({ kind: 'none' })
@@ -378,6 +379,8 @@ export function CodexSettings(props: CodexSettingsProps) {
                     : options.defaultModel}</dd>
                   <dt>{t('defaultMode')}</dt>
                   <dd>{options.defaultMode}</dd>
+                  <dt>{t('nativeSubagents')}</dt>
+                  <dd>{options.disableNativeSubagents ? t('nativeSubagentsDisabled') : t('nativeSubagentsCodexDefault')}</dd>
                   <dt>{t('effortOverrides')}</dt>
                   <dd>{summaryEfforts(options, t('none'))}</dd>
                 </dl>
@@ -534,6 +537,14 @@ export function CodexSettings(props: CodexSettingsProps) {
                 {MODE_DEFINITIONS.map(mode => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
               </select>
             </label>
+            <div className='codex-settings-field'>
+              <label className='codex-settings-checkbox'>
+                <input type='checkbox' checked={editor.draft.disableNativeSubagents} disabled={!writable || busy}
+                  onChange={(event) => { patchDraft({ disableNativeSubagents: event.target.checked }) }} />
+                <span className='codex-settings-label'>{t('disableNativeSubagents')}</span>
+              </label>
+              <span className='codex-settings-hint'>{t('disableNativeSubagentsHint')}</span>
+            </div>
             <label className='codex-settings-field'>
               <span className='codex-settings-label'>{t('env')}</span>
               <textarea className='codex-settings-textarea' value={editor.draft.envText} disabled={!writable || busy}

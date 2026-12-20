@@ -145,6 +145,7 @@ function makeInstance(overrides: Partial<CodexInstance> = {}): CodexInstance {
     defaultModel: null,
     defaultMode: 'default',
     defaultReasoningEfforts: {},
+    disableNativeSubagents: true,
     ...overrides,
   }
 }

@@ -21,6 +21,8 @@ export interface InstanceOptions {
   readonly defaultMode: CodexModeId
   /** 按模型 id 覆盖默认推理强度；不存在的键表示沿用模型自身默认档位。 */
   readonly defaultReasoningEfforts: Readonly<Record<string, EffortLevelName>>
+  /** 是否强制屏蔽 Codex 原生 multi-agent/subagent 工具；false 表示沿用 Codex 自身配置。 */
+  readonly disableNativeSubagents: boolean
 }
 
 /** 配置 schema 解析出的实例值。 */
@@ -35,6 +37,7 @@ export interface InstanceConfig {
   readonly defaultModel?: string | null
   readonly defaultMode: CodexModeId
   readonly defaultReasoningEfforts: Readonly<Record<string, EffortLevelName>>
+  readonly disableNativeSubagents: boolean
 }
 
 export interface CodexInstance extends InstanceOptions {
@@ -53,6 +56,7 @@ const commonInstanceFields = {
   defaultModel: nullableNonEmptyString.description('新会话默认模型的具体 id；null 表示按 Codex 配置解析。'),
   defaultMode: modeSchema.description('新会话默认权限模式。'),
   defaultReasoningEfforts: effortsSchema.description('按模型 id 覆盖默认推理强度；没有覆盖的模型沿用模型自身默认档位。'),
+  disableNativeSubagents: Schema.boolean().default(true).description('是否在 Codex 会话配置中强制屏蔽原生 multi-agent/subagent 工具；默认 true，取消勾选则沿用 Codex 自身配置。'),
 }
 
 const defaultConfigDirInstanceSchema = Schema.object({
@@ -94,6 +98,7 @@ const instanceConfigSchema = z.strictObject({
   defaultModel: zodPathSchema.nullable().default(null),
   defaultMode: codexModeIdSchema.default('default'),
   defaultReasoningEfforts: z.record(z.string(), zodEffortLevelSchema).default({}),
+  disableNativeSubagents: z.boolean().default(true),
 }).superRefine((value, context) => {
   if (value.configDir !== null && Object.keys(value.env).some(key => key.toUpperCase() === 'CODEX_HOME')) {
     context.addIssue({ code: 'custom', path: ['configDir'], message: 'configDir conflicts with CODEX_HOME in env' })
@@ -121,6 +126,7 @@ export function resolveInstances(raw: Readonly<Record<string, InstanceConfig>>, 
       defaultModel: value.defaultModel,
       defaultMode: value.defaultMode,
       defaultReasoningEfforts: { ...value.defaultReasoningEfforts },
+      disableNativeSubagents: value.disableNativeSubagents,
     }
   })
 }

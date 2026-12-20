@@ -24,6 +24,7 @@ describe('Codex instance configuration', () => {
           defaultModel: 'gpt-6.2-sol',
           defaultMode: 'plan',
           defaultReasoningEfforts: { 'gpt-6.2-sol': 'high', 'gpt-6-luna': 'low' },
+          disableNativeSubagents: false,
         },
       },
     })
@@ -37,6 +38,7 @@ describe('Codex instance configuration', () => {
         defaultModel: null,
         defaultMode: 'default',
         defaultReasoningEfforts: {},
+        disableNativeSubagents: true,
       },
       {
         id: 'codex-ds',
@@ -47,6 +49,7 @@ describe('Codex instance configuration', () => {
         defaultModel: 'gpt-6.2-sol',
         defaultMode: 'plan',
         defaultReasoningEfforts: { 'gpt-6.2-sol': 'high', 'gpt-6-luna': 'low' },
+        disableNativeSubagents: false,
       },
     ])
   })
@@ -93,6 +96,7 @@ describe('Codex instance configuration', () => {
         defaultModel: '  gpt-6.2-sol  ',
         defaultMode: 'read-only',
         defaultReasoningEfforts: { 'gpt-6.2-sol': 'low' },
+        disableNativeSubagents: false,
       },
     }, '/home/test')
     expect(resolved).toEqual([{
@@ -104,6 +108,7 @@ describe('Codex instance configuration', () => {
       defaultModel: 'gpt-6.2-sol',
       defaultMode: 'read-only',
       defaultReasoningEfforts: { 'gpt-6.2-sol': 'low' },
+      disableNativeSubagents: false,
     }])
   })
 
@@ -115,6 +120,7 @@ describe('Codex instance configuration', () => {
         env: {},
         defaultMode: 'default',
         defaultReasoningEfforts: {},
+        disableNativeSubagents: true,
       },
     }, '/home/test')).toThrow(/invalid Codex instance/)
     expect(resolveInstances({
@@ -124,6 +130,7 @@ describe('Codex instance configuration', () => {
         env: {},
         defaultMode: 'default',
         defaultReasoningEfforts: { 'gpt-6.2-sol': 'low' },
+        disableNativeSubagents: true,
       },
     }, '/home/test')[0]?.defaultModel).toBe('gpt-6.2-sol')
   })
