@@ -24,7 +24,7 @@
 - 仓库根不保存任何本机绝对路径，CI 与别人克隆后可以直接安装。
 - JSON、YAML、Markdown 以及 TypeScript、TSX、MJS 由 Prettier 格式化，YAML 语义规则由 ryl 检查，配置文件分别是 `.prettierrc.json` 和 `.ryl.toml`。
 - 插件的构建配置是 `tsdown.config.ts`，`build` 和 `prepare` 通过 `tsdown --config-loader unrun` 加载，避免 Node 拒绝为 `node_modules` 下的 TypeScript 文件剥离类型而影响从 git 安装时的 `prepare`。
-- 发布使用 Changesets，各包独立版本；需要发版的改动在 PR 中加入 `.changeset` 文件，发版时运行 `pnpm changeset version` 更新版本和 `CHANGELOG.md`。
+- 发布使用 Changesets，各包独立版本；需要发版的改动在 PR 中加入 `.changeset` 文件。合并到 main 后 release workflow 会创建或更新 Version Packages PR，合并该 PR 即发布有新版本的包并生成对应 GitHub Release；本地也可以运行 `pnpm changeset version` 更新版本和 `CHANGELOG.md`。
 
 ## 开发
 

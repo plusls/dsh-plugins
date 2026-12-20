@@ -2,6 +2,11 @@
   "name": "@plusls/dsh-auto-review-default",
   "description": "让新会话默认使用 Auto review（自动审查）权限，由 Host 插件在会话创建时选择，不依赖浏览器。",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/plusls/dsh-plugins.git",
+    "directory": "packages/plugins/dsh-auto-review-default"
+  },
   "type": "module",
   "main": "lib/index.js",
   "exports": {

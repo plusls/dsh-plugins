@@ -2,6 +2,11 @@
   "name": "@plusls/dsh-hidden-plugins",
   "description": "在插件页新增“隐藏插件”标签页，列出声明为默认隐藏的插件与 HIDDEN_BUNDLES 中的可选插件，并可在 Host 允许时开启或关闭。",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/plusls/dsh-plugins.git",
+    "directory": "packages/plugins/dsh-hidden-plugins"
+  },
   "type": "module",
   "main": "lib/index.js",
   "exports": {

@@ -2,6 +2,11 @@
   "name": "@plusls/dsh-agent-claude-code",
   "description": "基于 dsh-agent-hub 把本机 Claude Code 接入为普通 DSH Session 的 harness adapter 插件。",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/plusls/dsh-plugins.git",
+    "directory": "packages/plugins/dsh-agent-claude-code"
+  },
   "type": "module",
   "main": "lib/index.js",
   "exports": {
