@@ -37,11 +37,12 @@
     }
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "tsdown --config-loader unrun",
     "typecheck": "tsc --noEmit",
-    "prepare": "tsdown"
+    "prepare": "tsdown --config-loader unrun"
   },
   "devDependencies": {
-    "tsdown": "catalog:"
+    "tsdown": "catalog:",
+    "unrun": "catalog:"
   }
 }

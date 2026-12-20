@@ -38,9 +38,9 @@
     }
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "tsdown --config-loader unrun",
     "typecheck": "tsc -p tsconfig.host.json && tsc -p tsconfig.client.json",
-    "prepare": "tsdown"
+    "prepare": "tsdown --config-loader unrun"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.0",
@@ -75,6 +75,7 @@
     "@deepseek-ai/dsh-user-approval": "catalog:",
     "@deepseek-ai/dsh-user-questions": "catalog:",
     "@plusls/dsh-agent-hub": "workspace:*",
-    "tsdown": "catalog:"
+    "tsdown": "catalog:",
+    "unrun": "catalog:"
   }
 }
