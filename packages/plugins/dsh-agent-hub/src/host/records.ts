@@ -37,23 +37,31 @@ export { TIMELINE_RECORD }
 const FORGE_WORKTREE_RECORD = 'plugin:client-ui-forge/worktree'
 const WORKTREE_CREATED_RECORD = 'plugin:worktree/created'
 
-const createdWorktreeSchema = z.object({
-  path: z.string().min(1),
-  branch: z.string().min(1),
-  baseCommit: z.string().min(1),
-  repositoryRoot: z.string().min(1),
-}).strict()
+const createdWorktreeSchema = z
+  .object({
+    path: z.string().min(1),
+    branch: z.string().min(1),
+    baseCommit: z.string().min(1),
+    repositoryRoot: z.string().min(1),
+  })
+  .strict()
 
-const forgeWorktreePayloadSchema = z.object({
-  path: z.string().min(1),
-  branch: z.string().min(1),
-  from: z.string().min(1).nullable(),
-  baseCommit: z.string().min(1),
-  repositoryRoot: z.string().min(1),
-}).strict()
+const forgeWorktreePayloadSchema = z
+  .object({
+    path: z.string().min(1),
+    branch: z.string().min(1),
+    from: z.string().min(1).nullable(),
+    baseCommit: z.string().min(1),
+    repositoryRoot: z.string().min(1),
+  })
+  .strict()
 
 const forgeWorktreeRecordSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('request'), from: z.string().min(1).nullable(), name: z.string().min(1).optional() }),
+  z.strictObject({
+    action: z.literal('request'),
+    from: z.string().min(1).nullable(),
+    name: z.string().min(1).optional(),
+  }),
   z.strictObject({ action: z.literal('cancel') }),
   z.strictObject({ action: z.literal('created'), worktree: forgeWorktreePayloadSchema }),
   z.strictObject({ action: z.literal('restoring') }),
@@ -68,15 +76,15 @@ type ForgeWorktreeRecordPayload =
   | PendingForgeWorktreeRequest
   | { readonly action: 'cancel' }
   | {
-    readonly action: 'created'
-    readonly worktree: {
-      readonly path: string
-      readonly branch: string
-      readonly from: string | null
-      readonly baseCommit: string
-      readonly repositoryRoot: string
+      readonly action: 'created'
+      readonly worktree: {
+        readonly path: string
+        readonly branch: string
+        readonly from: string | null
+        readonly baseCommit: string
+        readonly repositoryRoot: string
+      }
     }
-  }
   | { readonly action: 'restoring' }
   | { readonly action: 'restored' }
 
@@ -97,8 +105,10 @@ function recordSubject(type: string, seq: number): string {
   return 'malformed ' + type + ' record at seq ' + String(seq)
 }
 
-function recordsOf(events: readonly SessionEvent[]): { type: string; seq: number; time: number; data: unknown }[] {
-  return events.flatMap(event => {
+function recordsOf(
+  events: readonly SessionEvent[],
+): { type: string; seq: number; time: number; data: unknown }[] {
+  return events.flatMap((event) => {
     const record = pluginRecordOf(event)
     return record === undefined
       ? []
@@ -106,7 +116,11 @@ function recordsOf(events: readonly SessionEvent[]): { type: string; seq: number
   })
 }
 
-function validateToolResultMatchesCall(call: ExternalToolCall, result: ExternalToolResult, subject: string): void {
+function validateToolResultMatchesCall(
+  call: ExternalToolCall,
+  result: ExternalToolResult,
+  subject: string,
+): void {
   if (!externalToolResultMatchesCall(call, result)) {
     throw new Error(subject + ': external tool result kind or version does not match its call')
   }
@@ -150,7 +164,10 @@ function foldTimelineRecords(events: readonly SessionEvent[]): TimelineRecordEnt
       if (previous === undefined || previous.record.type !== 'adapter_custom') {
         throw new Error(subject + ': adapter timeline entry conflicts with another entry')
       }
-      if (previous.record.kind !== parsed.kind || previous.record.kindVersion !== parsed.kindVersion) {
+      if (
+        previous.record.kind !== parsed.kind ||
+        previous.record.kindVersion !== parsed.kindVersion
+      ) {
         throw new Error(subject + ': adapter timeline kind or version changed for the same id')
       }
       entries[position] = { seq: record.seq, time: record.time, record: parsed }
@@ -162,7 +179,11 @@ function foldTimelineRecords(events: readonly SessionEvent[]): TimelineRecordEnt
   return entries
 }
 
-function settleResultForCall(call: ExternalToolCallTimelineRecord, outcome: ExternalToolOutcome, subject: string): ExternalToolResult {
+function settleResultForCall(
+  call: ExternalToolCallTimelineRecord,
+  outcome: ExternalToolOutcome,
+  subject: string,
+): ExternalToolResult {
   let payload: unknown
   if (call.kind === 'adapter_custom') {
     payload = {
@@ -183,7 +204,10 @@ function settleResultForCall(call: ExternalToolCallTimelineRecord, outcome: Exte
 export class HubRecords {
   private readonly timelineRecords = new Map<string, TimelineRecord>()
 
-  constructor(private readonly session: Session, events: readonly SessionEvent[]) {
+  constructor(
+    private readonly session: Session,
+    events: readonly SessionEvent[],
+  ) {
     for (const entry of foldTimelineRecords(events)) {
       this.timelineRecords.set(timelineRecordKey(entry.record), entry.record)
     }
@@ -200,8 +224,10 @@ export class HubRecords {
       }
     } else if (parsed.type === 'external-tool-result') {
       if (previous === undefined) throw new Error(subject + ': external tool result has no call')
-      if (previous.type === 'external-tool-result') throw new Error(subject + ': external tool already finished')
-      if (previous.type !== 'external-tool-call') throw new Error(subject + ': external tool result has no call')
+      if (previous.type === 'external-tool-result')
+        throw new Error(subject + ': external tool already finished')
+      if (previous.type !== 'external-tool-call')
+        throw new Error(subject + ': external tool result has no call')
       validateToolResultMatchesCall(previous, parsed, subject)
     } else if (previous !== undefined) {
       if (previous.type !== 'adapter_custom') {
@@ -220,11 +246,15 @@ export class HubRecords {
   writeExternalToolCall(call: ExternalToolCall): number {
     const subject = recordSubject(TIMELINE_RECORD, this.session.seq)
     const parsed = parseSchema(externalToolCallSchema, call, subject)
-    const record = parseSchema(timelineRecordSchema, {
-      timelineVersion: 1,
-      type: 'external-tool-call',
-      ...parsed,
-    }, subject)
+    const record = parseSchema(
+      timelineRecordSchema,
+      {
+        timelineVersion: 1,
+        type: 'external-tool-call',
+        ...parsed,
+      },
+      subject,
+    )
     return this.writeTimeline(record)
   }
 
@@ -232,22 +262,30 @@ export class HubRecords {
   writeExternalToolResult(result: ExternalToolResult): number {
     const subject = recordSubject(TIMELINE_RECORD, this.session.seq)
     const parsed = parseSchema(externalToolResultSchema, result, subject)
-    const record = parseSchema(timelineRecordSchema, {
-      timelineVersion: 1,
-      type: 'external-tool-result',
-      ...parsed,
-    }, subject)
+    const record = parseSchema(
+      timelineRecordSchema,
+      {
+        timelineVersion: 1,
+        type: 'external-tool-result',
+        ...parsed,
+      },
+      subject,
+    )
     return this.writeTimeline(record)
   }
 
   /** 结束所有尚未收到结果的调用，避免 turn 关闭后界面仍显示运行中。 */
-  settleOpenExternalTools(settlement: { readonly status: 'cancelled' } | { readonly status: 'failed'; readonly error: string }): void {
+  settleOpenExternalTools(
+    settlement:
+      { readonly status: 'cancelled' } | { readonly status: 'failed'; readonly error: string },
+  ): void {
     const subject = recordSubject(TIMELINE_RECORD, this.session.seq)
     for (const record of this.timelineRecords.values()) {
       if (record.type !== 'external-tool-call') continue
-      const outcome: ExternalToolOutcome = settlement.status === 'cancelled'
-        ? { status: 'cancelled', output: null, error: null, truncated: false }
-        : { status: 'failed', output: null, error: settlement.error, truncated: false }
+      const outcome: ExternalToolOutcome =
+        settlement.status === 'cancelled'
+          ? { status: 'cancelled', output: null, error: null, truncated: false }
+          : { status: 'failed', output: null, error: settlement.error, truncated: false }
       this.writeExternalToolResult(settleResultForCall(record, outcome, subject))
     }
   }
@@ -257,7 +295,9 @@ export class HubRecords {
  * 折叠仍有效的 Forge 工作树请求，用于首轮绑定判定：turn/start 之后不再接受新的 request/cancel，
  * 但已经存在的未决请求在首轮内仍然算未决，不能因为 locked 就当作没有请求。
  */
-export function openForgeWorktreeRequestOf(events: readonly SessionEvent[]): PendingForgeWorktreeRequest | undefined {
+export function openForgeWorktreeRequestOf(
+  events: readonly SessionEvent[],
+): PendingForgeWorktreeRequest | undefined {
   let request: PendingForgeWorktreeRequest | undefined
   let created = false
   let locked = false
@@ -284,9 +324,10 @@ export function openForgeWorktreeRequestOf(events: readonly SessionEvent[]): Pen
     switch (data.action) {
       case 'request':
         if (locked || created) break
-        request = data.name === undefined
-          ? { action: 'request', from: data.from }
-          : { action: 'request', from: data.from, name: data.name }
+        request =
+          data.name === undefined
+            ? { action: 'request', from: data.from }
+            : { action: 'request', from: data.from, name: data.name }
         break
       case 'cancel':
         if (!locked && !created && request !== undefined) request = undefined
@@ -307,13 +348,18 @@ export function hasOpenForgeWorktreeRequest(events: readonly SessionEvent[]): bo
 }
 
 /** 把草稿首条消息携带的 Forge 请求写入新会话；记录格式只由本模块维护。 */
-export function appendForgeWorktreeRequest(session: Session, request: PendingForgeWorktreeRequest): void {
+export function appendForgeWorktreeRequest(
+  session: Session,
+  request: PendingForgeWorktreeRequest,
+): void {
   appendPluginRecord(session, FORGE_WORKTREE_RECORD, request)
 }
 
 /** 按稳定身份折叠 append-only timeline record；view.seq/time 指向该身份最新记录。 */
 export function timelineOf(events: readonly SessionEvent[]): TimelineViewEntry[] {
-  return foldTimelineRecords(events).map(entry => parseSchema(timelineViewEntrySchema, entry, recordSubject(TIMELINE_RECORD, entry.seq)))
+  return foldTimelineRecords(events).map((entry) =>
+    parseSchema(timelineViewEntrySchema, entry, recordSubject(TIMELINE_RECORD, entry.seq)),
+  )
 }
 
 export interface ExternalToolRecordView {

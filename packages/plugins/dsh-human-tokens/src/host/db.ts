@@ -150,11 +150,17 @@ function readVersion(db: DatabaseSync): number {
 }
 
 function versionTooHigh(version: number, target: number): Error {
-  return new Error(`human-tokens: 数据库结构版本 ${version} 高于当前插件支持的 ${target}，请升级插件；如需回到旧版本请先恢复备份`)
+  return new Error(
+    `human-tokens: 数据库结构版本 ${version} 高于当前插件支持的 ${target}，请升级插件；如需回到旧版本请先恢复备份`,
+  )
 }
 
 function rollbackQuietly(db: DatabaseSync): void {
-  try { db.exec('ROLLBACK') } catch { /* 事务可能已被 SQLite 自动回滚 */ }
+  try {
+    db.exec('ROLLBACK')
+  } catch {
+    /* 事务可能已被 SQLite 自动回滚 */
+  }
 }
 
 /** 等待若干毫秒。openDatabase 是同步接口，这里只能用阻塞等待。 */
@@ -199,7 +205,9 @@ function enableWal(db: DatabaseSync): void {
 function validateMigrations(migrations: readonly Migration[]): void {
   for (const [index, migration] of migrations.entries()) {
     if (migration.version !== BASELINE_VERSION + 1 + index) {
-      throw new Error(`human-tokens: 迁移版本必须从 ${BASELINE_VERSION + 1} 开始连续递增，第 ${index + 1} 条是 ${migration.version}`)
+      throw new Error(
+        `human-tokens: 迁移版本必须从 ${BASELINE_VERSION + 1} 开始连续递增，第 ${index + 1} 条是 ${migration.version}`,
+      )
     }
   }
 }
@@ -226,7 +234,9 @@ function initializeStructure(db: DatabaseSync): void {
       const version = readVersion(db)
       if (version > target) throw versionTooHigh(version, target)
       if (version < BASELINE_VERSION) {
-        throw new Error(`human-tokens: 数据库结构版本 ${version} 低于基线 ${BASELINE_VERSION}，库已损坏`)
+        throw new Error(
+          `human-tokens: 数据库结构版本 ${version} 低于基线 ${BASELINE_VERSION}，库已损坏`,
+        )
       }
     } else {
       db.exec(SCHEMA)
@@ -246,7 +256,10 @@ function initializeStructure(db: DatabaseSync): void {
  * @param db - 已初始化结构标记的连接。
  * @param migrations - 迁移列表，测试可以换成自定义迁移。
  */
-export function applyMigrations(db: DatabaseSync, migrations: readonly Migration[] = MIGRATIONS): void {
+export function applyMigrations(
+  db: DatabaseSync,
+  migrations: readonly Migration[] = MIGRATIONS,
+): void {
   validateMigrations(migrations)
   if (readAppId(db) !== STRUCTURE_APPLICATION_ID) {
     throw new Error('human-tokens: 数据库尚未初始化结构标记')
@@ -256,7 +269,9 @@ export function applyMigrations(db: DatabaseSync, migrations: readonly Migration
     try {
       db.exec('BEGIN IMMEDIATE')
     } catch (error) {
-      throw new Error(`human-tokens: 迁移 ${migration.version}（${migration.name}）无法开始事务`, { cause: error })
+      throw new Error(`human-tokens: 迁移 ${migration.version}（${migration.name}）无法开始事务`, {
+        cause: error,
+      })
     }
     let pending = false
     try {
@@ -266,7 +281,9 @@ export function applyMigrations(db: DatabaseSync, migrations: readonly Migration
       const version = readVersion(db)
       if (version > target) throw versionTooHigh(version, target)
       if (version < BASELINE_VERSION) {
-        throw new Error(`human-tokens: 数据库结构版本 ${version} 低于基线 ${BASELINE_VERSION}，库已损坏`)
+        throw new Error(
+          `human-tokens: 数据库结构版本 ${version} 低于基线 ${BASELINE_VERSION}，库已损坏`,
+        )
       }
       pending = version < migration.version
     } catch (error) {
@@ -283,7 +300,10 @@ export function applyMigrations(db: DatabaseSync, migrations: readonly Migration
       db.exec('COMMIT')
     } catch (error) {
       rollbackQuietly(db)
-      throw new Error(`human-tokens: 迁移 ${migration.version}（${migration.name}）失败，数据库保持旧版本`, { cause: error })
+      throw new Error(
+        `human-tokens: 迁移 ${migration.version}（${migration.name}）失败，数据库保持旧版本`,
+        { cause: error },
+      )
     }
   }
 }

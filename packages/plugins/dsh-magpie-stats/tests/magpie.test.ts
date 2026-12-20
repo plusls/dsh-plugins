@@ -16,7 +16,10 @@ function urlOf(input: RequestInfo | URL): string {
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
 }
 
 describe('maskAccount', () => {
@@ -30,15 +33,16 @@ describe('maskAccount', () => {
 
 describe('trimWindow', () => {
   it('prefers magpie remaining and falls back to 100 - used', () => {
-    expect(trimWindow({ name: '7 days', used: 3, remaining: 97, resetsAt: '2026-12-10T16:48:40+08:00' }))
-      .toEqual({
-        name: '7 days',
-        remaining: 97,
-        resetsAt: '2026-12-10T16:48:40+08:00',
-        display: null,
-        unlimited: false,
-        text: false,
-      })
+    expect(
+      trimWindow({ name: '7 days', used: 3, remaining: 97, resetsAt: '2026-12-10T16:48:40+08:00' }),
+    ).toEqual({
+      name: '7 days',
+      remaining: 97,
+      resetsAt: '2026-12-10T16:48:40+08:00',
+      display: null,
+      unlimited: false,
+      text: false,
+    })
     expect(trimWindow({ name: '5 hours', used: 120 })?.remaining).toBe(0)
     expect(trimWindow({ name: '不限', unlimited: true })?.unlimited).toBe(true)
     expect(trimWindow({ name: '积分', text: true, display: '1,234' })?.text).toBe(true)
@@ -84,7 +88,7 @@ describe('trimQuotas', () => {
       { provider: 'p', name: 'P', error: 'provider timeout' },
       { provider: 'q', name: 'Q', readError: 'needs access key' },
     ])
-    expect(cards.map(card => card.error)).toEqual(['provider timeout', 'needs access key'])
+    expect(cards.map((card) => card.error)).toEqual(['provider timeout', 'needs access key'])
   })
 
   it('accepts an empty card list and rejects an unusable payload', () => {
@@ -113,21 +117,38 @@ describe('trimUsage', () => {
         null,
       ],
     })
-    expect(days.map(day => day.time)).toEqual(['2026-12-05T00:00:00+08:00', '2026-12-06T00:00:00+08:00'])
+    expect(days.map((day) => day.time)).toEqual([
+      '2026-12-05T00:00:00+08:00',
+      '2026-12-06T00:00:00+08:00',
+    ])
     expect(days[0]).toMatchObject({ calls: 0, input: 4, output: 0, cacheRead: 0 })
-    expect(days[1]).toMatchObject({ calls: 3, input: 10, output: 2, cacheRead: 100, cacheWrite: 5, cost: 0.25 })
+    expect(days[1]).toMatchObject({
+      calls: 3,
+      input: 10,
+      output: 2,
+      cacheRead: 100,
+      cacheWrite: 5,
+      cost: 0.25,
+    })
   })
 
   it('fails when the series is missing or malformed', () => {
     expect(() => trimUsage({})).toThrow('series')
     expect(() => trimUsage(null)).toThrow()
-    expect(() => trimUsage({ series: [{ time: '2026-12-06T00:00:00+08:00', input: 'ten' }] })).toThrow('input')
+    expect(() =>
+      trimUsage({ series: [{ time: '2026-12-06T00:00:00+08:00', input: 'ten' }] }),
+    ).toThrow('input')
   })
 })
 
 describe('collectSnapshot', () => {
-  const okQuotas = { data: [{ provider: 'codex', name: 'ChatGPT', windows: [{ name: '7 days', used: 3 }] }] }
-  const okUsage = { series: [{ time: '2026-12-06T00:00:00+08:00', input: 10, output: 2 }], by: { provider: [] } }
+  const okQuotas = {
+    data: [{ provider: 'codex', name: 'ChatGPT', windows: [{ name: '7 days', used: 3 }] }],
+  }
+  const okUsage = {
+    series: [{ time: '2026-12-06T00:00:00+08:00', input: 10, output: 2 }],
+    by: { provider: [] },
+  }
 
   it('reads both endpoints with the gateway key and browser time zone', async () => {
     const calls: Array<{ url: string; headers: Headers }> = []
@@ -136,11 +157,14 @@ describe('collectSnapshot', () => {
       calls.push({ url, headers: new Headers(init?.headers) })
       return url.includes('/quotas') ? jsonResponse(okQuotas) : jsonResponse(okUsage)
     }) as typeof fetch
-    const snapshot = await collectSnapshot({
-      baseUrl: 'http://127.0.0.1:3425/',
-      keyRef: 'DS_API_KEY',
-      fresh: false,
-    }, { resolveKey: async () => 'magkey', fetchImpl, now: () => 1_800_000_000_000 })
+    const snapshot = await collectSnapshot(
+      {
+        baseUrl: 'http://127.0.0.1:3425/',
+        keyRef: 'DS_API_KEY',
+        fresh: false,
+      },
+      { resolveKey: async () => 'magkey', fetchImpl, now: () => 1_800_000_000_000 },
+    )
     expect(snapshot.fetchedAt).toBe(new Date(1_800_000_000_000).toISOString())
     expect(snapshot.quotaError).toBeNull()
     expect(snapshot.usageError).toBeNull()
@@ -148,8 +172,8 @@ describe('collectSnapshot', () => {
     expect(snapshot.usage?.days[0]).toMatchObject({ input: 10, output: 2 })
     expect(calls).toHaveLength(2)
     for (const call of calls) expect(call.headers.get('authorization')).toBe('Bearer magkey')
-    const quotaCall = calls.find(call => call.url.includes('/quotas'))
-    const usageCall = calls.find(call => call.url.includes('/usage'))
+    const quotaCall = calls.find((call) => call.url.includes('/quotas'))
+    const usageCall = calls.find((call) => call.url.includes('/usage'))
     expect(quotaCall?.url).toBe('http://127.0.0.1:3425/v1/magpie/quotas?kept=1')
     expect(usageCall?.url).toBe('http://127.0.0.1:3425/v1/magpie/usage/requests?period=30d&limit=1')
   })
@@ -164,11 +188,14 @@ describe('collectSnapshot', () => {
       }
       return jsonResponse(okUsage)
     }) as typeof fetch
-    const snapshot = await collectSnapshot({
-      baseUrl: 'http://127.0.0.1:3425',
-      keyRef: 'DS_API_KEY',
-      fresh: true,
-    }, { resolveKey: async () => 'magkey', fetchImpl })
+    const snapshot = await collectSnapshot(
+      {
+        baseUrl: 'http://127.0.0.1:3425',
+        keyRef: 'DS_API_KEY',
+        fresh: true,
+      },
+      { resolveKey: async () => 'magkey', fetchImpl },
+    )
     expect(quotaUrl).toBe('http://127.0.0.1:3425/v1/magpie/quotas')
     expect(snapshot.quotas).toBeNull()
     expect(snapshot.quotaError).toContain('403')
@@ -181,11 +208,14 @@ describe('collectSnapshot', () => {
       const url = urlOf(input)
       return url.includes('/quotas') ? jsonResponse(okQuotas) : jsonResponse({ object: 'list' })
     }) as typeof fetch
-    const snapshot = await collectSnapshot({
-      baseUrl: 'http://127.0.0.1:3425',
-      keyRef: 'DS_API_KEY',
-      fresh: false,
-    }, { resolveKey: async () => 'magkey', fetchImpl })
+    const snapshot = await collectSnapshot(
+      {
+        baseUrl: 'http://127.0.0.1:3425',
+        keyRef: 'DS_API_KEY',
+        fresh: false,
+      },
+      { resolveKey: async () => 'magkey', fetchImpl },
+    )
     expect(snapshot.quotaError).toBeNull()
     expect(snapshot.quotas?.cards).toHaveLength(1)
     expect(snapshot.usage).toBeNull()
@@ -197,11 +227,14 @@ describe('collectSnapshot', () => {
       const url = urlOf(input)
       return url.includes('/quotas') ? jsonResponse({ object: 'list' }) : jsonResponse(okUsage)
     }) as typeof fetch
-    const snapshot = await collectSnapshot({
-      baseUrl: 'http://127.0.0.1:3425',
-      keyRef: 'DS_API_KEY',
-      fresh: false,
-    }, { resolveKey: async () => 'magkey', fetchImpl })
+    const snapshot = await collectSnapshot(
+      {
+        baseUrl: 'http://127.0.0.1:3425',
+        keyRef: 'DS_API_KEY',
+        fresh: false,
+      },
+      { resolveKey: async () => 'magkey', fetchImpl },
+    )
     expect(snapshot.quotas).toBeNull()
     expect(snapshot.quotaError).toContain('卡片数组')
     expect(snapshot.usageError).toBeNull()
@@ -209,13 +242,19 @@ describe('collectSnapshot', () => {
   })
 
   it('returns the credential error for both halves', async () => {
-    const snapshot = await collectSnapshot({
-      baseUrl: 'http://127.0.0.1:3425',
-      keyRef: 'DS_API_KEY',
-      fresh: false,
-    }, { resolveKey: async () => '', fetchImpl: async () => {
-      throw new Error('must not be called')
-    } })
+    const snapshot = await collectSnapshot(
+      {
+        baseUrl: 'http://127.0.0.1:3425',
+        keyRef: 'DS_API_KEY',
+        fresh: false,
+      },
+      {
+        resolveKey: async () => '',
+        fetchImpl: async () => {
+          throw new Error('must not be called')
+        },
+      },
+    )
     expect(snapshot.quotas).toBeNull()
     expect(snapshot.usage).toBeNull()
     expect(snapshot.quotaError).toContain('DS_API_KEY')
@@ -223,16 +262,19 @@ describe('collectSnapshot', () => {
   })
 
   it('reports an unreachable gateway without throwing', async () => {
-    const snapshot = await collectSnapshot({
-      baseUrl: 'http://127.0.0.1:3425',
-      keyRef: 'DS_API_KEY',
-      fresh: false,
-    }, {
-      resolveKey: async () => 'k',
-      fetchImpl: async () => {
-        throw new TypeError('fetch failed')
+    const snapshot = await collectSnapshot(
+      {
+        baseUrl: 'http://127.0.0.1:3425',
+        keyRef: 'DS_API_KEY',
+        fresh: false,
       },
-    })
+      {
+        resolveKey: async () => 'k',
+        fetchImpl: async () => {
+          throw new TypeError('fetch failed')
+        },
+      },
+    )
     expect(snapshot.quotaError).toBe('连不上 magpie 网关')
     expect(snapshot.usageError).toBe('连不上 magpie 网关')
   })
@@ -240,17 +282,32 @@ describe('collectSnapshot', () => {
 
 describe('provider usage', () => {
   it('orders provider choices by token use', () => {
-    expect(providerChoices({ providers: [{ id: 'b', name: 'Bee' }, { id: 'a', name: 'Ay' }, { id: 'c', name: 'Cee' }], by: { provider: [
-      { id: 'b', input: 1, output: 1, cache_read: 100, cache_write: 0 },
-      { id: 'a', input: 10, output: 5, cache_read: 0, cache_write: 0 },
-      { id: 'c', input: 0, output: 0, cache_read: 0, cache_write: 0 },
-    ] } })).toEqual([
+    expect(
+      providerChoices({
+        providers: [
+          { id: 'b', name: 'Bee' },
+          { id: 'a', name: 'Ay' },
+          { id: 'c', name: 'Cee' },
+        ],
+        by: {
+          provider: [
+            { id: 'b', input: 1, output: 1, cache_read: 100, cache_write: 0 },
+            { id: 'a', input: 10, output: 5, cache_read: 0, cache_write: 0 },
+            { id: 'c', input: 0, output: 0, cache_read: 0, cache_write: 0 },
+          ],
+        },
+      }),
+    ).toEqual([
       { provider: 'b', name: 'Bee', tokens: 102 },
       { provider: 'a', name: 'Ay', tokens: 15 },
       { provider: 'c', name: 'Cee', tokens: 0 },
     ])
     expect(() => providerChoices({})).toThrow('by.provider')
-    expect(() => providerChoices({ by: { provider: [{ id: 'a', input: 'bad', output: 0, cache_read: 0, cache_write: 0 }] } })).toThrow('input')
+    expect(() =>
+      providerChoices({
+        by: { provider: [{ id: 'a', input: 'bad', output: 0, cache_read: 0, cache_write: 0 }] },
+      }),
+    ).toThrow('input')
     expect(() => providerChoices({ by: { provider: [{ input: 1, output: 1 }] } })).toThrow('id')
   })
 
@@ -262,13 +319,15 @@ describe('provider usage', () => {
         id: 'p' + String(index),
         name: 'Provider ' + String(index),
       })),
-      by: { provider: Array.from({ length: MAX_PROVIDER_CHARTS + 1 }, (_, index) => ({
-        id: 'p' + String(index),
-        input: (MAX_PROVIDER_CHARTS + 1 - index) * 10,
-        output: 0,
-        cache_read: 0,
-        cache_write: 0,
-      })) },
+      by: {
+        provider: Array.from({ length: MAX_PROVIDER_CHARTS + 1 }, (_, index) => ({
+          id: 'p' + String(index),
+          input: (MAX_PROVIDER_CHARTS + 1 - index) * 10,
+          output: 0,
+          cache_read: 0,
+          cache_write: 0,
+        })),
+      },
     }
     const fetchImpl = (async (input: RequestInfo | URL) => {
       const url = urlOf(input)
@@ -278,22 +337,29 @@ describe('provider usage', () => {
         const provider = new URL(url).searchParams.get('provider')
         if (provider === null) return jsonResponse(summary)
         return jsonResponse({
-          series: [{ time: '2026-12-06T00:00:00+08:00', input: provider === 'p0' ? 7 : 1, output: 2 }],
+          series: [
+            { time: '2026-12-06T00:00:00+08:00', input: provider === 'p0' ? 7 : 1, output: 2 },
+          ],
         })
       }
       return jsonResponse(summary)
     }) as typeof fetch
-    const snapshot = await collectSnapshot({
-      baseUrl: 'http://gateway.test',
-      keyRef: 'MAGPIE_KEY',
-      fresh: false,
-    }, { resolveKey: async () => 'magkey', fetchImpl })
+    const snapshot = await collectSnapshot(
+      {
+        baseUrl: 'http://gateway.test',
+        keyRef: 'MAGPIE_KEY',
+        fresh: false,
+      },
+      { resolveKey: async () => 'magkey', fetchImpl },
+    )
     expect(snapshot.usageError).toBeNull()
     expect(snapshot.usage?.providers).toHaveLength(MAX_PROVIDER_CHARTS)
     expect(snapshot.usage?.providers[0]).toMatchObject({ provider: 'p0', name: 'Provider 0' })
     expect(snapshot.usage?.providers[0]?.days[0]).toMatchObject({ input: 7, output: 2 })
     expect(snapshot.usage?.providerError).toBeNull()
-    const providerRequests = requested.filter(url => url.includes('/usage/requests') && url.includes('provider='))
+    const providerRequests = requested.filter(
+      (url) => url.includes('/usage/requests') && url.includes('provider='),
+    )
     expect(providerRequests).toHaveLength(MAX_PROVIDER_CHARTS)
     for (const providerRequest of providerRequests) {
       expect(providerRequest).toContain('provider=')
@@ -304,11 +370,16 @@ describe('provider usage', () => {
   it('keeps the global series when one provider chart fails', async () => {
     const summary = {
       series: [{ time: '2026-12-06T00:00:00+08:00', input: 5, output: 1 }],
-      providers: [{ id: 'ok', name: 'Ok' }, { id: 'bad', name: 'Bad' }],
-      by: { provider: [
-        { id: 'ok', input: 4, output: 1, cache_read: 0, cache_write: 0 },
-        { id: 'bad', input: 3, output: 1, cache_read: 0, cache_write: 0 },
-      ] },
+      providers: [
+        { id: 'ok', name: 'Ok' },
+        { id: 'bad', name: 'Bad' },
+      ],
+      by: {
+        provider: [
+          { id: 'ok', input: 4, output: 1, cache_read: 0, cache_write: 0 },
+          { id: 'bad', input: 3, output: 1, cache_read: 0, cache_write: 0 },
+        ],
+      },
     }
     const fetchImpl = (async (input: RequestInfo | URL) => {
       const url = urlOf(input)
@@ -322,13 +393,16 @@ describe('provider usage', () => {
       }
       return jsonResponse(summary)
     }) as typeof fetch
-    const snapshot = await collectSnapshot({
-      baseUrl: 'http://gateway.test',
-      keyRef: 'MAGPIE_KEY',
-      fresh: false,
-    }, { resolveKey: async () => 'magkey', fetchImpl })
+    const snapshot = await collectSnapshot(
+      {
+        baseUrl: 'http://gateway.test',
+        keyRef: 'MAGPIE_KEY',
+        fresh: false,
+      },
+      { resolveKey: async () => 'magkey', fetchImpl },
+    )
     expect(snapshot.usage?.days).toHaveLength(1)
-    expect(snapshot.usage?.providers.map(provider => provider.provider)).toEqual(['ok'])
+    expect(snapshot.usage?.providers.map((provider) => provider.provider)).toEqual(['ok'])
     expect(snapshot.usage?.providerError).toContain('Bad')
   })
 })
@@ -346,15 +420,20 @@ describe('provider response validation', () => {
             by: { provider: [{ id: 'p', input: 4, output: 1, cache_read: 0, cache_write: 0 }] },
           })
         }
-        return jsonResponse({ series: [{ time: '2026-12-06T00:00:00+08:00', input: 'bad', output: 1 }] })
+        return jsonResponse({
+          series: [{ time: '2026-12-06T00:00:00+08:00', input: 'bad', output: 1 }],
+        })
       }
       return jsonResponse({})
     }) as typeof fetch
-    const snapshot = await collectSnapshot({
-      baseUrl: 'http://gateway.test',
-      keyRef: 'MAGPIE_KEY',
-      fresh: false,
-    }, { resolveKey: async () => 'magkey', fetchImpl })
+    const snapshot = await collectSnapshot(
+      {
+        baseUrl: 'http://gateway.test',
+        keyRef: 'MAGPIE_KEY',
+        fresh: false,
+      },
+      { resolveKey: async () => 'magkey', fetchImpl },
+    )
     expect(snapshot.usage?.days).toHaveLength(1)
     expect(snapshot.usage?.providers).toEqual([])
     expect(snapshot.usage?.providerError).toContain('P')

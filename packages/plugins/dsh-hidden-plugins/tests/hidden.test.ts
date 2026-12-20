@@ -25,7 +25,7 @@ describe('hiddenBundles', () => {
       bundle('alpha', { listedByDefault: false, enabled: true, version: '1.2.0' }),
       bundle('platform', { listedByDefault: false, error: { code: 'unsupported-platform' } }),
     ])
-    expect(items.map(item => item.name)).toEqual(['alpha', 'zeta'])
+    expect(items.map((item) => item.name)).toEqual(['alpha', 'zeta'])
     expect(items[0]).toMatchObject({ enabled: true, version: '1.2.0' })
     expect(items[1]?.meta).toEqual({ title: 'Zeta' })
   })
@@ -41,8 +41,10 @@ describe('hiddenBundles', () => {
       bundle(core, { optional: false }),
       bundle('not-in-hidden-bundles'),
     ])
-    expect(items.map(item => item.name).toSorted()).toEqual([optional, readOnly].toSorted())
-    expect(items.find(item => item.name === readOnly)).toMatchObject({ readOnlyReason: 'management-required' })
+    expect(items.map((item) => item.name).toSorted()).toEqual([optional, readOnly].toSorted())
+    expect(items.find((item) => item.name === readOnly)).toMatchObject({
+      readOnlyReason: 'management-required',
+    })
   })
 })
 
@@ -63,7 +65,11 @@ describe('canToggle', () => {
   })
   it('allows a hidden off bundle, refuses an unavailable one, and still allows switching an enabled fault off', () => {
     expect(canToggle(hidden, false, true)).toBe(true)
-    expect(canToggle({ ...hidden, error: { code: 'unsupported-platform' } }, false, true)).toBe(false)
-    expect(canToggle({ ...hidden, enabled: true, error: { code: 'operation-error' } }, false, true)).toBe(true)
+    expect(canToggle({ ...hidden, error: { code: 'unsupported-platform' } }, false, true)).toBe(
+      false,
+    )
+    expect(
+      canToggle({ ...hidden, enabled: true, error: { code: 'operation-error' } }, false, true),
+    ).toBe(true)
   })
 })

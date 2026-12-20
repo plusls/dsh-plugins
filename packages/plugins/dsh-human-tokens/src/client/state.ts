@@ -12,9 +12,16 @@ import { dayKeyOf } from './time.ts'
 
 /** 空的一天，Host 还没返回数据时使用。 */
 const EMPTY_DAY: DayStats = {
-  readChars: 0, completedChars: 0, rereadChars: 0, typedChars: 0,
-  activeReadMs: 0, activeRereadMs: 0, activeTypingMs: 0,
-  messages: 0, revisits: 0, switches: 0,
+  readChars: 0,
+  completedChars: 0,
+  rereadChars: 0,
+  typedChars: 0,
+  activeReadMs: 0,
+  activeRereadMs: 0,
+  activeTypingMs: 0,
+  messages: 0,
+  revisits: 0,
+  switches: 0,
 }
 
 /** 空汇总。 */
@@ -63,16 +70,22 @@ export function createHumanTokensStore(): HumanTokensStore {
 
   return {
     getSnapshot: () => snapshot,
-    subscribe: listener => {
+    subscribe: (listener) => {
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      return () => {
+        listeners.delete(listener)
+      }
     },
-    setStats: stats => { publish({ ...snapshot, stats, connected: true }) },
-    setConnected: connected => {
+    setStats: (stats) => {
+      publish({ ...snapshot, stats, connected: true })
+    },
+    setConnected: (connected) => {
       if (snapshot.connected === connected) return
       publish({ ...snapshot, connected })
     },
-    toggle: open => { publish({ ...snapshot, open: open ?? !snapshot.open }) },
+    toggle: (open) => {
+      publish({ ...snapshot, open: open ?? !snapshot.open })
+    },
   }
 }
 

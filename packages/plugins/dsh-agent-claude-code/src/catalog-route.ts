@@ -55,6 +55,7 @@ export function parseCatalogQueryResult(value: unknown): ClaudeCatalogQueryResul
     })
   }
   const defaultModel = value['defaultModel']
-  if (defaultModel !== null && (typeof defaultModel !== 'string' || defaultModel.length === 0)) return undefined
+  if (defaultModel !== null && (typeof defaultModel !== 'string' || defaultModel.length === 0))
+    return undefined
   return { models, defaultModel }
 }

@@ -16,17 +16,21 @@ function reviewOptions(): GenerateOptions {
 describe('resolveReviewerRoute', () => {
   it('treats an empty configuration as disabled', () => {
     expect(resolveReviewerRoute({ provider: '', model: '', reasoningEffort: '' })).toBeUndefined()
-    expect(resolveReviewerRoute({ provider: '  ', model: ' ', reasoningEffort: '' })).toBeUndefined()
+    expect(
+      resolveReviewerRoute({ provider: '  ', model: ' ', reasoningEffort: '' }),
+    ).toBeUndefined()
   })
 
   it('trims the configured values', () => {
-    expect(resolveReviewerRoute({ provider: ' review ', model: ' model ', reasoningEffort: ' high ' }))
-      .toEqual({ provider: 'review', model: 'model', reasoningEffort: 'high' })
+    expect(
+      resolveReviewerRoute({ provider: ' review ', model: ' model ', reasoningEffort: ' high ' }),
+    ).toEqual({ provider: 'review', model: 'model', reasoningEffort: 'high' })
   })
 
   it('omits the effort when it is not configured', () => {
-    expect(resolveReviewerRoute({ provider: 'review', model: 'model', reasoningEffort: '' }))
-      .toEqual({ provider: 'review', model: 'model' })
+    expect(
+      resolveReviewerRoute({ provider: 'review', model: 'model', reasoningEffort: '' }),
+    ).toEqual({ provider: 'review', model: 'model' })
   })
 
   it.each([
@@ -41,7 +45,11 @@ describe('resolveReviewerRoute', () => {
 describe('rewriteReviewRequest', () => {
   it('replaces the route and keeps every other field untouched', () => {
     const original = reviewOptions()
-    const rewritten = rewriteReviewRequest(original, { provider: 'review', model: 'review-model', reasoningEffort: 'high' })
+    const rewritten = rewriteReviewRequest(original, {
+      provider: 'review',
+      model: 'review-model',
+      reasoningEffort: 'high',
+    })
     expect(rewritten).not.toBe(original)
     expect(rewritten.provider).toBe('review')
     expect(rewritten.model).toBe('review-model')
@@ -53,7 +61,10 @@ describe('rewriteReviewRequest', () => {
   })
 
   it('sets the max output tokens to 32k', () => {
-    const rewritten = rewriteReviewRequest({ ...reviewOptions(), maxTokens: 1024 }, { provider: 'review', model: 'review-model' })
+    const rewritten = rewriteReviewRequest(
+      { ...reviewOptions(), maxTokens: 1024 },
+      { provider: 'review', model: 'review-model' },
+    )
     expect(rewritten.maxTokens).toBe(32 * 1024)
   })
 
@@ -71,7 +82,10 @@ describe('rewriteReviewRequest', () => {
   })
 
   it('leaves an unfrozen request unfrozen so hand-built callers keep ownership', () => {
-    const rewritten = rewriteReviewRequest(reviewOptions(), { provider: 'review', model: 'review-model' })
+    const rewritten = rewriteReviewRequest(reviewOptions(), {
+      provider: 'review',
+      model: 'review-model',
+    })
     expect(Object.isFrozen(rewritten)).toBe(false)
   })
 })

@@ -39,17 +39,21 @@ const AUTO_REVIEW_PURPOSE = 'auto-review'
 export function apply(ctx: Context, config: PluginConfig): void {
   // 弱引用记录本插件自己放出去的克隆请求，避免重新进入 waterfall 时无限递归。
   const rewrittenRequests = new WeakSet<GenerateOptions>()
-  ctx.on('llm/stream', (options, next) => {
-    if (options.purpose !== AUTO_REVIEW_PURPOSE) return next()
-    if (rewrittenRequests.has(options)) return next()
-    const route = resolveReviewerRoute({
-      provider: config.provider.get(),
-      model: config.model.get(),
-      reasoningEffort: config.reasoningEffort.get(),
-    })
-    if (route === undefined) return next()
-    const rewritten = rewriteReviewRequest(options, route)
-    rewrittenRequests.add(rewritten)
-    return ctx.llm.stream(rewritten)
-  }, { prepend: true })
+  ctx.on(
+    'llm/stream',
+    (options, next) => {
+      if (options.purpose !== AUTO_REVIEW_PURPOSE) return next()
+      if (rewrittenRequests.has(options)) return next()
+      const route = resolveReviewerRoute({
+        provider: config.provider.get(),
+        model: config.model.get(),
+        reasoningEffort: config.reasoningEffort.get(),
+      })
+      if (route === undefined) return next()
+      const rewritten = rewriteReviewRequest(options, route)
+      rewrittenRequests.add(rewritten)
+      return ctx.llm.stream(rewritten)
+    },
+    { prepend: true },
+  )
 }

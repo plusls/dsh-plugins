@@ -1,7 +1,12 @@
 /** DSH tools pipeline 的进程内 MCP 工具面。 */
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js'
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  type CallToolResult,
+  type Tool,
+} from '@modelcontextprotocol/sdk/types.js'
 import {
   HARNESS_MCP_SERVER_NAME,
   HARNESS_MCP_TOOL_PREFIX,
@@ -49,7 +54,13 @@ function buildListing(definitions: readonly HarnessToolDefinition[]): ToolListin
     definitions,
     originalByWire,
     wireByOriginal,
-    fingerprint: JSON.stringify(definitions.map(definition => [definition.name, definition.description, definition.parameters])),
+    fingerprint: JSON.stringify(
+      definitions.map((definition) => [
+        definition.name,
+        definition.description,
+        definition.parameters,
+      ]),
+    ),
   }
 }
 
@@ -65,8 +76,9 @@ function metaCallId(extra: unknown, request: unknown): string {
   const requestRecord = asRecord(request)
   const params = requestRecord === undefined ? undefined : asRecord(requestRecord['params'])
   const extraRecord = asRecord(extra)
-  const meta = (extraRecord === undefined ? undefined : asRecord(extraRecord['_meta']))
-    ?? (params === undefined ? undefined : asRecord(params['_meta']))
+  const meta =
+    (extraRecord === undefined ? undefined : asRecord(extraRecord['_meta'])) ??
+    (params === undefined ? undefined : asRecord(params['_meta']))
   const callId = meta?.[CALL_ID_META_KEY]
   if (typeof callId !== 'string' || callId.length === 0) {
     throw new TypeError('Claude Code MCP tool call has no ' + CALL_ID_META_KEY + ' metadata')
@@ -86,21 +98,29 @@ export class LaunchToolBridge {
     private readonly launch: HarnessLaunch,
     private readonly warn: (message: string) => void,
   ) {
-    this.mcp = new McpServer({ name: 'dsh-agent-hub', version: '1' }, { capabilities: { tools: {} } })
+    this.mcp = new McpServer(
+      { name: 'dsh-agent-hub', version: '1' },
+      { capabilities: { tools: {} } },
+    )
     this.mcp.server.setRequestHandler(ListToolsRequestSchema, async () => {
       await this.reload(false)
       return {
-        tools: this.listing.definitions.map(definition => ({
+        tools: this.listing.definitions.map((definition) => ({
           name: this.listing.wireByOriginal.get(definition.name) ?? definition.name,
           description: definition.description,
           inputSchema: toolSchema(definition),
         })),
       }
     })
-    this.mcp.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => await this.handleCall(request, extra))
+    this.mcp.server.setRequestHandler(
+      CallToolRequestSchema,
+      async (request, extra) => await this.handleCall(request, extra),
+    )
   }
 
-  get server(): McpServer { return this.mcp }
+  get server(): McpServer {
+    return this.mcp
+  }
 
   /** Claude Code 助手消息中的 MCP 工具名映射回 DSH 工具名；非本桥工具返回 undefined。 */
   resolveToolName(name: string): string | undefined {
@@ -114,7 +134,11 @@ export class LaunchToolBridge {
   }
 
   async close(): Promise<void> {
-    try { await this.mcp.close() } catch (error: unknown) { this.warn('claude-code: MCP server close failed: ' + String(error)) }
+    try {
+      await this.mcp.close()
+    } catch (error: unknown) {
+      this.warn('claude-code: MCP server close failed: ' + String(error))
+    }
   }
 
   private async reload(notify: boolean): Promise<void> {
@@ -122,12 +146,22 @@ export class LaunchToolBridge {
     if (listing.fingerprint === this.listing.fingerprint) return
     this.listing = listing
     if (!notify || !this.mcp.isConnected()) return
-    try { await this.mcp.server.sendToolListChanged() } catch (error: unknown) {
+    try {
+      await this.mcp.server.sendToolListChanged()
+    } catch (error: unknown) {
       this.warn('claude-code: MCP tool list notification failed: ' + String(error))
     }
   }
 
-  private async handleCall(request: { readonly params: { readonly name: string; readonly arguments?: Record<string, unknown> | undefined } }, extra: unknown): Promise<CallToolResult> {
+  private async handleCall(
+    request: {
+      readonly params: {
+        readonly name: string
+        readonly arguments?: Record<string, unknown> | undefined
+      }
+    },
+    extra: unknown,
+  ): Promise<CallToolResult> {
     const extraRecord = asRecord(extra)
     try {
       const signal = extraRecord?.['signal']
@@ -150,7 +184,10 @@ export class LaunchToolBridge {
     }
   }
 
-  private async toMcpContent(content: readonly ContentBlock[], signal: AbortSignal | undefined): Promise<CallToolResult['content']> {
+  private async toMcpContent(
+    content: readonly ContentBlock[],
+    signal: AbortSignal | undefined,
+  ): Promise<CallToolResult['content']> {
     const converted: CallToolResult['content'] = []
     for (const block of content) {
       switch (block.type) {
@@ -159,7 +196,11 @@ export class LaunchToolBridge {
           break
         case 'image': {
           const image = await this.launch.attachments.readImage(block.attachment, signal)
-          converted.push({ type: 'image', data: base64(image.data), mimeType: image.attachment.mediaType })
+          converted.push({
+            type: 'image',
+            data: base64(image.data),
+            mimeType: image.attachment.mediaType,
+          })
           break
         }
         case 'file': {

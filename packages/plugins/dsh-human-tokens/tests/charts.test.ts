@@ -1,12 +1,27 @@
 import { describe, expect, it } from 'vitest'
 import {
-  dailyBuckets, dayKeysEndingAt, defaultViewport, slotAtRatio, slotLabel, slotReadValues, slotRereadValues,
-  slotTypedValues, smoothSlots, zoomViewport, ZOOM_SPANS,
+  dailyBuckets,
+  dayKeysEndingAt,
+  defaultViewport,
+  slotAtRatio,
+  slotLabel,
+  slotReadValues,
+  slotRereadValues,
+  slotTypedValues,
+  smoothSlots,
+  zoomViewport,
+  ZOOM_SPANS,
 } from '../src/client/charts.tsx'
 
 const slot = (over: Partial<Parameters<typeof slotReadValues>[0][number]> & { slot: number }) => ({
-  readChars: 0, rereadChars: 0, typedChars: 0,
-  activeReadMs: 0, activeRereadMs: 0, activeTypingMs: 0, switches: 0, ...over,
+  readChars: 0,
+  rereadChars: 0,
+  typedChars: 0,
+  activeReadMs: 0,
+  activeRereadMs: 0,
+  activeTypingMs: 0,
+  switches: 0,
+  ...over,
 })
 
 describe('slot series', () => {
@@ -68,11 +83,26 @@ describe('dayKeysEndingAt', () => {
 
 describe('dailyBuckets', () => {
   it('pads missing days and keeps ascending order', () => {
-    const buckets = dailyBuckets([{
-      day: '2026-12-05', readChars: 5, completedChars: 0, rereadChars: 2, typedChars: 3,
-      activeReadMs: 0, activeRereadMs: 0, activeTypingMs: 0, messages: 0, revisits: 0, switches: 0,
-    }], '2026-12-06', 3)
-    expect(buckets.map(bucket => bucket.day)).toEqual(['2026-12-04', '2026-12-05', '2026-12-06'])
+    const buckets = dailyBuckets(
+      [
+        {
+          day: '2026-12-05',
+          readChars: 5,
+          completedChars: 0,
+          rereadChars: 2,
+          typedChars: 3,
+          activeReadMs: 0,
+          activeRereadMs: 0,
+          activeTypingMs: 0,
+          messages: 0,
+          revisits: 0,
+          switches: 0,
+        },
+      ],
+      '2026-12-06',
+      3,
+    )
+    expect(buckets.map((bucket) => bucket.day)).toEqual(['2026-12-04', '2026-12-05', '2026-12-06'])
     expect(buckets[1]).toEqual({ day: '2026-12-05', readChars: 5, rereadChars: 2, typedChars: 3 })
     expect(buckets[0]?.readChars).toBe(0)
   })

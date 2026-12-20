@@ -112,7 +112,7 @@ export class LiveAgentPublisher {
     const { entry } = input
     const meta: SessionHeaderMeta = {
       cwd: input.cwd,
-      ...input.presetId === undefined ? {} : { agentPreset: input.presetId },
+      ...(input.presetId === undefined ? {} : { agentPreset: input.presetId }),
     }
     const config = configRecord(input.config)
     return await this.publish({
@@ -122,19 +122,25 @@ export class LiveAgentPublisher {
       adapterInfo: entry.info,
       providerId: harnessProviderId(entry.adapter.id),
       binding: input.binding,
-      ...input.workingDirectory === undefined ? {} : { workingDirectory: input.workingDirectory },
-      ...input.requestedSelection === undefined ? {} : { requestedSelection: input.requestedSelection },
-      ...input.data === undefined ? { meta } : { data: input.data },
+      ...(input.workingDirectory === undefined ? {} : { workingDirectory: input.workingDirectory }),
+      ...(input.requestedSelection === undefined
+        ? {}
+        : { requestedSelection: input.requestedSelection }),
+      ...(input.data === undefined ? { meta } : { data: input.data }),
       origin: input.origin,
-      ...config === undefined ? {} : { initialConfig: config },
+      ...(config === undefined ? {} : { initialConfig: config }),
       initialLaunchConfig: input.config ?? { mode: null },
-      ...input.initialCatalog === undefined ? {} : { initialCatalog: input.initialCatalog },
-      ...input.initialPersistence === undefined ? {} : { initialPersistence: input.initialPersistence },
-      ...input.handshakePersistence === undefined ? {} : { handshakePersistence: input.handshakePersistence },
-      ...input.beforeCommit === undefined ? {} : { beforeCommit: input.beforeCommit },
-      ...input.title === undefined ? {} : { title: input.title },
-      ...input.setup === undefined ? {} : { setup: input.setup },
-      ...input.signal === undefined ? {} : { signal: input.signal },
+      ...(input.initialCatalog === undefined ? {} : { initialCatalog: input.initialCatalog }),
+      ...(input.initialPersistence === undefined
+        ? {}
+        : { initialPersistence: input.initialPersistence }),
+      ...(input.handshakePersistence === undefined
+        ? {}
+        : { handshakePersistence: input.handshakePersistence }),
+      ...(input.beforeCommit === undefined ? {} : { beforeCommit: input.beforeCommit }),
+      ...(input.title === undefined ? {} : { title: input.title }),
+      ...(input.setup === undefined ? {} : { setup: input.setup }),
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
   }
 
@@ -143,55 +149,65 @@ export class LiveAgentPublisher {
     hub: HubAgent,
     input: { readonly message?: string; readonly createdBy?: string | undefined },
   ): Promise<HubAgentSummary> {
-    if (input.createdBy !== undefined) await this.deps.relations.recordBirth(input.createdBy, String(hub.id))
+    if (input.createdBy !== undefined)
+      await this.deps.relations.recordBirth(input.createdBy, String(hub.id))
     if (input.message !== undefined) {
-      hub.followup(createUserMessage({ content: [{ type: 'text', text: input.message }], source: { kind: 'user' } }))
+      hub.followup(
+        createUserMessage({
+          content: [{ type: 'text', text: input.message }],
+          source: { kind: 'user' },
+        }),
+      )
     }
     return hubAgentSummaryOf(hub, this.deps.relations, input.createdBy)
   }
 
   async publish(params: PublishParams): Promise<HubHandle> {
     const { sessionId, adapter, adapterInfo, providerId } = params
-    const binding = params.mode === 'create'
-      ? params.binding
-      : { kind: 'checkout' as const, checkoutId: params.checkoutId }
-    const origin: HarnessLaunchOrigin = params.mode === 'create'
-      ? params.origin
-      : params.launchOrigin ?? { kind: 'resume' }
+    const binding =
+      params.mode === 'create'
+        ? params.binding
+        : { kind: 'checkout' as const, checkoutId: params.checkoutId }
+    const origin: HarnessLaunchOrigin =
+      params.mode === 'create' ? params.origin : (params.launchOrigin ?? { kind: 'resume' })
     let data: SessionData | undefined = params.data
     let session: Session | undefined
     let agent: HubAgent | undefined
     let detachSession: (() => void) | undefined
     let detachAgent: (() => void) | undefined
     let disposePromise: Promise<void> | undefined
-    const teardown = (): Promise<void> => disposePromise ??= (async () => {
-      if (agent !== undefined && this.live.get(sessionId)?.agent === agent) {
-        this.live.delete(sessionId)
-        this.liveAdapters.delete(sessionId)
-      }
-      if (agent !== undefined) {
-        agent.cancel({ kind: 'disposed' })
-        await agent.whenIdle().catch(() => undefined)
-      }
-      try {
-        await agent?.disposeInternal()
-      } finally {
-        await data?.close().catch(() => undefined)
-        detachAgent?.()
-        detachSession?.()
-        this.ctx.emit('agent-hub/agents-changed', String(sessionId))
-      }
-    })()
+    const teardown = (): Promise<void> =>
+      (disposePromise ??= (async () => {
+        if (agent !== undefined && this.live.get(sessionId)?.agent === agent) {
+          this.live.delete(sessionId)
+          this.liveAdapters.delete(sessionId)
+        }
+        if (agent !== undefined) {
+          agent.cancel({ kind: 'disposed' })
+          await agent.whenIdle().catch(() => undefined)
+        }
+        try {
+          await agent?.disposeInternal()
+        } finally {
+          await data?.close().catch(() => undefined)
+          detachAgent?.()
+          detachSession?.()
+          this.ctx.emit('agent-hub/agents-changed', String(sessionId))
+        }
+      })())
     try {
       params.signal?.throwIfAborted()
       this.assertAdapterRegistered(adapter)
-      const creationOptions: SessionDataCreateOptions = params.signal === undefined ? {} : { signal: params.signal }
-      data = params.data ?? (params.mode === 'create'
-        ? await this.ctx.sessionData.create(sessionId, params.meta, creationOptions)
-        : await this.ctx.sessionData.open(sessionId, {
-            mode: 'write',
-            ...params.signal === undefined ? {} : { signal: params.signal },
-          }))
+      const creationOptions: SessionDataCreateOptions =
+        params.signal === undefined ? {} : { signal: params.signal }
+      data =
+        params.data ??
+        (params.mode === 'create'
+          ? await this.ctx.sessionData.create(sessionId, params.meta, creationOptions)
+          : await this.ctx.sessionData.open(sessionId, {
+              mode: 'write',
+              ...(params.signal === undefined ? {} : { signal: params.signal }),
+            }))
       let events: readonly SessionEvent[] = await data.readEvents()
       const recorded = recordedSelection(events)
       if (recorded !== undefined && recorded.provider !== providerId) {
@@ -202,20 +218,25 @@ export class LiveAgentPublisher {
       }
       // 写权限事件到初始日志，早于 prepare/announce，自动权限默认监听器才能识别为创建方显式权限。
       events = applyHarnessFullAccessPermission(data, events)
-      session = this.ctx.sessions.prepare(data, { mode: params.mode === 'create' ? 'create' : 'restore' })
+      session = this.ctx.sessions.prepare(data, {
+        mode: params.mode === 'create' ? 'create' : 'restore',
+      })
       const tools: HarnessToolServer = {
         listTools: async () => {
-          if (agent === undefined) throw new Error('harness tool call arrived before the agent was published')
+          if (agent === undefined)
+            throw new Error('harness tool call arrived before the agent was published')
           return await agent.listTools()
         },
         callTool: async (request: HarnessToolCall) => {
-          if (agent === undefined) throw new Error('harness tool call arrived before the agent was published')
+          if (agent === undefined)
+            throw new Error('harness tool call arrived before the agent was published')
           return await agent.executeTool(request)
         },
       }
-      const sessionOrigin = params.mode === 'create'
-        ? storedSessionOrigin(params.origin, params.initialPersistence)
-        : undefined
+      const sessionOrigin =
+        params.mode === 'create'
+          ? storedSessionOrigin(params.origin, params.initialPersistence)
+          : undefined
       agent = new HubAgent({
         loopCtx: this.ctx,
         session,
@@ -231,22 +252,29 @@ export class LiveAgentPublisher {
         binding,
         ensureCheckout: (pendingSessionId, pendingSession) =>
           this.deps.checkouts.completeDraftOnTurnStart(pendingSessionId, pendingSession),
-        serializeCheckoutWrite: task => this.deps.checkouts.serializeCheckoutWrite(task),
-        ...sessionOrigin === undefined ? {} : { sessionOrigin },
-        ...params.mode === 'create' && params.requestedSelection !== undefined
-          ? { requestedSelection: params.requestedSelection } : {},
-        ...params.mode === 'create' && params.initialConfig !== undefined
-          ? { initialConfig: params.initialConfig } : {},
-        ...params.mode === 'create' && params.initialLaunchConfig !== undefined
-          ? { initialLaunchConfig: params.initialLaunchConfig } : {},
-        ...params.mode === 'create' && params.initialCatalog !== undefined
-          ? { initialCatalog: params.initialCatalog } : {},
-        ...params.mode === 'create' && params.initialPersistence !== undefined
-          ? { initialPersistence: params.initialPersistence } : {},
-        ...params.mode === 'create' && params.handshakePersistence !== undefined
-          ? { handshakePersistence: params.handshakePersistence } : {},
-        ...params.mode === 'create' && params.beforeCommit !== undefined
-          ? { beforeCommit: params.beforeCommit } : {},
+        serializeCheckoutWrite: (task) => this.deps.checkouts.serializeCheckoutWrite(task),
+        ...(sessionOrigin === undefined ? {} : { sessionOrigin }),
+        ...(params.mode === 'create' && params.requestedSelection !== undefined
+          ? { requestedSelection: params.requestedSelection }
+          : {}),
+        ...(params.mode === 'create' && params.initialConfig !== undefined
+          ? { initialConfig: params.initialConfig }
+          : {}),
+        ...(params.mode === 'create' && params.initialLaunchConfig !== undefined
+          ? { initialLaunchConfig: params.initialLaunchConfig }
+          : {}),
+        ...(params.mode === 'create' && params.initialCatalog !== undefined
+          ? { initialCatalog: params.initialCatalog }
+          : {}),
+        ...(params.mode === 'create' && params.initialPersistence !== undefined
+          ? { initialPersistence: params.initialPersistence }
+          : {}),
+        ...(params.mode === 'create' && params.handshakePersistence !== undefined
+          ? { handshakePersistence: params.handshakePersistence }
+          : {}),
+        ...(params.mode === 'create' && params.beforeCommit !== undefined
+          ? { beforeCommit: params.beforeCommit }
+          : {}),
       })
       const hub = agent
       let setup = params.setup
@@ -254,7 +282,9 @@ export class LiveAgentPublisher {
         const presetId = data.header.agentPreset
         const presets = this.presets()
         if (presetId !== undefined && presets !== undefined) {
-          setup = async (agentCtx) => { await presets.mount(agentCtx, presetId) }
+          setup = async (agentCtx) => {
+            await presets.mount(agentCtx, presetId)
+          }
         }
       }
       const source: SessionStartSource = params.mode === 'create' ? 'startup' : 'resume'
@@ -267,7 +297,11 @@ export class LiveAgentPublisher {
           await hub.syncWorkingDirectory(params.workingDirectory)
         }
         if (params.mode === 'create' && params.title !== undefined) {
-          hub.session.append('session/title', { title: params.title, messageSeqs: [], source: { kind: 'user' } })
+          hub.session.append('session/title', {
+            title: params.title,
+            messageSeqs: [],
+            source: { kind: 'user' },
+          })
         }
         if (params.mode === 'resume') hub.inbox.restoreInterrupted()
         const commit = await setup?.(hub.ctx, hub)
@@ -289,17 +323,24 @@ export class LiveAgentPublisher {
       this.liveAdapters.set(sessionId, adapter)
       if (binding.kind === 'checkout') {
         const checkoutRecord = this.deps.relations.checkout(binding.checkoutId)
-        if (checkoutRecord !== undefined) await this.deps.checkouts.attachSessionToCheckout(checkoutRecord, sessionId)
+        if (checkoutRecord !== undefined)
+          await this.deps.checkouts.attachSessionToCheckout(checkoutRecord, sessionId)
       }
       this.ctx.emit('agent-hub/agents-changed', String(sessionId))
       return handle
     } catch (error: unknown) {
       await teardown().catch(() => undefined)
       if (params.mode === 'create' && binding.kind === 'checkout') {
-        await this.deps.relations.deleteUncommittedSessionArtifacts(String(sessionId)).catch((cleanupError: unknown) => {
-          this.ctx.logger.warn('agentHub: failed to clear session state for ' + String(sessionId) + ': '
-            + (cleanupError instanceof Error ? cleanupError.message : String(cleanupError)))
-        })
+        await this.deps.relations
+          .deleteUncommittedSessionArtifacts(String(sessionId))
+          .catch((cleanupError: unknown) => {
+            this.ctx.logger.warn(
+              'agentHub: failed to clear session state for ' +
+                String(sessionId) +
+                ': ' +
+                (cleanupError instanceof Error ? cleanupError.message : String(cleanupError)),
+            )
+          })
       }
       throw error
     }
@@ -309,31 +350,47 @@ export class LiveAgentPublisher {
   listUnboundAdapterSessions(): HubSessionAdapter[] {
     return [...this.live.entries()].flatMap(([sessionId, handle]) =>
       handle.agent.isDraftSession()
-        ? [{ sessionId: String(sessionId), adapterType: handle.agent.adapterType, adapterId: handle.agent.adapterId }]
-        : [])
+        ? [
+            {
+              sessionId: String(sessionId),
+              adapterType: handle.agent.adapterType,
+              adapterId: handle.agent.adapterId,
+            },
+          ]
+        : [],
+    )
   }
 
   /** 注销 adapter：释放其名下 live Agent，保留 Session 数据供重新注册后恢复。 */
   async releaseAdapter(adapter: HarnessAdapter): Promise<void> {
     const targets = [...this.live.entries()]
       .filter(([sessionId]) => this.liveAdapters.get(sessionId) === adapter)
-      .map(async ([, handle]) => { await handle.dispose() })
+      .map(async ([, handle]) => {
+        await handle.dispose()
+      })
     const results = await Promise.allSettled(targets)
-    const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
-    if (failures.length > 0) throw new AggregateError(failures, 'failed to release agents for adapter ' + adapter.id)
+    const failures = results.flatMap((result) =>
+      result.status === 'rejected' ? [result.reason] : [],
+    )
+    if (failures.length > 0)
+      throw new AggregateError(failures, 'failed to release agents for adapter ' + adapter.id)
   }
 
   async disposeAll(): Promise<void> {
     const handles = [...this.live.values()]
     this.live.clear()
     this.liveAdapters.clear()
-    await Promise.all(handles.map(async handle => {
-      try {
-        await handle.dispose()
-      } catch (error: unknown) {
-        this.ctx.logger.warn('agentHub: failed to dispose agent: '
-          + (error instanceof Error ? error.message : String(error)))
-      }
-    }))
+    await Promise.all(
+      handles.map(async (handle) => {
+        try {
+          await handle.dispose()
+        } catch (error: unknown) {
+          this.ctx.logger.warn(
+            'agentHub: failed to dispose agent: ' +
+              (error instanceof Error ? error.message : String(error)),
+          )
+        }
+      }),
+    )
   }
 }

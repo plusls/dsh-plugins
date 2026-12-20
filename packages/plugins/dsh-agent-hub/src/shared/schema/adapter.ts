@@ -34,21 +34,32 @@ const capabilityFlagShape = {
   history: z.boolean().optional(),
   configure: z.boolean().optional(),
   archive: z.boolean().optional(),
-  describeCatalog: z.literal(true, { error: 'harness adapter must declare describeCatalog capability' }),
+  describeCatalog: z.literal(true, {
+    error: 'harness adapter must declare describeCatalog capability',
+  }),
 }
 
 function uniqueList(values: readonly string[]): boolean {
   return values.every((value, index) => values.indexOf(value) === index)
 }
 
-export const capabilityRequestSchema = z.strictObject({
-  ...capabilityFlagShape,
-  inputs: z.array(inputKindSchema).refine(uniqueList, 'capability inputs must be unique').optional(),
-}).superRefine((request, context) => {
-  if (request.skills === true && request.commands !== true) {
-    context.addIssue({ code: 'custom', path: ['skills'], message: 'skills requires commands because skills execute as command input' })
-  }
-})
+export const capabilityRequestSchema = z
+  .strictObject({
+    ...capabilityFlagShape,
+    inputs: z
+      .array(inputKindSchema)
+      .refine(uniqueList, 'capability inputs must be unique')
+      .optional(),
+  })
+  .superRefine((request, context) => {
+    if (request.skills === true && request.commands !== true) {
+      context.addIssue({
+        code: 'custom',
+        path: ['skills'],
+        message: 'skills requires commands because skills execute as command input',
+      })
+    }
+  })
 export type HarnessCapabilityRequest = z.infer<typeof capabilityRequestSchema>
 
 export const capabilitiesSchema = z.strictObject({
@@ -104,41 +115,62 @@ export const reasoningEffortSchema = z.strictObject({
 })
 export type HarnessReasoningEffort = z.infer<typeof reasoningEffortSchema>
 
-export const modelSchema = z.strictObject({
-  id: nonEmptyStringSchema,
-  name: z.string().optional(),
-  description: z.string().optional(),
-  contextWindow: positiveIntegerSchema.optional(),
-  inputModalities: z.array(modalitySchema).optional(),
-  reasoningEfforts: z.array(reasoningEffortSchema),
-  defaultReasoningEffort: nonEmptyStringSchema.nullable(),
-}).superRefine((model, context) => {
-  const efforts = model.reasoningEfforts
-  for (const [index, effort] of efforts.entries()) {
-    if (efforts.findIndex(candidate => candidate.id === effort.id) !== index) {
-      context.addIssue({ code: 'custom', path: ['reasoningEfforts', index, 'id'], message: 'duplicate reasoning effort ' + JSON.stringify(effort.id) })
-    }
-  }
-  if (efforts.length === 0) {
-    if (model.defaultReasoningEffort !== null) {
-      context.addIssue({ code: 'custom', path: ['defaultReasoningEffort'], message: 'model without reasoning efforts requires a null default reasoning effort' })
-    }
-  } else if (model.defaultReasoningEffort === null) {
-    context.addIssue({ code: 'custom', path: ['defaultReasoningEffort'], message: 'model with reasoning efforts requires a default reasoning effort' })
-  } else if (!efforts.some(effort => effort.id === model.defaultReasoningEffort)) {
-    context.addIssue({ code: 'custom', path: ['defaultReasoningEffort'], message: 'default reasoning effort is not advertised by the model' })
-  }
-})
-export type HarnessModel = z.infer<typeof modelSchema>
-
-export const modelsSchema = z.array(modelSchema)
-  .superRefine((models, context) => {
-    for (const [index, model] of models.entries()) {
-      if (models.findIndex(candidate => candidate.id === model.id) !== index) {
-        context.addIssue({ code: 'custom', path: [index, 'id'], message: 'duplicate model id ' + JSON.stringify(model.id) })
+export const modelSchema = z
+  .strictObject({
+    id: nonEmptyStringSchema,
+    name: z.string().optional(),
+    description: z.string().optional(),
+    contextWindow: positiveIntegerSchema.optional(),
+    inputModalities: z.array(modalitySchema).optional(),
+    reasoningEfforts: z.array(reasoningEffortSchema),
+    defaultReasoningEffort: nonEmptyStringSchema.nullable(),
+  })
+  .superRefine((model, context) => {
+    const efforts = model.reasoningEfforts
+    for (const [index, effort] of efforts.entries()) {
+      if (efforts.findIndex((candidate) => candidate.id === effort.id) !== index) {
+        context.addIssue({
+          code: 'custom',
+          path: ['reasoningEfforts', index, 'id'],
+          message: 'duplicate reasoning effort ' + JSON.stringify(effort.id),
+        })
       }
     }
+    if (efforts.length === 0) {
+      if (model.defaultReasoningEffort !== null) {
+        context.addIssue({
+          code: 'custom',
+          path: ['defaultReasoningEffort'],
+          message: 'model without reasoning efforts requires a null default reasoning effort',
+        })
+      }
+    } else if (model.defaultReasoningEffort === null) {
+      context.addIssue({
+        code: 'custom',
+        path: ['defaultReasoningEffort'],
+        message: 'model with reasoning efforts requires a default reasoning effort',
+      })
+    } else if (!efforts.some((effort) => effort.id === model.defaultReasoningEffort)) {
+      context.addIssue({
+        code: 'custom',
+        path: ['defaultReasoningEffort'],
+        message: 'default reasoning effort is not advertised by the model',
+      })
+    }
   })
+export type HarnessModel = z.infer<typeof modelSchema>
+
+export const modelsSchema = z.array(modelSchema).superRefine((models, context) => {
+  for (const [index, model] of models.entries()) {
+    if (models.findIndex((candidate) => candidate.id === model.id) !== index) {
+      context.addIssue({
+        code: 'custom',
+        path: [index, 'id'],
+        message: 'duplicate model id ' + JSON.stringify(model.id),
+      })
+    }
+  }
+})
 
 export const modeSchema = z.strictObject({
   id: nonEmptyStringSchema,
@@ -150,26 +182,32 @@ export type HarnessMode = z.infer<typeof modeSchema>
 
 export const modesSchema = z.array(modeSchema).superRefine((modes, context) => {
   for (const [index, mode] of modes.entries()) {
-    if (modes.findIndex(candidate => candidate.id === mode.id) !== index) {
-      context.addIssue({ code: 'custom', path: [index, 'id'], message: 'duplicate mode id ' + JSON.stringify(mode.id) })
+    if (modes.findIndex((candidate) => candidate.id === mode.id) !== index) {
+      context.addIssue({
+        code: 'custom',
+        path: [index, 'id'],
+        message: 'duplicate mode id ' + JSON.stringify(mode.id),
+      })
     }
   }
 })
 
 /** adapter 的 providerOptions 结构 schema：复用 DSH 的 JSON Schema 子集，根必须是 object。 */
 export type ProviderOptionsSchema = ObjectJsonSchema
-export const providerOptionsJsonSchemaSchema: z.ZodType<ProviderOptionsSchema> = z.custom<ProviderOptionsSchema>(
-  (value): value is ProviderOptionsSchema => isRecord(value),
-  { message: 'providerOptionsSchema must be a JSON object' },
-)
+export const providerOptionsJsonSchemaSchema: z.ZodType<ProviderOptionsSchema> =
+  z.custom<ProviderOptionsSchema>((value): value is ProviderOptionsSchema => isRecord(value), {
+    message: 'providerOptionsSchema must be a JSON object',
+  })
 
 export type HarnessProviderOptions = Record<string, JsonValue>
 
 /** 直接用 JSON 值谓词校验原对象，避免 Zod 重建对象时丢弃自有键 __proto__。 */
-export const providerOptionsValueSchema: z.ZodType<HarnessProviderOptions> = z.custom<HarnessProviderOptions>(
-  (value): value is HarnessProviderOptions => isRecord(value) && Object.values(value).every(isJsonValue),
-  { message: 'providerOptions must be a JSON object' },
-)
+export const providerOptionsValueSchema: z.ZodType<HarnessProviderOptions> =
+  z.custom<HarnessProviderOptions>(
+    (value): value is HarnessProviderOptions =>
+      isRecord(value) && Object.values(value).every(isJsonValue),
+    { message: 'providerOptions must be a JSON object' },
+  )
 
 export const configStateSchema = z.strictObject({
   model: nonEmptyStringSchema,
@@ -216,9 +254,10 @@ export const catalogRequestSchema = z.strictObject({
 })
 export type HarnessCatalogRequest = z.infer<typeof catalogRequestSchema>
 
-
 export const adapterInfoSchema = z.strictObject({
-  protocolVersion: z.literal(HARNESS_PROTOCOL_VERSION, { error: 'harness protocol is incompatible; expected ' + HARNESS_PROTOCOL_VERSION }),
+  protocolVersion: z.literal(HARNESS_PROTOCOL_VERSION, {
+    error: 'harness protocol is incompatible; expected ' + HARNESS_PROTOCOL_VERSION,
+  }),
   displayName: nonEmptyStringSchema.optional(),
   capabilities: capabilityRequestSchema,
 })
@@ -253,7 +292,9 @@ export const historyMessageSchema = z.strictObject({
   content: historyContentBlocksSchema,
   time: timestampSchema.optional(),
 })
-export const historyMessagesSchema = z.array(historyMessageSchema).min(1, 'history must not be empty')
+export const historyMessagesSchema = z
+  .array(historyMessageSchema)
+  .min(1, 'history must not be empty')
 export type HarnessHistoryMessage = z.infer<typeof historyMessageSchema>
 
 /**
@@ -265,12 +306,18 @@ export interface HarnessMessageSource {
   readonly [key: string]: unknown
 }
 
-export const messageSourceSchema: z.ZodType<HarnessMessageSource> = z.object({
-  kind: nonEmptyStringSchema,
-}).catchall(jsonValueSchema).transform((source): HarnessMessageSource => ({ ...source }))
+export const messageSourceSchema: z.ZodType<HarnessMessageSource> = z
+  .object({
+    kind: nonEmptyStringSchema,
+  })
+  .catchall(jsonValueSchema)
+  .transform((source): HarnessMessageSource => ({ ...source }))
 
 export const harnessMessageSchema = z.strictObject({
-  content: contentBlocksSchema().refine(blocks => blocks.length > 0, 'message content must be a non-empty array'),
+  content: contentBlocksSchema().refine(
+    (blocks) => blocks.length > 0,
+    'message content must be a non-empty array',
+  ),
   source: messageSourceSchema,
 })
 export type HarnessMessage = z.infer<typeof harnessMessageSchema>
@@ -294,7 +341,7 @@ export type HarnessInputMode = 'followup' | 'steer' | 'inject'
 
 export const commandSchema = z.strictObject({
   name: z.string().regex(/^[a-z][a-z0-9_-]*$/, 'invalid command name'),
-  description: z.string().refine(value => value.trim().length > 0, 'command needs a description'),
+  description: z.string().refine((value) => value.trim().length > 0, 'command needs a description'),
   inputHint: z.string().optional(),
   acceptsAttachments: z.boolean().optional(),
 })
@@ -302,22 +349,27 @@ export type HarnessCommand = z.infer<typeof commandSchema>
 
 export const skillSchema = z.strictObject({
   name: z.string().regex(/^[a-z][a-z0-9_-]*$/, 'invalid command name'),
-  description: z.string().refine(value => value.trim().length > 0, 'skill needs a description'),
+  description: z.string().refine((value) => value.trim().length > 0, 'skill needs a description'),
 })
 export type HarnessSkill = z.infer<typeof skillSchema>
 
-export const catalogSnapshotSchema = z.strictObject({
-  commands: z.array(commandSchema),
-  skills: z.array(skillSchema),
-}).superRefine((catalog, context) => {
-  const names = new Set<string>()
-  for (const entry of [...catalog.commands, ...catalog.skills]) {
-    if (names.has(entry.name)) {
-      context.addIssue({ code: 'custom', message: 'harness catalog duplicates command name ' + JSON.stringify(entry.name) })
+export const catalogSnapshotSchema = z
+  .strictObject({
+    commands: z.array(commandSchema),
+    skills: z.array(skillSchema),
+  })
+  .superRefine((catalog, context) => {
+    const names = new Set<string>()
+    for (const entry of [...catalog.commands, ...catalog.skills]) {
+      if (names.has(entry.name)) {
+        context.addIssue({
+          code: 'custom',
+          message: 'harness catalog duplicates command name ' + JSON.stringify(entry.name),
+        })
+      }
+      names.add(entry.name)
     }
-    names.add(entry.name)
-  }
-})
+  })
 export type CatalogSnapshot = z.infer<typeof catalogSnapshotSchema>
 
 export const catalogInfoSchema = z.strictObject({

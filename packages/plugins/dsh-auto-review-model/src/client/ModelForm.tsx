@@ -70,7 +70,10 @@ export function ModelForm(props: ModelFormProps & ModelFormFace) {
   const { form, catalog, t, view } = props
   const subscribeForm = useCallback((listener: () => void) => form.subscribe(listener), [form])
   const readForm = useCallback(() => form.getSnapshot(), [form])
-  const subscribeCatalog = useCallback((listener: () => void) => catalog.subscribe(listener), [catalog])
+  const subscribeCatalog = useCallback(
+    (listener: () => void) => catalog.subscribe(listener),
+    [catalog],
+  )
   const readCatalog = useCallback(() => catalog.getSnapshot(), [catalog])
   const snapshot = useSyncExternalStore(subscribeForm, readForm)
   const catalogSnapshot = useSyncExternalStore(subscribeCatalog, readCatalog)
@@ -112,11 +115,14 @@ export function ModelForm(props: ModelFormProps & ModelFormFace) {
     setBusy(true)
     setMessage(undefined)
     try {
-      const accepted = await form.mutate([
-        { op: 'set', path: ['provider'], value: provider },
-        { op: 'set', path: ['model'], value: model },
-        { op: 'set', path: ['reasoningEffort'], value: effort },
-      ], snapshot.revision)
+      const accepted = await form.mutate(
+        [
+          { op: 'set', path: ['provider'], value: provider },
+          { op: 'set', path: ['model'], value: model },
+          { op: 'set', path: ['reasoningEffort'], value: effort },
+        ],
+        snapshot.revision,
+      )
       setMessage(accepted ? 'saved' : 'failed')
     } catch {
       setMessage('failed')
@@ -135,10 +141,20 @@ export function ModelForm(props: ModelFormProps & ModelFormFace) {
       {catalogSnapshot.status === 'error' ? (
         <p style={muted()}>
           {t('unavailableCatalog')}
-          <button type='button' style={{ marginInlineStart: '8px' }} onClick={() => { catalog.reload() }}>{t('retry')}</button>
+          <button
+            type="button"
+            style={{ marginInlineStart: '8px' }}
+            onClick={() => {
+              catalog.reload()
+            }}
+          >
+            {t('retry')}
+          </button>
         </p>
       ) : null}
-      {catalogSnapshot.status === 'unsupported' ? <p style={muted()}>{t('unsupportedCatalog')}</p> : null}
+      {catalogSnapshot.status === 'unsupported' ? (
+        <p style={muted()}>{t('unsupportedCatalog')}</p>
+      ) : null}
       <label style={field()}>
         <span>{t('provider')}</span>
         <select
@@ -151,8 +167,12 @@ export function ModelForm(props: ModelFormProps & ModelFormFace) {
             setEffort('')
           }}
         >
-          <option value=''>{t('choose')}</option>
-          {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+          <option value="">{t('choose')}</option>
+          {groups.map((group) => (
+            <option key={group.id} value={group.id}>
+              {group.name}
+            </option>
+          ))}
         </select>
       </label>
       <label style={field()}>
@@ -166,10 +186,14 @@ export function ModelForm(props: ModelFormProps & ModelFormFace) {
             setEffort('')
           }}
         >
-          <option value=''>{t('choose')}</option>
-          {choices.filter(choice => choice.provider === provider).map(choice => (
-            <option key={choice.model} value={choice.model}>{choice.label}</option>
-          ))}
+          <option value="">{t('choose')}</option>
+          {choices
+            .filter((choice) => choice.provider === provider)
+            .map((choice) => (
+              <option key={choice.model} value={choice.model}>
+                {choice.label}
+              </option>
+            ))}
         </select>
       </label>
       {efforts.length === 0 ? null : (
@@ -179,10 +203,16 @@ export function ModelForm(props: ModelFormProps & ModelFormFace) {
             style={select()}
             value={effort}
             disabled={busy}
-            onChange={(event) => { setEffort(event.target.value) }}
+            onChange={(event) => {
+              setEffort(event.target.value)
+            }}
           >
-            <option value=''>{t('effortDefault')}</option>
-            {efforts.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+            <option value="">{t('effortDefault')}</option>
+            {efforts.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.label}
+              </option>
+            ))}
           </select>
         </label>
       )}
@@ -191,18 +221,27 @@ export function ModelForm(props: ModelFormProps & ModelFormFace) {
       {available ? null : <p style={{ ...muted(), color: WARN }}>{t('routeGone')}</p>}
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
         <button
-          type='button'
+          type="button"
           disabled={busy || incomplete}
-          onClick={() => { void save() }}
+          onClick={() => {
+            void save()
+          }}
           style={{ padding: '6px 12px', borderRadius: '6px', cursor: busy ? 'default' : 'pointer' }}
         >
           {busy ? t('saving') : t('save')}
         </button>
-        <button type='button' disabled={busy} onClick={clear} style={{ padding: '6px 12px', borderRadius: '6px' }}>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={clear}
+          style={{ padding: '6px 12px', borderRadius: '6px' }}
+        >
           {t('clear')}
         </button>
         {message === 'saved' ? <span style={muted()}>{t('saved')}</span> : null}
-        {message === 'failed' ? <span style={{ ...muted(), color: DANGER }}>{t('failed')}</span> : null}
+        {message === 'failed' ? (
+          <span style={{ ...muted(), color: DANGER }}>{t('failed')}</span>
+        ) : null}
       </div>
     </section>
   )

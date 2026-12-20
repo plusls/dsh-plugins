@@ -2,7 +2,12 @@
 
 import { z } from 'zod'
 import { TIMELINE_KIND_PATTERN } from '../contract.ts'
-import { jsonValueSchema, nonEmptyStringSchema, positiveIntegerSchema, timestampSchema } from './common.ts'
+import {
+  jsonValueSchema,
+  nonEmptyStringSchema,
+  positiveIntegerSchema,
+  timestampSchema,
+} from './common.ts'
 import {
   externalToolCallTimelineRecordSchema,
   externalToolResultTimelineRecordSchema,
@@ -31,10 +36,7 @@ export const timelineRecordSchema = z.union([
   adapterCustomTimelineRecordSchema,
 ])
 export type TimelineRecord = z.infer<typeof timelineRecordSchema>
-export type {
-  ExternalToolCallTimelineRecord,
-  ExternalToolResultTimelineRecord,
-}
+export type { ExternalToolCallTimelineRecord, ExternalToolResultTimelineRecord }
 
 export const timelineViewEntrySchema = z.strictObject({
   seq: z.number().int().nonnegative(),

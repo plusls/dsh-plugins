@@ -1,7 +1,13 @@
 /** Claude Code 会话目录：模型、权限模式与 effort 归一化。 */
 
 import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk'
-import type { HarnessCatalog, HarnessMode, HarnessModel, HarnessReasoningEffort, ProviderOptionsSchema } from '@plusls/dsh-agent-hub'
+import type {
+  HarnessCatalog,
+  HarnessMode,
+  HarnessModel,
+  HarnessReasoningEffort,
+  ProviderOptionsSchema,
+} from '@plusls/dsh-agent-hub'
 
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export type EffortLevelName = (typeof EFFORT_LEVELS)[number]
@@ -16,11 +22,15 @@ export const MODE_DEFINITIONS = [
   { id: 'plan', name: 'Plan', description: '只规划，不执行' },
   { id: 'dontAsk', name: "Don't ask", description: '不询问，未预授权则拒绝' },
   { id: 'auto', name: 'Auto', description: '由 Claude Code 自动分类决定' },
-] as const satisfies readonly { readonly id: PermissionMode; readonly name: string; readonly description: string }[]
+] as const satisfies readonly {
+  readonly id: PermissionMode
+  readonly name: string
+  readonly description: string
+}[]
 export type ClaudeModeId = (typeof MODE_DEFINITIONS)[number]['id']
 
 export function isModeId(value: string): value is ClaudeModeId {
-  return MODE_DEFINITIONS.some(mode => mode.id === value)
+  return MODE_DEFINITIONS.some((mode) => mode.id === value)
 }
 
 export function modeCatalog(): HarnessMode[] {
@@ -87,23 +97,25 @@ export function parseModelCatalog(rawModels: unknown): ClaudeModelCatalog {
   const parsed = rawModels.map((raw, index) => parseModel(raw, index))
   const seen = new Set<string>()
   for (const model of parsed) {
-    if (seen.has(model.id)) throw new TypeError('Claude Code advertised duplicate model ' + JSON.stringify(model.id))
+    if (seen.has(model.id))
+      throw new TypeError('Claude Code advertised duplicate model ' + JSON.stringify(model.id))
     seen.add(model.id)
   }
-  const models = parsed.filter(model => model.id !== 'default')
-  const defaultEntry = parsed.find(model => model.id === 'default')
+  const models = parsed.filter((model) => model.id !== 'default')
+  const defaultEntry = parsed.find((model) => model.id === 'default')
   const resolvedModelAliases = new Map<string, string>()
   for (const model of models) {
     if (model.resolvedModel === undefined || model.resolvedModel === model.id) continue
-    if (!resolvedModelAliases.has(model.resolvedModel)) resolvedModelAliases.set(model.resolvedModel, model.id)
+    if (!resolvedModelAliases.has(model.resolvedModel))
+      resolvedModelAliases.set(model.resolvedModel, model.id)
   }
   let defaultModelId: string | undefined
   if (defaultEntry !== undefined) {
     const resolved = defaultEntry.resolvedModel
     if (resolved !== undefined) {
-      defaultModelId = models.some(model => model.id === resolved)
+      defaultModelId = models.some((model) => model.id === resolved)
         ? resolved
-        : resolvedModelAliases.get(resolved) ?? resolved
+        : (resolvedModelAliases.get(resolved) ?? resolved)
     }
   }
   if (defaultModelId !== undefined) resolvedModelAliases.set('default', defaultModelId)
@@ -111,8 +123,11 @@ export function parseModelCatalog(rawModels: unknown): ClaudeModelCatalog {
 }
 
 /** 把具体模型 id、resolvedModel 或 default 别名解析成具体模型 id；未知显式 id 返回 undefined。 */
-export function resolveClaudeModelId(catalog: ClaudeModelCatalog, modelId: string): string | undefined {
-  if (catalog.models.some(model => model.id === modelId)) return modelId
+export function resolveClaudeModelId(
+  catalog: ClaudeModelCatalog,
+  modelId: string,
+): string | undefined {
+  if (catalog.models.some((model) => model.id === modelId)) return modelId
   return catalog.resolvedModelAliases.get(modelId)
 }
 
@@ -120,19 +135,26 @@ export function resolveClaudeModelId(catalog: ClaudeModelCatalog, modelId: strin
 export function resolveRequestedModel(catalog: ClaudeModelCatalog, requested: string): string {
   const resolved = resolveClaudeModelId(catalog, requested)
   if (resolved !== undefined) return resolved
-  if (requested === 'default') throw new TypeError('Claude Code default model alias has no resolved concrete model')
+  if (requested === 'default')
+    throw new TypeError('Claude Code default model alias has no resolved concrete model')
   return requested
 }
 
 /** 把不在目录中的显式模型补进目录；能从 resolvedModel 找到模板时复制其元数据，否则按标准档位处理。 */
-export function withExplicitModel(catalog: ClaudeModelCatalog, modelId: string): ClaudeModelCatalog {
-  if (modelId === 'default') throw new TypeError('Claude Code default alias must resolve to a concrete model')
-  if (catalog.models.some(model => model.id === modelId)) return catalog
+export function withExplicitModel(
+  catalog: ClaudeModelCatalog,
+  modelId: string,
+): ClaudeModelCatalog {
+  if (modelId === 'default')
+    throw new TypeError('Claude Code default alias must resolve to a concrete model')
+  if (catalog.models.some((model) => model.id === modelId)) return catalog
   const aliasId = catalog.resolvedModelAliases.get(modelId)
-  const template = aliasId === undefined ? undefined : catalog.models.find(model => model.id === aliasId)
-  const model: ClaudeModel = template === undefined
-    ? { id: modelId, reasoningEfforts: [...EFFORT_LEVELS] }
-    : { ...template, id: modelId }
+  const template =
+    aliasId === undefined ? undefined : catalog.models.find((model) => model.id === aliasId)
+  const model: ClaudeModel =
+    template === undefined
+      ? { id: modelId, reasoningEfforts: [...EFFORT_LEVELS] }
+      : { ...template, id: modelId }
   return { ...catalog, models: [...catalog.models, model] }
 }
 
@@ -145,9 +167,11 @@ export function modelIdForSwitch(
   if (requestedModel === null) {
     return catalog.defaultModelId ?? resolveClaudeModelId(catalog, toModel) ?? toModel
   }
-  return resolveClaudeModelId(catalog, requestedModel)
-    ?? resolveClaudeModelId(catalog, toModel)
-    ?? requestedModel
+  return (
+    resolveClaudeModelId(catalog, requestedModel) ??
+    resolveClaudeModelId(catalog, toModel) ??
+    requestedModel
+  )
 }
 
 /** 实例配置中的默认模型与各模型默认档位。 */
@@ -199,12 +223,21 @@ export function defaultReasoningEffortOf(
   const override = defaults.defaultReasoningEfforts[model.id]
   if (override !== undefined) {
     if (!model.reasoningEfforts.includes(override)) {
-      throw new TypeError('Claude Code model ' + JSON.stringify(model.id) + ' does not support default reasoning effort ' + JSON.stringify(override))
+      throw new TypeError(
+        'Claude Code model ' +
+          JSON.stringify(model.id) +
+          ' does not support default reasoning effort ' +
+          JSON.stringify(override),
+      )
     }
     return override
   }
   if (model.id === defaults.defaultModel) {
-    throw new TypeError('Claude Code default model ' + JSON.stringify(model.id) + ' requires a default reasoning effort')
+    throw new TypeError(
+      'Claude Code default model ' +
+        JSON.stringify(model.id) +
+        ' requires a default reasoning effort',
+    )
   }
   const inherited = defaults.defaultReasoningEfforts[defaults.defaultModel]
   if (inherited !== undefined && model.reasoningEfforts.includes(inherited)) return inherited
@@ -212,7 +245,7 @@ export function defaultReasoningEffortOf(
 }
 
 function hubModelOf(defaults: ReasoningDefaults, model: ClaudeModel): HarnessModel {
-  const reasoningEfforts: HarnessReasoningEffort[] = model.reasoningEfforts.map(id => ({ id }))
+  const reasoningEfforts: HarnessReasoningEffort[] = model.reasoningEfforts.map((id) => ({ id }))
   const defaultReasoningEffort = defaultReasoningEffortOf(defaults, model)
   return {
     id: model.id,
@@ -235,7 +268,10 @@ export function catalogFromModels(models: HarnessModel[]): HarnessCatalog {
 }
 
 /** 由内部模型目录与实例默认值生成 Hub 可用的完整目录。 */
-export function buildHubCatalog(catalog: ClaudeModelCatalog, defaults: ReasoningDefaults): HarnessCatalog {
-  const models = catalog.models.map(model => hubModelOf(defaults, model))
+export function buildHubCatalog(
+  catalog: ClaudeModelCatalog,
+  defaults: ReasoningDefaults,
+): HarnessCatalog {
+  const models = catalog.models.map((model) => hubModelOf(defaults, model))
   return catalogFromModels(models)
 }

@@ -37,7 +37,10 @@ function readString(record: Readonly<Record<string, unknown>>, key: string): str
   return typeof value === 'string' ? value : undefined
 }
 
-function readNonEmptyString(record: Readonly<Record<string, unknown>>, key: string): string | undefined {
+function readNonEmptyString(
+  record: Readonly<Record<string, unknown>>,
+  key: string,
+): string | undefined {
   return nonEmpty(readString(record, key))
 }
 
@@ -96,11 +99,17 @@ function parseQuestions(input: Record<string, unknown>): ClaudeQuestion[] | unde
   return questions
 }
 
-function answerText(answer: { readonly selected: readonly string[]; readonly custom?: string | undefined }): string | undefined {
+function answerText(answer: {
+  readonly selected: readonly string[]
+  readonly custom?: string | undefined
+}): string | undefined {
   const parts = [...answer.selected]
   const custom = nonEmpty(answer.custom)
   if (custom !== undefined) parts.push(custom)
-  const text = parts.map(part => part.trim()).filter(part => part.length > 0).join(', ')
+  const text = parts
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .join(', ')
   return text.length === 0 ? undefined : text
 }
 
@@ -126,12 +135,16 @@ function permissionRequest(
     ...(descriptionParts.length === 0 ? {} : { description: descriptionParts.join('\n') }),
     actions: [
       { id: 'allow', label: 'Allow', behavior: 'allow', variant: 'primary' },
-      ...(suggestions === undefined ? [] : [{
-        id: 'allow-always',
-        label: alwaysAllowLabel(suggestions),
-        behavior: 'allow' as const,
-        variant: 'secondary' as const,
-      }]),
+      ...(suggestions === undefined
+        ? []
+        : [
+            {
+              id: 'allow-always',
+              label: alwaysAllowLabel(suggestions),
+              behavior: 'allow' as const,
+              variant: 'secondary' as const,
+            },
+          ]),
       { id: 'deny', label: 'Deny', behavior: 'deny', variant: 'danger' },
     ],
   }
@@ -141,16 +154,25 @@ const ALWAYS_ALLOW_ACTION_ID = 'allow-always'
 
 function alwaysAllowLabel(suggestions: readonly PermissionUpdate[]): string {
   const destination = suggestions[0]?.destination
-  if (destination === undefined || !suggestions.every(suggestion => suggestion.destination === destination)) {
+  if (
+    destination === undefined ||
+    !suggestions.every((suggestion) => suggestion.destination === destination)
+  ) {
     return 'Always allow'
   }
   switch (destination) {
-    case 'session': return 'Always allow this session'
-    case 'projectSettings': return 'Always allow in this project'
-    case 'localSettings': return 'Always allow in local settings'
-    case 'userSettings': return 'Always allow for user'
-    case 'cliArg': return 'Always allow'
-    default: return 'Always allow'
+    case 'session':
+      return 'Always allow this session'
+    case 'projectSettings':
+      return 'Always allow in this project'
+    case 'localSettings':
+      return 'Always allow in local settings'
+    case 'userSettings':
+      return 'Always allow for user'
+    case 'cliArg':
+      return 'Always allow'
+    default:
+      return 'Always allow'
   }
 }
 
@@ -169,7 +191,8 @@ async function handlePermission(
       const result: PermissionResult = {
         behavior: 'allow',
         updatedInput: updated === undefined ? input : { ...input, ...updated },
-        decisionClassification: response.actionId === ALWAYS_ALLOW_ACTION_ID ? 'user_permanent' : 'user_temporary',
+        decisionClassification:
+          response.actionId === ALWAYS_ALLOW_ACTION_ID ? 'user_permanent' : 'user_temporary',
       }
       if (response.actionId === ALWAYS_ALLOW_ACTION_ID && suggestions !== undefined) {
         result.updatedPermissions = [...suggestions]
@@ -201,23 +224,27 @@ async function handleQuestions(
     ...(question.options === undefined
       ? {}
       : {
-        options: question.options.map(option => ({
-          label: option.label,
-          ...(option.description === undefined ? {} : { description: option.description }),
-        })),
-      }),
+          options: question.options.map((option) => ({
+            label: option.label,
+            ...(option.description === undefined ? {} : { description: option.description }),
+          })),
+        }),
     ...(question.multiSelect === true ? { multiSelect: true } : {}),
   }))
-  const response: HarnessInteractionResponse = await launch.interactions.request({
-    kind: 'questions',
-    questions: hubQuestions,
-  }, signal)
+  const response: HarnessInteractionResponse = await launch.interactions.request(
+    {
+      kind: 'questions',
+      questions: hubQuestions,
+    },
+    signal,
+  )
   if (response.kind !== 'questions') return denied('Unexpected question response')
   const answers: Record<string, string> = {}
   for (const { id, question } of keyed) {
-    const answer = response.answers.find(entry => entry.id === id)
+    const answer = response.answers.find((entry) => entry.id === id)
     const value = answer === undefined ? undefined : answerText(answer)
-    if (value === undefined) return denied('No answer provided for question ' + JSON.stringify(question.question))
+    if (value === undefined)
+      return denied('No answer provided for question ' + JSON.stringify(question.question))
     answers[question.question] = value
   }
   return { behavior: 'allow', updatedInput: { ...input, answers } }
@@ -230,7 +257,10 @@ async function handlePlan(
   plan: string,
   signal: AbortSignal,
 ): Promise<PermissionResult> {
-  const response: HarnessInteractionResponse = await launch.interactions.request({ kind: 'plan', plan }, signal)
+  const response: HarnessInteractionResponse = await launch.interactions.request(
+    { kind: 'plan', plan },
+    signal,
+  )
   if (response.kind !== 'plan') return denied('Unexpected plan response')
   if (!response.approved) {
     return denied(nonEmpty(response.feedback) ?? 'Plan rejected')
@@ -255,9 +285,12 @@ export function createCanUseTool(launch: HarnessLaunch, hooks: CanUseToolHooks):
         if (plan !== undefined) return await handlePlan(launch, hooks, input, plan, options.signal)
       }
       // SDK 把“始终允许”这类持久规则建议放在 suggestions；suppressAlwaysAllowRule 为 true 时不得提供该选项。
-      const suggestions = options.suppressAlwaysAllowRule === true || options.suggestions === undefined || options.suggestions.length === 0
-        ? undefined
-        : options.suggestions
+      const suggestions =
+        options.suppressAlwaysAllowRule === true ||
+        options.suggestions === undefined ||
+        options.suggestions.length === 0
+          ? undefined
+          : options.suggestions
       return await handlePermission(
         launch,
         permissionRequest(toolName, input, options, suggestions),

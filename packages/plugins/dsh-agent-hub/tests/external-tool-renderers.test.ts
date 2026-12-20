@@ -32,19 +32,31 @@ const shellView = (result: ExternalToolView['result'] = null): ExternalToolView 
 describe('harness timeline renderer registries', () => {
   it('registers custom tool renderers by adapter type, raw tool name and version', () => {
     const dispose = registerHarnessExternalToolRenderer('test-adapter', 'Bash', 1, renderer)
-    const disposeOther = registerHarnessExternalToolRenderer('test-adapter', 'Read', 1, otherRenderer)
+    const disposeOther = registerHarnessExternalToolRenderer(
+      'test-adapter',
+      'Read',
+      1,
+      otherRenderer,
+    )
     expect(getHarnessExternalToolRenderer('test-adapter', 'Bash', 1)).toBe(renderer)
     expect(getHarnessExternalToolRenderer('test-adapter', 'Read', 1)).toBe(otherRenderer)
     expect(getHarnessExternalToolRenderer('test-adapter', 'Bash', 2)).toBeUndefined()
     expect(getHarnessExternalToolRenderer('other-adapter', 'Bash', 1)).toBeUndefined()
-    expect(() => registerHarnessExternalToolRenderer('test-adapter', 'Bash', 1, otherRenderer)).toThrow()
+    expect(() =>
+      registerHarnessExternalToolRenderer('test-adapter', 'Bash', 1, otherRenderer),
+    ).toThrow()
     expect(() => registerHarnessExternalToolRenderer('Bad_Id', 'Bash', 1, renderer)).toThrow()
     expect(() => registerHarnessExternalToolRenderer('test-adapter', '', 1, renderer)).toThrow()
     expect(() => registerHarnessExternalToolRenderer('test-adapter', 'Bash', 0, renderer)).toThrow()
     dispose()
     dispose()
     expect(getHarnessExternalToolRenderer('test-adapter', 'Bash', 1)).toBeUndefined()
-    const replacement = registerHarnessExternalToolRenderer('test-adapter', 'Bash', 1, otherRenderer)
+    const replacement = registerHarnessExternalToolRenderer(
+      'test-adapter',
+      'Bash',
+      1,
+      otherRenderer,
+    )
     dispose()
     expect(getHarnessExternalToolRenderer('test-adapter', 'Bash', 1)).toBe(otherRenderer)
     replacement()
@@ -55,9 +67,15 @@ describe('harness timeline renderer registries', () => {
     const dispose = registerHarnessTimelineRenderer('test-adapter', 'plan-card', 1, renderer)
     expect(getHarnessTimelineRenderer('test-adapter', 'plan-card', 1)).toBe(renderer)
     expect(getHarnessTimelineRenderer('test-adapter', 'plan-card', 2)).toBeUndefined()
-    expect(() => registerHarnessTimelineRenderer('test-adapter', 'plan-card', 1, otherRenderer)).toThrow()
-    expect(() => registerHarnessTimelineRenderer('test-adapter', 'bad kind!', 1, renderer)).toThrow()
-    expect(() => registerHarnessTimelineRenderer('test-adapter', 'plan-card', 0, renderer)).toThrow()
+    expect(() =>
+      registerHarnessTimelineRenderer('test-adapter', 'plan-card', 1, otherRenderer),
+    ).toThrow()
+    expect(() =>
+      registerHarnessTimelineRenderer('test-adapter', 'bad kind!', 1, renderer),
+    ).toThrow()
+    expect(() =>
+      registerHarnessTimelineRenderer('test-adapter', 'plan-card', 0, renderer),
+    ).toThrow()
     dispose()
     expect(getHarnessTimelineRenderer('test-adapter', 'plan-card', 1)).toBeUndefined()
   })
@@ -68,9 +86,19 @@ describe('harness timeline renderer registries', () => {
     const unsubscribeTool = subscribeHarnessExternalToolRenderers(toolListener)
     const unsubscribeTimeline = subscribeHarnessTimelineRenderers(timelineListener)
     try {
-      const disposeTool = registerHarnessExternalToolRenderer('test-adapter', 'notify-tool', 1, () => null)
+      const disposeTool = registerHarnessExternalToolRenderer(
+        'test-adapter',
+        'notify-tool',
+        1,
+        () => null,
+      )
       expect(toolListener).toHaveBeenCalledTimes(1)
-      const disposeTimeline = registerHarnessTimelineRenderer('test-adapter', 'notify-event', 1, () => null)
+      const disposeTimeline = registerHarnessTimelineRenderer(
+        'test-adapter',
+        'notify-event',
+        1,
+        () => null,
+      )
       expect(toolListener).toHaveBeenCalledTimes(2)
       expect(timelineListener).toHaveBeenCalledTimes(2)
       disposeTool()
@@ -207,7 +235,9 @@ describe('external tool display models', () => {
       result: null,
     }
     expect(externalToolDisplayModel(contentSearch).summary).toBe('needle · /tmp')
-    expect(externalToolDisplayModel(contentSearch).inputText).toBe(JSON.stringify({ path: '/tmp' }, null, 2))
+    expect(externalToolDisplayModel(contentSearch).inputText).toBe(
+      JSON.stringify({ path: '/tmp' }, null, 2),
+    )
 
     const fetch: ExternalToolView = {
       call: {
@@ -284,9 +314,18 @@ describe('unified timeline conversation definition records', () => {
   }
 
   it('matches unified timeline records by type and stable id', () => {
-    expect(matchTimelineRecord(TIMELINE_RECORD, callRecord)).toEqual({ id: 'tool:call-1', role: 'start' })
-    expect(matchTimelineRecord(TIMELINE_RECORD, resultRecord)).toEqual({ id: 'tool:call-1', role: 'update' })
-    expect(matchTimelineRecord(TIMELINE_RECORD, adapterEvent)).toEqual({ id: 'adapter:plan-1', role: 'start' })
+    expect(matchTimelineRecord(TIMELINE_RECORD, callRecord)).toEqual({
+      id: 'tool:call-1',
+      role: 'start',
+    })
+    expect(matchTimelineRecord(TIMELINE_RECORD, resultRecord)).toEqual({
+      id: 'tool:call-1',
+      role: 'update',
+    })
+    expect(matchTimelineRecord(TIMELINE_RECORD, adapterEvent)).toEqual({
+      id: 'adapter:plan-1',
+      role: 'start',
+    })
     expect(matchTimelineRecord(TIMELINE_RECORD, { timelineVersion: 1, type: 'other' })).toBeNull()
     expect(matchTimelineRecord('plugin:agent-hub/other', callRecord)).toBeNull()
   })
@@ -305,8 +344,12 @@ describe('unified timeline conversation definition records', () => {
     if (finished.type !== 'external-tool') throw new Error('expected tool node')
     expect(finished.view.result?.outcome).toEqual(resultRecord.outcome)
     expect(() => updateTimelineRecord(finished, resultRecord)).toThrow(/already finished/)
-    expect(() => updateTimelineRecord(started, { ...resultRecord, id: 'call-2' })).toThrow(/does not match/)
-    expect(() => updateTimelineRecord(started, { ...resultRecord, kind: 'read', data: null })).toThrow(/kind or version/)
+    expect(() => updateTimelineRecord(started, { ...resultRecord, id: 'call-2' })).toThrow(
+      /does not match/,
+    )
+    expect(() =>
+      updateTimelineRecord(started, { ...resultRecord, kind: 'read', data: null }),
+    ).toThrow(/kind or version/)
     expect(() => updateTimelineRecord(started, { ...resultRecord, kindVersion: 2 })).toThrow()
   })
 
@@ -329,8 +372,14 @@ describe('unified timeline conversation definition records', () => {
       outcome: { status: 'completed', output: 'done', error: null, truncated: false },
       data: { url: 'file://image.png' },
     }
-    expect(matchTimelineRecord(TIMELINE_RECORD, customCall)).toEqual({ id: 'tool:custom-1', role: 'start' })
-    expect(matchTimelineRecord(TIMELINE_RECORD, customResult)).toEqual({ id: 'tool:custom-1', role: 'update' })
+    expect(matchTimelineRecord(TIMELINE_RECORD, customCall)).toEqual({
+      id: 'tool:custom-1',
+      role: 'start',
+    })
+    expect(matchTimelineRecord(TIMELINE_RECORD, customResult)).toEqual({
+      id: 'tool:custom-1',
+      role: 'update',
+    })
     const started = startTimelineRecord(customCall)
     expect(started).toEqual({
       type: 'external-tool',
@@ -348,8 +397,9 @@ describe('unified timeline conversation definition records', () => {
     const finished = updateTimelineRecord(started, customResult)
     if (finished.type !== 'external-tool') throw new Error('expected tool node')
     expect(finished.view.result?.outcome).toEqual(customResult.outcome)
-    expect(() => updateTimelineRecord(started, { ...customResult, adapterCustomKindVersion: 3 }))
-      .toThrow(/kind or version/)
+    expect(() =>
+      updateTimelineRecord(started, { ...customResult, adapterCustomKindVersion: 3 }),
+    ).toThrow(/kind or version/)
   })
 
   it('updates adapter_custom events by id and rejects kind or id changes', () => {
@@ -370,6 +420,8 @@ describe('unified timeline conversation definition records', () => {
       data: { title: 'next' },
     })
     expect(() => updateTimelineRecord(started, { ...adapterEvent, id: 'plan-2' })).toThrow(/id/)
-    expect(() => updateTimelineRecord(started, { ...adapterEvent, kind: 'other-card' })).toThrow(/kind or version/)
+    expect(() => updateTimelineRecord(started, { ...adapterEvent, kind: 'other-card' })).toThrow(
+      /kind or version/,
+    )
   })
 })

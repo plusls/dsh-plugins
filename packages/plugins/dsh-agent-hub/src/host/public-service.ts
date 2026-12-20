@@ -32,8 +32,13 @@ export interface ServiceCallOptions {
 
 export type DescribeCatalogOptions = HubDescribeCatalogPayload & ServiceCallOptions
 
-export type DshStartHubAgentOptions = Extract<HubStartAgentPayload, { runtime: { kind: 'dsh' } }> & ServiceCallOptions
-export type AdapterStartHubAgentOptions = Extract<HubStartAgentPayload, { runtime: { kind: 'adapter' } }> & ServiceCallOptions
+export type DshStartHubAgentOptions = Extract<HubStartAgentPayload, { runtime: { kind: 'dsh' } }> &
+  ServiceCallOptions
+export type AdapterStartHubAgentOptions = Extract<
+  HubStartAgentPayload,
+  { runtime: { kind: 'adapter' } }
+> &
+  ServiceCallOptions
 export type StartHubAgentOptions = DshStartHubAgentOptions | AdapterStartHubAgentOptions
 
 export interface AgentHubService extends AgentHubLike {

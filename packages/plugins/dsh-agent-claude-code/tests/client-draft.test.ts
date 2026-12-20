@@ -58,7 +58,10 @@ describe('Claude Code settings instance draft', () => {
     })
     expect(draft.defaultModel).toBe('')
     expect(draft.defaultReasoningEfforts).toEqual({ default: 'high' })
-    expect(buildInstanceOptions(draft, MODELS)).toEqual({ ok: false, error: 'defaultModelRequired' })
+    expect(buildInstanceOptions(draft, MODELS)).toEqual({
+      ok: false,
+      error: 'defaultModelRequired',
+    })
     expect(buildInstanceOptions({ ...draft, defaultModel: 'sonnet' }, MODELS)).toEqual({
       ok: true,
       value: {
@@ -74,15 +77,18 @@ describe('Claude Code settings instance draft', () => {
   })
 
   it('builds normalized instance options from trimmed values and env JSON', () => {
-    const result = buildInstanceOptions({
-      ...EMPTY_DRAFT,
-      displayName: '  Claude (DS)  ',
-      executable: '  /opt/claude  ',
-      configDir: '   ',
-      defaultModel: ' sonnet ',
-      envText: '{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1234","CUSTOM":"abc=def"}',
-      defaultReasoningEfforts: { sonnet: 'low', haiku: 'high' },
-    }, MODELS)
+    const result = buildInstanceOptions(
+      {
+        ...EMPTY_DRAFT,
+        displayName: '  Claude (DS)  ',
+        executable: '  /opt/claude  ',
+        configDir: '   ',
+        defaultModel: ' sonnet ',
+        envText: '{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1234","CUSTOM":"abc=def"}',
+        defaultReasoningEfforts: { sonnet: 'low', haiku: 'high' },
+      },
+      MODELS,
+    )
     expect(result).toEqual({
       ok: true,
       value: {
@@ -98,30 +104,55 @@ describe('Claude Code settings instance draft', () => {
   })
 
   it('requires a concrete model and concrete efforts for known and custom models', () => {
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude' }, MODELS))
-      .toEqual({ ok: false, error: 'defaultModelRequired' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude', defaultModel: 'default' }, MODELS))
-      .toEqual({ ok: false, error: 'defaultModelInvalid' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude', defaultModel: 'sonnet' }, MODELS))
-      .toEqual({ ok: false, error: 'effortRequired' })
-    expect(buildInstanceOptions({
-      ...EMPTY_DRAFT,
-      displayName: 'Claude',
-      defaultModel: 'sonnet',
-      defaultReasoningEfforts: { sonnet: 'max' },
-    }, MODELS)).toEqual({ ok: false, error: 'effortInvalid' })
-    expect(buildInstanceOptions({
-      ...EMPTY_DRAFT,
-      displayName: 'Claude',
-      defaultModel: 'sonnet',
-      defaultReasoningEfforts: { sonnet: 'low', haiku: 'low' },
-    }, HAIKU_WITHOUT_EFFORTS)).toEqual({ ok: false, error: 'effortInvalid' })
-    expect(buildInstanceOptions({
-      ...EMPTY_DRAFT,
-      displayName: 'Claude',
-      defaultModel: 'sonnet',
-      defaultReasoningEfforts: { sonnet: 'low', plain: 'high' },
-    }, MODELS)).toEqual({
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude' }, MODELS)).toEqual({
+      ok: false,
+      error: 'defaultModelRequired',
+    })
+    expect(
+      buildInstanceOptions(
+        { ...EMPTY_DRAFT, displayName: 'Claude', defaultModel: 'default' },
+        MODELS,
+      ),
+    ).toEqual({ ok: false, error: 'defaultModelInvalid' })
+    expect(
+      buildInstanceOptions(
+        { ...EMPTY_DRAFT, displayName: 'Claude', defaultModel: 'sonnet' },
+        MODELS,
+      ),
+    ).toEqual({ ok: false, error: 'effortRequired' })
+    expect(
+      buildInstanceOptions(
+        {
+          ...EMPTY_DRAFT,
+          displayName: 'Claude',
+          defaultModel: 'sonnet',
+          defaultReasoningEfforts: { sonnet: 'max' },
+        },
+        MODELS,
+      ),
+    ).toEqual({ ok: false, error: 'effortInvalid' })
+    expect(
+      buildInstanceOptions(
+        {
+          ...EMPTY_DRAFT,
+          displayName: 'Claude',
+          defaultModel: 'sonnet',
+          defaultReasoningEfforts: { sonnet: 'low', haiku: 'low' },
+        },
+        HAIKU_WITHOUT_EFFORTS,
+      ),
+    ).toEqual({ ok: false, error: 'effortInvalid' })
+    expect(
+      buildInstanceOptions(
+        {
+          ...EMPTY_DRAFT,
+          displayName: 'Claude',
+          defaultModel: 'sonnet',
+          defaultReasoningEfforts: { sonnet: 'low', plain: 'high' },
+        },
+        MODELS,
+      ),
+    ).toEqual({
       ok: true,
       value: {
         displayName: 'Claude',
@@ -136,17 +167,27 @@ describe('Claude Code settings instance draft', () => {
   })
 
   it('requires a standard effort for a model outside the queried catalog', () => {
-    expect(buildInstanceOptions({
-      ...EMPTY_DRAFT,
-      displayName: 'Claude',
-      defaultModel: 'deepseek-flash',
-    }, MODELS)).toEqual({ ok: false, error: 'effortRequired' })
-    expect(buildInstanceOptions({
-      ...EMPTY_DRAFT,
-      displayName: 'Claude',
-      defaultModel: 'deepseek-flash',
-      defaultReasoningEfforts: { 'deepseek-flash': 'high' },
-    }, MODELS)).toEqual({
+    expect(
+      buildInstanceOptions(
+        {
+          ...EMPTY_DRAFT,
+          displayName: 'Claude',
+          defaultModel: 'deepseek-flash',
+        },
+        MODELS,
+      ),
+    ).toEqual({ ok: false, error: 'effortRequired' })
+    expect(
+      buildInstanceOptions(
+        {
+          ...EMPTY_DRAFT,
+          displayName: 'Claude',
+          defaultModel: 'deepseek-flash',
+          defaultReasoningEfforts: { 'deepseek-flash': 'high' },
+        },
+        MODELS,
+      ),
+    ).toEqual({
       ok: true,
       value: {
         displayName: 'Claude',
@@ -161,12 +202,17 @@ describe('Claude Code settings instance draft', () => {
   })
 
   it('omits effort configuration for a known model without reasoning efforts', () => {
-    expect(buildInstanceOptions({
-      ...EMPTY_DRAFT,
-      displayName: 'Claude',
-      defaultModel: 'haiku',
-      defaultReasoningEfforts: { haiku: 'low' },
-    }, HAIKU_WITHOUT_EFFORTS)).toEqual({
+    expect(
+      buildInstanceOptions(
+        {
+          ...EMPTY_DRAFT,
+          displayName: 'Claude',
+          defaultModel: 'haiku',
+          defaultReasoningEfforts: { haiku: 'low' },
+        },
+        HAIKU_WITHOUT_EFFORTS,
+      ),
+    ).toEqual({
       ok: true,
       value: {
         displayName: 'Claude',
@@ -181,22 +227,49 @@ describe('Claude Code settings instance draft', () => {
   })
 
   it('rejects missing names, invalid env values and conflicting config directories', () => {
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: '  ' })).toEqual({ ok: false, error: 'displayNameRequired' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude', envText: 'NOT_JSON' })).toEqual({ ok: false, error: 'envInvalid' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude', envText: '[]' })).toEqual({ ok: false, error: 'envInvalid' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude', envText: '{"A":1}' })).toEqual({ ok: false, error: 'envInvalid' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude', envText: '{"1BAD":"x"}' })).toEqual({ ok: false, error: 'envInvalid' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude', envText: '{"ANTHROPIC_AUTH_TOKEN":"x"}' })).toEqual({ ok: false, error: 'envInvalid' })
-    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude', configDir: '/tmp/claude', envText: '{"CLAUDE_CONFIG_DIR":"/other"}' })).toEqual({ ok: false, error: 'configDirConflict' })
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: '  ' })).toEqual({
+      ok: false,
+      error: 'displayNameRequired',
+    })
+    expect(
+      buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude', envText: 'NOT_JSON' }),
+    ).toEqual({ ok: false, error: 'envInvalid' })
+    expect(buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude', envText: '[]' })).toEqual({
+      ok: false,
+      error: 'envInvalid',
+    })
+    expect(
+      buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude', envText: '{"A":1}' }),
+    ).toEqual({ ok: false, error: 'envInvalid' })
+    expect(
+      buildInstanceOptions({ ...EMPTY_DRAFT, displayName: 'Claude', envText: '{"1BAD":"x"}' }),
+    ).toEqual({ ok: false, error: 'envInvalid' })
+    expect(
+      buildInstanceOptions({
+        ...EMPTY_DRAFT,
+        displayName: 'Claude',
+        envText: '{"ANTHROPIC_AUTH_TOKEN":"x"}',
+      }),
+    ).toEqual({ ok: false, error: 'envInvalid' })
+    expect(
+      buildInstanceOptions({
+        ...EMPTY_DRAFT,
+        displayName: 'Claude',
+        configDir: '/tmp/claude',
+        envText: '{"CLAUDE_CONFIG_DIR":"/other"}',
+      }),
+    ).toEqual({ ok: false, error: 'configDirConflict' })
   })
 
   it('builds a catalog query from connection fields without requiring a default model', () => {
-    expect(buildInstanceQuery({
-      ...EMPTY_DRAFT,
-      executable: '  /opt/claude  ',
-      configDir: '  /tmp/claude  ',
-      envText: '{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1234"}',
-    })).toEqual({
+    expect(
+      buildInstanceQuery({
+        ...EMPTY_DRAFT,
+        executable: '  /opt/claude  ',
+        configDir: '  /tmp/claude  ',
+        envText: '{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1234"}',
+      }),
+    ).toEqual({
       ok: true,
       value: {
         executable: '/opt/claude',
@@ -204,22 +277,42 @@ describe('Claude Code settings instance draft', () => {
         env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1234' },
       },
     })
-    expect(buildInstanceQuery({ ...EMPTY_DRAFT, envText: 'NOT_JSON' })).toEqual({ ok: false, error: 'envInvalid' })
-    expect(buildInstanceQuery({ ...EMPTY_DRAFT, configDir: '/tmp/claude', envText: '{"CLAUDE_CONFIG_DIR":"/other"}' }))
-      .toEqual({ ok: false, error: 'configDirConflict' })
+    expect(buildInstanceQuery({ ...EMPTY_DRAFT, envText: 'NOT_JSON' })).toEqual({
+      ok: false,
+      error: 'envInvalid',
+    })
+    expect(
+      buildInstanceQuery({
+        ...EMPTY_DRAFT,
+        configDir: '/tmp/claude',
+        envText: '{"CLAUDE_CONFIG_DIR":"/other"}',
+      }),
+    ).toEqual({ ok: false, error: 'configDirConflict' })
   })
 
   it('validates model catalog query responses from the Host', () => {
-    expect(parseCatalogQueryResult({
-      models: [{ id: 'sonnet', name: 'Sonnet', reasoningEfforts: ['low', 'high'] }],
-      defaultModel: 'sonnet',
-    })).toEqual({
+    expect(
+      parseCatalogQueryResult({
+        models: [{ id: 'sonnet', name: 'Sonnet', reasoningEfforts: ['low', 'high'] }],
+        defaultModel: 'sonnet',
+      }),
+    ).toEqual({
       models: [{ id: 'sonnet', name: 'Sonnet', reasoningEfforts: ['low', 'high'] }],
       defaultModel: 'sonnet',
     })
-    expect(parseCatalogQueryResult({ models: [], defaultModel: null })).toEqual({ models: [], defaultModel: null })
-    expect(parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: ['bogus'] }], defaultModel: null })).toBeUndefined()
-    expect(parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: [] }], defaultModel: 1 })).toBeUndefined()
+    expect(parseCatalogQueryResult({ models: [], defaultModel: null })).toEqual({
+      models: [],
+      defaultModel: null,
+    })
+    expect(
+      parseCatalogQueryResult({
+        models: [{ id: 'x', reasoningEfforts: ['bogus'] }],
+        defaultModel: null,
+      }),
+    ).toBeUndefined()
+    expect(
+      parseCatalogQueryResult({ models: [{ id: 'x', reasoningEfforts: [] }], defaultModel: 1 }),
+    ).toBeUndefined()
     expect(parseCatalogQueryResult({ models: 'bad', defaultModel: null })).toBeUndefined()
   })
 })

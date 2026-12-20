@@ -83,9 +83,11 @@ export function hasPermissionEvent(events: Iterable<{ readonly type: string }>):
  * @returns 只有新建普通会话返回 true。
  */
 function isNewOrdinarySession(candidate: NewSessionCandidate): boolean {
-  return candidate.source === 'startup'
-    && !candidate.header.isSeeded
-    && candidate.header.origin === undefined
+  return (
+    candidate.source === 'startup' &&
+    !candidate.header.isSeeded &&
+    candidate.header.origin === undefined
+  )
 }
 
 /**
@@ -107,13 +109,17 @@ export function applyAutoDefault(
   if (!hooks.available) {
     if (state.unavailableWarned) return
     state.unavailableWarned = true
-    hooks.warn('dsh-auto-review-default: preset "auto" is unavailable; enable the Auto review bundle to make automatic review the default permission')
+    hooks.warn(
+      'dsh-auto-review-default: preset "auto" is unavailable; enable the Auto review bundle to make automatic review the default permission',
+    )
     return
   }
   try {
     hooks.select()
   } catch (error: unknown) {
-    hooks.warn(`dsh-auto-review-default: could not select preset "auto": ${error instanceof Error ? error.message : String(error)}`)
+    hooks.warn(
+      `dsh-auto-review-default: could not select preset "auto": ${error instanceof Error ? error.message : String(error)}`,
+    )
   }
 }
 
@@ -126,34 +132,44 @@ export function apply(ctx: Context): void {
   // 事件只来自创建方。serial 派发会等待本监听器读完事件并完成选择再交给填充。
   // 去掉 prepend 或改变注册时机后，填充写入的事件会让所有新会话都被判定为已有
   // 权限而跳过。
-  ctx.on('agent/created', async ({ agent, source }) => {
-    const candidate: NewSessionCandidate = { source, header: agent.session.header }
-    if (!isNewOrdinarySession(candidate)) return
-    // 读取期间其他调用方可以向已开放的会话写入权限，所以按 seq 追平后才做决定；
-    // 最后一次 seq 核对、权限判断和 set 之间不能有 await，否则仍会覆盖并发写入。
-    let hasPermission = false
-    try {
-      for (;;) {
-        const events = await agent.session.readEvents()
-        if (hasPermissionEvent(events)) {
-          hasPermission = true
-          break
+  ctx.on(
+    'agent/created',
+    async ({ agent, source }) => {
+      const candidate: NewSessionCandidate = { source, header: agent.session.header }
+      if (!isNewOrdinarySession(candidate)) return
+      // 读取期间其他调用方可以向已开放的会话写入权限，所以按 seq 追平后才做决定；
+      // 最后一次 seq 核对、权限判断和 set 之间不能有 await，否则仍会覆盖并发写入。
+      let hasPermission = false
+      try {
+        for (;;) {
+          const events = await agent.session.readEvents()
+          if (hasPermissionEvent(events)) {
+            hasPermission = true
+            break
+          }
+          if (events.length === agent.session.seq) break
         }
-        if (events.length === agent.session.seq) break
+      } catch (error: unknown) {
+        ctx.logger.warn(
+          `dsh-auto-review-default: could not inspect existing permission events: ${error instanceof Error ? error.message : String(error)}`,
+        )
+        return
       }
-    } catch (error: unknown) {
-      ctx.logger.warn(`dsh-auto-review-default: could not inspect existing permission events: ${error instanceof Error ? error.message : String(error)}`)
-      return
-    }
-    applyAutoDefault(
-      candidate,
-      hasPermission,
-      {
-        available: permissionPresets.names.includes(AUTO_PRESET),
-        select: () => { permissionPresets.set(agent.session, AUTO_PRESET) },
-        warn: (message) => { ctx.logger.warn(message) },
-      },
-      state,
-    )
-  }, { prepend: true })
+      applyAutoDefault(
+        candidate,
+        hasPermission,
+        {
+          available: permissionPresets.names.includes(AUTO_PRESET),
+          select: () => {
+            permissionPresets.set(agent.session, AUTO_PRESET)
+          },
+          warn: (message) => {
+            ctx.logger.warn(message)
+          },
+        },
+        state,
+      )
+    },
+    { prepend: true },
+  )
 }

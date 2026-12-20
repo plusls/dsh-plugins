@@ -35,7 +35,9 @@ export interface MessageRevertController {
   dispose: () => void
 }
 
-export function createMessageRevertController(deps: MessageRevertControllerDeps): MessageRevertController {
+export function createMessageRevertController(
+  deps: MessageRevertControllerDeps,
+): MessageRevertController {
   const lifetime = new AbortController()
   const inFlight = new Map<string, Promise<void>>()
   const ongoing = new Map<string, string>()
@@ -50,10 +52,15 @@ export function createMessageRevertController(deps: MessageRevertControllerDeps)
     getSnapshot: () => snapshot,
     subscribe(listener) {
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      return () => {
+        listeners.delete(listener)
+      }
     },
   }
-  const waitForListed = (childId: SessionId, signal: AbortSignal): Promise<'listed' | 'timeout' | 'aborted'> => {
+  const waitForListed = (
+    childId: SessionId,
+    signal: AbortSignal,
+  ): Promise<'listed' | 'timeout' | 'aborted'> => {
     const list = deps.sessions.list
     const listed = (): boolean => list.getSnapshot().byId[childId] !== undefined
     if (listed()) return Promise.resolve('listed')
@@ -68,9 +75,15 @@ export function createMessageRevertController(deps: MessageRevertControllerDeps)
         signal.removeEventListener('abort', onAbort)
         resolve(result)
       }
-      const onAbort = (): void => { finish('aborted') }
-      const unsubscribe = list.subscribe(() => { if (listed()) finish('listed') })
-      const timeout = setTimeout(() => { finish('timeout') }, CHILD_LIST_TIMEOUT_MS)
+      const onAbort = (): void => {
+        finish('aborted')
+      }
+      const unsubscribe = list.subscribe(() => {
+        if (listed()) finish('listed')
+      })
+      const timeout = setTimeout(() => {
+        finish('timeout')
+      }, CHILD_LIST_TIMEOUT_MS)
       signal.addEventListener('abort', onAbort, { once: true })
     })
   }
@@ -82,8 +95,9 @@ export function createMessageRevertController(deps: MessageRevertControllerDeps)
       const listed = await waitForListed(childId, signal)
       if (listed === 'aborted' || signal.aborted) return
       if (listed === 'timeout') throw new Error('created revert session was not listed in time')
-      const viewed = Object.values(deps.sessions.list.getSnapshot().byId)
-        .find(row => (row.retainedBy.mainView ?? 0) > 0)
+      const viewed = Object.values(deps.sessions.list.getSnapshot().byId).find(
+        (row) => (row.retainedBy.mainView ?? 0) > 0,
+      )
       if (viewed !== undefined && String(viewed.id) === sessionId) deps.openSession(child.sessionId)
     } catch (caught: unknown) {
       if (!signal.aborted) deps.notifyFailure(deps.failureLabel() + ': ' + errorText(caught))

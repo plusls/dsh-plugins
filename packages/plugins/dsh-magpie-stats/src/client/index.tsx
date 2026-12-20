@@ -46,29 +46,54 @@ export function apply(ctx: Context): void {
     element.dataset.magpieStats = ''
     element.textContent = STYLES
     globalThis.document.head.append(element)
-    return () => { element.remove() }
+    return () => {
+      element.remove()
+    }
   }, 'magpie-stats: styles')
   ctx.effect(() => store.start(), 'magpie-stats: snapshot polling')
-  ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-    name: 'conversation.composer.dock',
-    id: 'magpie-stats',
-    order: 3,
-    locale: LOCALE_NS,
-    inject: () => ({ t }),
-  }, MagpiePill)), 'magpie-stats: composer pill')
+  ctx.effect(
+    () =>
+      ctx.slots.inject('conversation.composer.dock', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.composer.dock',
+            id: 'magpie-stats',
+            order: 3,
+            locale: LOCALE_NS,
+            inject: () => ({ t }),
+          },
+          MagpiePill,
+        ),
+      ),
+    'magpie-stats: composer pill',
+  )
   const form = ctx.configForms.get<StoredConfig>(NAMESPACE)
-  ctx.effect(() => ctx.locale.register(LOCALE_NS, 'zh', { ...configZh, ...uiZh }), 'magpie-stats: zh dictionary')
-  ctx.effect(() => ctx.locale.register(LOCALE_NS, 'en', { ...configEn, ...uiEn }), 'magpie-stats: en dictionary')
+  ctx.effect(
+    () => ctx.locale.register(LOCALE_NS, 'zh', { ...configZh, ...uiZh }),
+    'magpie-stats: zh dictionary',
+  )
+  ctx.effect(
+    () => ctx.locale.register(LOCALE_NS, 'en', { ...configEn, ...uiEn }),
+    'magpie-stats: en dictionary',
+  )
   const translate = ctx.locale.bind(LOCALE_NS)
   const t: UiTranslate = (key, params) => translate(key, params)
-  const face: ConfigFace = { form, t: key => translate(key) }
-  ctx.effect(() => ctx.configForms.whileServed([NAMESPACE], () => ctx.slots.inject(
-    'plugins.bundle.config',
-    () => ctx.slots.register({
-      name: 'plugins.bundle.config',
-      key: PACKAGE_NAME,
-      locale: LOCALE_NS,
-      inject: () => face,
-    }, ConfigPage),
-  )), 'magpie-stats: configuration page')
+  const face: ConfigFace = { form, t: (key) => translate(key) }
+  ctx.effect(
+    () =>
+      ctx.configForms.whileServed([NAMESPACE], () =>
+        ctx.slots.inject('plugins.bundle.config', () =>
+          ctx.slots.register(
+            {
+              name: 'plugins.bundle.config',
+              key: PACKAGE_NAME,
+              locale: LOCALE_NS,
+              inject: () => face,
+            },
+            ConfigPage,
+          ),
+        ),
+      ),
+    'magpie-stats: configuration page',
+  )
 }

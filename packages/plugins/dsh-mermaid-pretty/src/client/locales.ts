@@ -64,6 +64,7 @@ export const en: Messages = {
   copyCodeFailed: 'Failed to copy code',
   copyImageFailed: 'Failed to copy image',
   copyImageUnsupported: 'This browser cannot copy images',
-  copyImageInsecure: 'Copying images requires HTTPS or localhost; this page is not a secure context',
+  copyImageInsecure:
+    'Copying images requires HTTPS or localhost; this page is not a secure context',
   downloadImageFailed: 'Failed to download image',
 }

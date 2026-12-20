@@ -6,7 +6,11 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import type { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
-import type { HarnessToolCall, HarnessToolDefinition, HarnessToolResult } from '../shared/contract.ts'
+import type {
+  HarnessToolCall,
+  HarnessToolDefinition,
+  HarnessToolResult,
+} from '../shared/contract.ts'
 import { errorText } from '../shared/error-text.ts'
 
 /** 读取当前活动 step 所需字段；ToolHost 不接触 turn 的 phase/closed 状态。 */
@@ -50,8 +54,8 @@ export class HubToolHost {
     const step = turn === undefined ? this.fallbackToolStep : turn.toolStep
     if (step === undefined) throw new Error('no active harness tool step')
     return step.declarations
-      .filter(definition => !CHECKOUT_MUTATING_TOOLS.has(definition.name))
-      .map(definition => ({
+      .filter((definition) => !CHECKOUT_MUTATING_TOOLS.has(definition.name))
+      .map((definition) => ({
         name: definition.name,
         description: definition.description,
         parameters: definition.parameters,
@@ -60,24 +64,31 @@ export class HubToolHost {
 
   async executeTool(request: HarnessToolCall): Promise<ToolHostOutcome> {
     if (CHECKOUT_MUTATING_TOOLS.has(request.name)) {
-      throw new Error('Hub Agents have a fixed checkout; start an Agent in the target checkout instead')
+      throw new Error(
+        'Hub Agents have a fixed checkout; start an Agent in the target checkout instead',
+      )
     }
     const claim = await this.host.claimToolCall(request)
     const signal = AbortSignal.any([request.signal, claim.signal, this.host.lifetimeSignal])
     try {
       signal.throwIfAborted()
       const callId = brandString<ToolCallId>(request.callId)
-      const result = await this.host.ctx.agents.withInitiator(this.host.agent, () => this.host.ctx.tools.execute({
-        calls: [{ type: 'tool-call', id: callId, name: request.name, arguments: request.arguments }],
-        signal,
-        agent: this.host.agent,
-        toolStep: claim.toolStep,
-        log: { turn: claim.turn, step: claim.step },
-      }))
+      const result = await this.host.ctx.agents.withInitiator(this.host.agent, () =>
+        this.host.ctx.tools.execute({
+          calls: [
+            { type: 'tool-call', id: callId, name: request.name, arguments: request.arguments },
+          ],
+          signal,
+          agent: this.host.agent,
+          toolStep: claim.toolStep,
+          log: { turn: claim.turn, step: claim.step },
+        }),
+      )
       const first = result.results[0]
-      const content: readonly ContentBlock[] = first === undefined
-        ? [{ type: 'text', text: 'Error: tool call did not settle' }]
-        : first.result.content
+      const content: readonly ContentBlock[] =
+        first === undefined
+          ? [{ type: 'text', text: 'Error: tool call did not settle' }]
+          : first.result.content
       for (const context of result.additionalContexts) {
         this.host.injectContext(context)
       }

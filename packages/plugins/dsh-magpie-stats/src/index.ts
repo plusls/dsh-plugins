@@ -11,7 +11,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { cacheHit } from './host/cache.ts'
-import { providerCandidates, type ProviderDirectoryEntry, type ProviderSettingsView } from './host/discovery.ts'
+import {
+  providerCandidates,
+  type ProviderDirectoryEntry,
+  type ProviderSettingsView,
+} from './host/discovery.ts'
 import { collectSnapshot } from './host/magpie.ts'
 import { resolveConfiguredTarget } from './host/target.ts'
 import {
@@ -90,7 +94,10 @@ const SNAPSHOT_TTL_MS = 45_000
 
 function failureResponse(error: unknown): Response {
   const message = error instanceof Error ? error.message : String(error)
-  return Response.json({ error: message }, { status: 500, headers: { 'cache-control': 'no-store' } })
+  return Response.json(
+    { error: message },
+    { status: 500, headers: { 'cache-control': 'no-store' } },
+  )
 }
 
 function unresolvedSnapshot(message: string): MagpieSnapshot {
@@ -119,73 +126,89 @@ export function apply(ctx: Context, config: PluginConfig): void {
     if (hit === undefined) throw new Error(`凭证 ${ref} 未配置`)
     return hit.value
   }
-  ctx.effect(() => ctx.settings.configure({ auto: false }, ctx.fiber), 'magpie-stats: configuration page policy')
-  ctx.effect(() => ctx.connection.fetch.register({
-    path: SNAPSHOT_ROUTE,
-    methods: ['GET'],
-    requestBody: 'buffered',
-    fetch: async (request) => {
-      const url = new URL(request.url)
-      const fresh = url.searchParams.get('refresh') === '1'
-      const target = resolveConfiguredTarget(config.baseUrl.get(), config.apiKeyRef.get())
-      if ('error' in target) {
-        return Response.json(unresolvedSnapshot(target.error), { headers: { 'cache-control': 'no-store' } })
-      }
-      const configKey = target.baseUrl + '\0' + target.keyRef
-      if (!fresh && cached !== undefined && cacheHit(cached, configKey, Date.now())) {
-        return Response.json(cached.snapshot, { headers: { 'cache-control': 'no-store' } })
-      }
-      const inflightKey = configKey + (fresh ? '|fresh' : '|kept')
-      const existing = inflight.get(inflightKey)
-      if (existing !== undefined) {
-        try {
-          const snapshot = await existing
-          return Response.json(snapshot, { headers: { 'cache-control': 'no-store' } })
-        } catch (error) {
-          return failureResponse(error)
-        }
-      }
-      const requestSeq = ++seq
-      const promise = collectSnapshot({
-        baseUrl: target.baseUrl,
-        keyRef: target.keyRef,
-        fresh,
-      }, {
-        resolveKey: () => resolveKey(target.keyRef),
-      })
-      inflight.set(inflightKey, promise)
-      try {
-        const snapshot = await promise
-        // 慢的旧请求不能让新请求读到的快照在缓存里倒退。
-        if (requestSeq > cachedSeq) {
-          cachedSeq = requestSeq
-          cached = { configKey, snapshot, expiresAt: Date.now() + SNAPSHOT_TTL_MS }
-        }
-        return Response.json(snapshot, { headers: { 'cache-control': 'no-store' } })
-      } catch (error) {
-        return failureResponse(error)
-      } finally {
-        if (inflight.get(inflightKey) === promise) inflight.delete(inflightKey)
-      }
-    },
-  }), 'magpie-stats: snapshot route')
-  ctx.effect(() => ctx.connection.fetch.register({
-    path: PROVIDERS_ROUTE,
-    methods: ['GET'],
-    requestBody: 'buffered',
-    fetch: async () => {
-      try {
-        const candidates = providerCandidates(
-          ctx.llm.listConfigurableProviders(),
-          ctx.settings.describe({ redactSecrets: true }),
-        )
-        const response: ProvidersResponse = { candidates }
-        return Response.json(response, { headers: { 'cache-control': 'no-store' } })
-      } catch (error) {
-        return failureResponse(error)
-      }
-    },
-  }), 'magpie-stats: provider candidates route')
+  ctx.effect(
+    () => ctx.settings.configure({ auto: false }, ctx.fiber),
+    'magpie-stats: configuration page policy',
+  )
+  ctx.effect(
+    () =>
+      ctx.connection.fetch.register({
+        path: SNAPSHOT_ROUTE,
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          const url = new URL(request.url)
+          const fresh = url.searchParams.get('refresh') === '1'
+          const target = resolveConfiguredTarget(config.baseUrl.get(), config.apiKeyRef.get())
+          if ('error' in target) {
+            return Response.json(unresolvedSnapshot(target.error), {
+              headers: { 'cache-control': 'no-store' },
+            })
+          }
+          const configKey = target.baseUrl + '\0' + target.keyRef
+          if (!fresh && cached !== undefined && cacheHit(cached, configKey, Date.now())) {
+            return Response.json(cached.snapshot, { headers: { 'cache-control': 'no-store' } })
+          }
+          const inflightKey = configKey + (fresh ? '|fresh' : '|kept')
+          const existing = inflight.get(inflightKey)
+          if (existing !== undefined) {
+            try {
+              const snapshot = await existing
+              return Response.json(snapshot, { headers: { 'cache-control': 'no-store' } })
+            } catch (error) {
+              return failureResponse(error)
+            }
+          }
+          const requestSeq = ++seq
+          const promise = collectSnapshot(
+            {
+              baseUrl: target.baseUrl,
+              keyRef: target.keyRef,
+              fresh,
+            },
+            {
+              resolveKey: () => resolveKey(target.keyRef),
+            },
+          )
+          inflight.set(inflightKey, promise)
+          try {
+            const snapshot = await promise
+            // 慢的旧请求不能让新请求读到的快照在缓存里倒退。
+            if (requestSeq > cachedSeq) {
+              cachedSeq = requestSeq
+              cached = { configKey, snapshot, expiresAt: Date.now() + SNAPSHOT_TTL_MS }
+            }
+            return Response.json(snapshot, { headers: { 'cache-control': 'no-store' } })
+          } catch (error) {
+            return failureResponse(error)
+          } finally {
+            if (inflight.get(inflightKey) === promise) inflight.delete(inflightKey)
+          }
+        },
+      }),
+    'magpie-stats: snapshot route',
+  )
+  ctx.effect(
+    () =>
+      ctx.connection.fetch.register({
+        path: PROVIDERS_ROUTE,
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: async () => {
+          try {
+            const candidates = providerCandidates(
+              ctx.llm.listConfigurableProviders(),
+              ctx.settings.describe({ redactSecrets: true }),
+            )
+            const response: ProvidersResponse = { candidates }
+            return Response.json(response, { headers: { 'cache-control': 'no-store' } })
+          } catch (error) {
+            return failureResponse(error)
+          }
+        },
+      }),
+    'magpie-stats: provider candidates route',
+  )
 }
 
 export { collectSnapshot, maskAccount, trimQuotas, trimUsage, trimWindow } from './host/magpie.ts'

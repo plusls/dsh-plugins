@@ -11,10 +11,12 @@ export interface ErrorBannerProps {
 export function ErrorBanner(props: ErrorBannerProps): ReactNode {
   const { message, refreshLabel, onRefresh } = props
   return (
-    <div className='ahb-panelError' role='alert'>
+    <div className="ahb-panelError" role="alert">
       {message}
       {refreshLabel === undefined || onRefresh === undefined ? null : (
-        <button type='button' className='ahb-panelErrorAction' onClick={onRefresh}>{refreshLabel}</button>
+        <button type="button" className="ahb-panelErrorAction" onClick={onRefresh}>
+          {refreshLabel}
+        </button>
       )}
     </div>
   )

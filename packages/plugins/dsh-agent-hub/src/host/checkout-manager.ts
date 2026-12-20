@@ -104,9 +104,10 @@ export class CommittedCreationError extends Error {
     cause: unknown,
   ) {
     const detail = cause instanceof Error ? cause.message : String(cause)
-    const target = checkoutId === undefined
-      ? 'sessionId=' + sessionId
-      : 'sessionId=' + sessionId + ', checkoutId=' + checkoutId
+    const target =
+      checkoutId === undefined
+        ? 'sessionId=' + sessionId
+        : 'sessionId=' + sessionId + ', checkoutId=' + checkoutId
     super('creation committed (' + target + '): ' + detail, { cause })
     this.name = 'CommittedCreationError'
   }
@@ -121,9 +122,9 @@ function normalizeCheckoutTitle(title: string | null | undefined): string | null
 function activityView(activity: SessionActivity): HubCheckoutActivity {
   return {
     kind: activity.kind,
-    items: (activity.items ?? []).map(item => ({
+    items: (activity.items ?? []).map((item) => ({
       id: item.id,
-      ...item.label === undefined ? {} : { label: item.label },
+      ...(item.label === undefined ? {} : { label: item.label }),
     })),
   }
 }
@@ -149,17 +150,23 @@ export class CheckoutManager {
 
   /** 解析 Checkout 记录里的工作区；注册表中找不到时回退路径匹配。 */
   private checkoutWorkspace(checkout: CheckoutDraft): WorkspaceLike | undefined {
-    return this.workspaces()?.list().find(workspace => workspace.id === checkout.workspaceId)
+    return this.workspaces()
+      ?.list()
+      .find((workspace) => workspace.id === checkout.workspaceId)
   }
 
   private draftTargetWorkspace(target: HubDraftSessionTarget): WorkspaceLike | undefined {
     if (target.kind === 'new-checkout') {
-      return this.workspaces()?.list().find(workspace => workspace.id === target.workspaceId)
+      return this.workspaces()
+        ?.list()
+        .find((workspace) => workspace.id === target.workspaceId)
     }
     const checkout = this.relations.checkout(target.checkoutId)
     return checkout === undefined
       ? undefined
-      : this.workspaces()?.list().find(workspace => workspace.id === checkout.workspaceId)
+      : this.workspaces()
+          ?.list()
+          .find((workspace) => workspace.id === checkout.workspaceId)
   }
 
   private draftTargetWorkspaceId(target: HubDraftSessionTarget): string | undefined {
@@ -171,12 +178,15 @@ export class CheckoutManager {
   private async ensureDraftWorkspace(target: HubDraftSessionTarget): Promise<WorkspaceLike> {
     const known = this.draftTargetWorkspace(target)
     if (known !== undefined) return known
-    if (target.kind !== 'existing-checkout') throw new TypeError('workspace is unavailable for draft session')
+    if (target.kind !== 'existing-checkout')
+      throw new TypeError('workspace is unavailable for draft session')
     const checkout = this.relations.checkout(target.checkoutId)
     if (checkout === undefined) throw new TypeError('checkout does not exist: ' + target.checkoutId)
     const registry = this.workspaces()
-    if (registry === undefined) throw new TypeError('workspace registry is unavailable; cannot resolve draft workspace')
-    const workspace = await registry.resolveByPath(checkout.path) ?? await registry.create(checkout.path)
+    if (registry === undefined)
+      throw new TypeError('workspace registry is unavailable; cannot resolve draft workspace')
+    const workspace =
+      (await registry.resolveByPath(checkout.path)) ?? (await registry.create(checkout.path))
     await this.persistCheckout({ ...checkout, workspaceId: workspace.id })
     return workspace
   }
@@ -184,9 +194,8 @@ export class CheckoutManager {
   private async draftHasPendingForgeRequest(sessionId: string): Promise<boolean> {
     const id = brandString<SessionId>(sessionId)
     const live = this.ctx.sessions.get(id)
-    const events = live === undefined
-      ? (await readHubSession(this.ctx, id)).events
-      : live.snapshotEvents()
+    const events =
+      live === undefined ? (await readHubSession(this.ctx, id)).events : live.snapshotEvents()
     return hasOpenForgeWorktreeRequest(events)
   }
 
@@ -195,15 +204,24 @@ export class CheckoutManager {
    * DSH Workspace 只接受 cwd 精确等于 Workspace 路径的 Session，因此子目录 Checkout 会创建或复用该目录自己的
    * Workspace，而不是把 Session 塞进父 Workspace；Hub 的项目分组由 Checkout.workspaceId 单独维护。
    */
-  private async attachSessionToCheckoutWorkspace(path: string, sessionId: SessionId): Promise<void> {
+  private async attachSessionToCheckoutWorkspace(
+    path: string,
+    sessionId: SessionId,
+  ): Promise<void> {
     const registry = this.workspaces()
     if (registry === undefined) return
     try {
-      const workspace = await registry.resolveByPath(path) ?? await registry.create(path)
+      const workspace = (await registry.resolveByPath(path)) ?? (await registry.create(path))
       await workspace.attachSession(sessionId)
     } catch (error: unknown) {
-      this.ctx.logger.warn('agentHub: failed to attach session ' + String(sessionId)
-        + ' to workspace for ' + path + ': ' + (error instanceof Error ? error.message : String(error)))
+      this.ctx.logger.warn(
+        'agentHub: failed to attach session ' +
+          String(sessionId) +
+          ' to workspace for ' +
+          path +
+          ': ' +
+          (error instanceof Error ? error.message : String(error)),
+      )
     }
   }
 
@@ -215,8 +233,14 @@ export class CheckoutManager {
         await workspace.attachSession(sessionId)
         return
       } catch (error: unknown) {
-        this.ctx.logger.warn('agentHub: failed to attach session ' + String(sessionId)
-          + ' to workspace ' + workspace.id + ': ' + (error instanceof Error ? error.message : String(error)))
+        this.ctx.logger.warn(
+          'agentHub: failed to attach session ' +
+            String(sessionId) +
+            ' to workspace ' +
+            workspace.id +
+            ': ' +
+            (error instanceof Error ? error.message : String(error)),
+        )
       }
     }
     await this.attachSessionToCheckoutWorkspace(checkout.path, sessionId)
@@ -232,7 +256,11 @@ export class CheckoutManager {
     const checkout = this.relations.checkoutOfSession(sourceSessionId)
     if (checkout === undefined) return
     const childId = brandString<SessionId>(childSessionId)
-    await this.relations.bindSessionCheckout(childSessionId, checkout.id, await sessionCreatedAt(this.ctx, childId))
+    await this.relations.bindSessionCheckout(
+      childSessionId,
+      checkout.id,
+      await sessionCreatedAt(this.ctx, childId),
+    )
     await this.attachSessionToCheckout(checkout, childId)
     this.ctx.emit('agent-hub/state-changed')
   }
@@ -247,7 +275,8 @@ export class CheckoutManager {
         throw new TypeError('target is required when no Session is calling')
       }
       const bound = this.relations.checkoutOfSession(callerSessionId)
-      if (bound === undefined) throw new TypeError('calling Session has no checkout; pass target checkout or new-checkout')
+      if (bound === undefined)
+        throw new TypeError('calling Session has no checkout; pass target checkout or new-checkout')
       return { record: await this.requireUsableCheckout(bound.id), created: false }
     }
     switch (target.kind) {
@@ -257,16 +286,21 @@ export class CheckoutManager {
         const canonical = await canonicalExistingDirectory(target.cwd)
         return { record: await this.buildCheckoutRecord({ path: canonical }), created: true }
       }
-      default: throw new TypeError('unknown hub target location')
+      default:
+        throw new TypeError('unknown hub target location')
     }
   }
 
   /** 解析草稿的提交目标：已有 Checkout 重新校验可用，新建 Checkout 带入草稿标题与 Workspace。 */
-  async resolveDraftCheckout(target: HubDraftSessionTarget): Promise<{ record: CheckoutDraft; created: boolean }> {
+  async resolveDraftCheckout(
+    target: HubDraftSessionTarget,
+  ): Promise<{ record: CheckoutDraft; created: boolean }> {
     if (target.kind === 'existing-checkout') {
       return { record: await this.requireUsableCheckout(target.checkoutId), created: false }
     }
-    const workspace = this.workspaces()?.list().find(candidate => candidate.id === target.workspaceId)
+    const workspace = this.workspaces()
+      ?.list()
+      .find((candidate) => candidate.id === target.workspaceId)
     if (workspace === undefined) throw new TypeError('unknown workspace ' + target.workspaceId)
     const canonical = await canonicalExistingDirectory(workspace.path)
     return {
@@ -279,10 +313,11 @@ export class CheckoutManager {
     }
   }
 
-  checkoutBinding(target: { readonly record: CheckoutDraft; readonly created: boolean }): HubCheckoutBinding {
-    return target.created
-      ? { kind: 'draft' }
-      : { kind: 'checkout', checkoutId: target.record.id }
+  checkoutBinding(target: {
+    readonly record: CheckoutDraft
+    readonly created: boolean
+  }): HubCheckoutBinding {
+    return target.created ? { kind: 'draft' } : { kind: 'checkout', checkoutId: target.record.id }
   }
 
   /** 自动新建的 Checkout 只在外部会话启动成功后落盘，再绑定会话与 DSH Workspace。 */
@@ -298,8 +333,12 @@ export class CheckoutManager {
           this.ctx.emit('agent-hub/state-changed')
         }
       } catch (cleanupError: unknown) {
-        this.ctx.logger.warn('agentHub: failed to remove empty checkout ' + record.id + ': '
-          + (cleanupError instanceof Error ? cleanupError.message : String(cleanupError)))
+        this.ctx.logger.warn(
+          'agentHub: failed to remove empty checkout ' +
+            record.id +
+            ': ' +
+            (cleanupError instanceof Error ? cleanupError.message : String(cleanupError)),
+        )
       }
       throw error
     }
@@ -314,7 +353,8 @@ export class CheckoutManager {
     if (record.archived) throw new Error('checkout is archived: ' + id)
     if (!this.isCommittedCheckout(record)) throw new Error('checkout is not committed: ' + id)
     const canonical = await canonicalExistingDirectory(record.path)
-    if (canonical !== record.path) throw new Error('checkout directory no longer matches its registered path: ' + id)
+    if (canonical !== record.path)
+      throw new Error('checkout directory no longer matches its registered path: ' + id)
     return record
   }
 
@@ -326,9 +366,10 @@ export class CheckoutManager {
     if (options.allowMissingDirectory === true && options.archived !== true) {
       throw new TypeError('allowMissingDirectory is only valid for archived checkouts')
     }
-    const path = options.allowMissingDirectory === true
-      ? await canonicalArchivedDirectory(options.path)
-      : await canonicalExistingDirectory(options.path)
+    const path =
+      options.allowMissingDirectory === true
+        ? await canonicalArchivedDirectory(options.path)
+        : await canonicalExistingDirectory(options.path)
     const workspaceId = await this.resolveCheckoutWorkspace(
       path,
       options.workspaceId,
@@ -352,9 +393,10 @@ export class CheckoutManager {
     allowMissingDirectory: boolean,
   ): Promise<string> {
     const registry = this.workspaces()
-    if (registry === undefined) throw new TypeError('workspace registry is unavailable; cannot create checkout')
+    if (registry === undefined)
+      throw new TypeError('workspace registry is unavailable; cannot create checkout')
     if (requested !== undefined) {
-      const workspace = registry.list().find(candidate => candidate.id === requested)
+      const workspace = registry.list().find((candidate) => candidate.id === requested)
       if (workspace === undefined) throw new TypeError('unknown workspace ' + requested)
       if (!pathWithinWorkspace(workspace.path, path)) {
         throw new TypeError('checkout path is outside workspace ' + requested + ': ' + path)
@@ -362,12 +404,12 @@ export class CheckoutManager {
       return workspace.id
     }
     // resolveByPath 会对路径做 realpath，已回收的 Checkout 目录只能按路径前缀匹配已有 Workspace。
-    const ancestor = allowMissingDirectory
-      ? undefined
-      : await registry.resolveByPath(path)
-    const matched = ancestor
-      ?? registry.list()
-        .filter(candidate => pathWithinWorkspace(candidate.path, path))
+    const ancestor = allowMissingDirectory ? undefined : await registry.resolveByPath(path)
+    const matched =
+      ancestor ??
+      registry
+        .list()
+        .filter((candidate) => pathWithinWorkspace(candidate.path, path))
         .toSorted((left, right) => right.path.length - left.path.length)[0]
     if (matched !== undefined) return matched.id
     if (allowMissingDirectory) {
@@ -382,13 +424,14 @@ export class CheckoutManager {
     options: StartNativeCheckoutSessionOptions,
   ): Promise<{ readonly sessionId: SessionId }> {
     const allocation = await this.allocateNativeSession(checkout, {
-      ...options.agentPreset === undefined ? {} : { agentPreset: options.agentPreset },
-      ...options.signal === undefined ? {} : { signal: options.signal },
+      ...(options.agentPreset === undefined ? {} : { agentPreset: options.agentPreset }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
     })
     const state = { bound: false, checkoutCommitted: false }
     try {
       const agent = this.ctx.agents.get(allocation.sessionId)
-      if (agent === undefined) throw new TypeError('native Session agent is unavailable: ' + allocation.sessionId)
+      if (agent === undefined)
+        throw new TypeError('native Session agent is unavailable: ' + allocation.sessionId)
       await options.prepare(agent, allocation.sessionId)
       if (options.checkoutCreated) {
         await this.persistCheckout({ ...checkout, firstSessionId: String(allocation.sessionId) })
@@ -398,8 +441,13 @@ export class CheckoutManager {
       await options.start(allocation.sessionId)
       return { sessionId: allocation.sessionId }
     } catch (error: unknown) {
-      return await this.failNativeSession(checkout, allocation, state, error,
-        'native Agent creation failed and cleanup also failed')
+      return await this.failNativeSession(
+        checkout,
+        allocation,
+        state,
+        error,
+        'native Agent creation failed and cleanup also failed',
+      )
     }
   }
 
@@ -411,7 +459,9 @@ export class CheckoutManager {
     if (checkout.archived) throw new TypeError('checkout is archived: ' + checkout.id)
     const canonical = await canonicalExistingDirectory(checkout.path)
     if (canonical !== checkout.path) {
-      throw new TypeError('checkout directory no longer matches its registered path: ' + checkout.id)
+      throw new TypeError(
+        'checkout directory no longer matches its registered path: ' + checkout.id,
+      )
     }
     const controller: unknown = this.ctx.get('sessionController')
     let sessionController: SessionControllerLike | undefined
@@ -434,12 +484,12 @@ export class CheckoutManager {
           ? await sessionController.create({
               sessionId,
               workspaceId: projectWorkspace.id,
-              ...agentPreset === undefined ? {} : { agentPreset },
+              ...(agentPreset === undefined ? {} : { agentPreset }),
             })
           : await sessionController.create({
               sessionId,
               cwd: directory,
-              ...agentPreset === undefined ? {} : { agentPreset },
+              ...(agentPreset === undefined ? {} : { agentPreset }),
             })
         actual = brandString<SessionId>(String(created.sessionId))
       } else {
@@ -449,24 +499,30 @@ export class CheckoutManager {
           sessionId,
           meta: {
             cwd: headerCwd,
-            ...resolvedPresetId === undefined ? {} : { agentPreset: resolvedPresetId },
+            ...(resolvedPresetId === undefined ? {} : { agentPreset: resolvedPresetId }),
           },
           agentOptions: nativeAgentOptionsOf(this.ctx),
           setup,
-          ...signal === undefined ? {} : { signal },
+          ...(signal === undefined ? {} : { signal }),
         })
         actual = brandString<SessionId>(String(nativeHandle.agent.id))
       }
       if (actual === undefined) throw new TypeError('native Session was not created')
       if (useProjectWorkspace && directory !== projectWorkspace.path) {
         const agent = this.ctx.agents.get(actual)
-        if (agent === undefined) throw new TypeError('native Session agent is unavailable: ' + actual)
+        if (agent === undefined)
+          throw new TypeError('native Session agent is unavailable: ' + actual)
         if (workingDirectory !== undefined) {
           if (workingDirectory.get(agent.session) !== directory) {
             await workingDirectory.set(agent, directory)
           }
         } else {
-          const current = sessionDirectoryFrom(this.ctx.get('workingDirectory'), agent.session.header, agent.session.snapshotEvents(), agent.session)
+          const current = sessionDirectoryFrom(
+            this.ctx.get('workingDirectory'),
+            agent.session.header,
+            agent.session.snapshotEvents(),
+            agent.session,
+          )
           if (current !== directory) {
             agent.session.append('workspace-root/change', { cwd: directory })
           }
@@ -496,7 +552,11 @@ export class CheckoutManager {
         }
       }
       if (errors.length === 1) throw error
-      throw new AggregateError(errors, 'native checkout session creation failed and cleanup also failed', { cause: error })
+      throw new AggregateError(
+        errors,
+        'native checkout session creation failed and cleanup also failed',
+        { cause: error },
+      )
     }
   }
 
@@ -578,9 +638,11 @@ export class CheckoutManager {
     } catch (archiveError: unknown) {
       errors.push(archiveError)
     }
-    if (createdCheckoutId !== undefined
-      && this.relations.checkout(createdCheckoutId) !== undefined
-      && this.relations.sessionIdsOfCheckout(createdCheckoutId).length === 0) {
+    if (
+      createdCheckoutId !== undefined &&
+      this.relations.checkout(createdCheckoutId) !== undefined &&
+      this.relations.sessionIdsOfCheckout(createdCheckoutId).length === 0
+    ) {
       try {
         await this.relations.deleteEmptyCheckout(createdCheckoutId)
         this.ctx.emit('agent-hub/state-changed')
@@ -603,13 +665,15 @@ export class CheckoutManager {
   async archiveFailedSession(sessionId: SessionId): Promise<void> {
     const registry = this.workspaces()
     if (registry === undefined) return
-    if (await this.ctx.sessionPersistence.stat(sessionId) === undefined) return
+    if ((await this.ctx.sessionPersistence.stat(sessionId)) === undefined) return
     await registry.archiveSession(sessionId, { stopActivity: true })
   }
 
   /** 在项目 Workspace 下创建尚未绑定 Checkout 的原生 blank Session。 */
   async createPendingNativeSession(workspaceId: string): Promise<SessionId> {
-    const workspace = this.workspaces()?.list().find(candidate => candidate.id === workspaceId)
+    const workspace = this.workspaces()
+      ?.list()
+      .find((candidate) => candidate.id === workspaceId)
     if (workspace === undefined) throw new TypeError('unknown workspace ' + workspaceId)
     const requestedId = brandString<SessionId>('session-' + randomUUID())
     const controller: unknown = this.ctx.get('sessionController')
@@ -625,7 +689,7 @@ export class CheckoutManager {
       sessionId: requestedId,
       meta: {
         cwd: workspace.path,
-        ...resolvedPresetId === undefined ? {} : { agentPreset: resolvedPresetId },
+        ...(resolvedPresetId === undefined ? {} : { agentPreset: resolvedPresetId }),
       },
       agentOptions: nativeAgentOptionsOf(this.ctx),
       setup,
@@ -641,11 +705,14 @@ export class CheckoutManager {
   }
 
   /** 解析草稿目标：新建 Checkout 校验 Workspace，已有 Checkout 校验仍可用。 */
-  private async resolveDraftTarget(target: BeginDraftSessionTarget): Promise<HubDraftSessionTarget> {
+  private async resolveDraftTarget(
+    target: BeginDraftSessionTarget,
+  ): Promise<HubDraftSessionTarget> {
     if (target.kind === 'new-checkout') {
       const registry = this.workspaces()
-      if (registry === undefined) throw new TypeError('workspace registry is unavailable; cannot begin draft session')
-      if (!registry.list().some(workspace => workspace.id === target.workspaceId)) {
+      if (registry === undefined)
+        throw new TypeError('workspace registry is unavailable; cannot begin draft session')
+      if (!registry.list().some((workspace) => workspace.id === target.workspaceId)) {
         throw new TypeError('unknown workspace ' + target.workspaceId)
       }
       return { kind: 'new-checkout', workspaceId: target.workspaceId, checkoutTitle: null }
@@ -658,16 +725,22 @@ export class CheckoutManager {
   async beginDraftSession(
     inputTarget: BeginDraftSessionTarget,
   ): Promise<{ readonly sessionId: string }> {
-    const workspaceId = inputTarget.kind === 'new-checkout'
-      ? inputTarget.workspaceId
-      : this.relations.checkout(inputTarget.checkoutId)?.workspaceId
-    const queueKey = inputTarget.kind === 'new-checkout'
-      ? 'workspace:' + inputTarget.workspaceId
-      : workspaceId === undefined ? 'existing-checkout:' + inputTarget.checkoutId : 'workspace:' + workspaceId
+    const workspaceId =
+      inputTarget.kind === 'new-checkout'
+        ? inputTarget.workspaceId
+        : this.relations.checkout(inputTarget.checkoutId)?.workspaceId
+    const queueKey =
+      inputTarget.kind === 'new-checkout'
+        ? 'workspace:' + inputTarget.workspaceId
+        : workspaceId === undefined
+          ? 'existing-checkout:' + inputTarget.checkoutId
+          : 'workspace:' + workspaceId
     return await this.deps.drafts.serialize(queueKey, async () => {
       const target = await this.resolveDraftTarget(inputTarget)
       const workspace = await this.ensureDraftWorkspace(target)
-      const existing = this.deps.drafts.list().filter(candidate => sameDraftDestination(candidate.target, target))
+      const existing = this.deps.drafts
+        .list()
+        .filter((candidate) => sameDraftDestination(candidate.target, target))
       for (const entry of existing) {
         if (await this.draftSessionReusable(entry.sessionId)) {
           return { sessionId: entry.sessionId }
@@ -693,7 +766,11 @@ export class CheckoutManager {
           this.deps.drafts.removePlaceholder(workspace.id, candidate)
           continue
         }
-        if (target.kind === 'existing-checkout' && await this.draftHasPendingForgeRequest(candidate)) continue
+        if (
+          target.kind === 'existing-checkout' &&
+          (await this.draftHasPendingForgeRequest(candidate))
+        )
+          continue
         const sessionId = brandString<SessionId>(candidate)
         await this.registerDraftSession(sessionId, target)
         this.deps.drafts.removePlaceholder(workspace.id, candidate)
@@ -715,9 +792,15 @@ export class CheckoutManager {
           if (reusable) {
             this.deps.drafts.rememberPlaceholder(workspace.id, sessionId)
           } else {
-            const cleanup = await this.archiveFailedSession(sessionId).catch((caught: unknown) => caught)
+            const cleanup = await this.archiveFailedSession(sessionId).catch(
+              (caught: unknown) => caught,
+            )
             if (cleanup !== undefined) {
-              throw new AggregateError([error, cleanup], 'draft session creation failed and cleanup also failed', { cause: error })
+              throw new AggregateError(
+                [error, cleanup],
+                'draft session creation failed and cleanup also failed',
+                { cause: error },
+              )
             }
           }
         }
@@ -729,8 +812,12 @@ export class CheckoutManager {
         try {
           await this.cleanupReplacedDraft(entry, workspace.id)
         } catch (error: unknown) {
-          this.ctx.logger.warn('agentHub: failed to clean replaced draft session ' + entry.sessionId + ': '
-            + (error instanceof Error ? error.message : String(error)))
+          this.ctx.logger.warn(
+            'agentHub: failed to clean replaced draft session ' +
+              entry.sessionId +
+              ': ' +
+              (error instanceof Error ? error.message : String(error)),
+          )
         }
       }
       this.ctx.emit('agent-hub/state-changed')
@@ -747,7 +834,11 @@ export class CheckoutManager {
       if (entry.runtime.kind !== 'dsh' || entry.config !== null) continue
       if (this.draftTargetWorkspaceId(entry.target) !== workspaceId) continue
       if (!(await this.draftSessionReusable(entry.sessionId))) continue
-      if (target.kind === 'existing-checkout' && await this.draftHasPendingForgeRequest(entry.sessionId)) continue
+      if (
+        target.kind === 'existing-checkout' &&
+        (await this.draftHasPendingForgeRequest(entry.sessionId))
+      )
+        continue
       return entry
     }
     return undefined
@@ -769,7 +860,10 @@ export class CheckoutManager {
   }
 
   /** 仅清理确认仍是纯空白且被新目标取代的旧草稿；非空白会话保留现场与消息。 */
-  private async cleanupReplacedDraft(entry: HubDraftSessionView, workspaceId: string): Promise<void> {
+  private async cleanupReplacedDraft(
+    entry: HubDraftSessionView,
+    workspaceId: string,
+  ): Promise<void> {
     const sessionId = brandString<SessionId>(entry.sessionId)
     const reusable = await this.draftSessionReusable(entry.sessionId)
     if (!reusable) return
@@ -784,17 +878,25 @@ export class CheckoutManager {
     const options = { ignoreWorkingDirectoryNotices: true }
     try {
       const { events } = await readHubSession(this.ctx, id)
-      if (events.some(event => event.type === 'turn/start')) return false
+      if (events.some((event) => event.type === 'turn/start')) return false
       const live = this.ctx.sessions.get(id)
       if (live !== undefined) {
         const agent = this.ctx.agents.get(id)
-        if (agent !== undefined && (agent.status === 'running'
-          || inboxMessagesHavePendingInput(agent.inbox.nextTurn, options)
-          || inboxMessagesHavePendingInput(agent.inbox.nextStep, options))) return false
+        if (
+          agent !== undefined &&
+          (agent.status === 'running' ||
+            inboxMessagesHavePendingInput(agent.inbox.nextTurn, options) ||
+            inboxMessagesHavePendingInput(agent.inbox.nextStep, options))
+        )
+          return false
       }
       return !inboxHasPendingInput(events, options)
     } catch (error: unknown) {
-      if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        (error as { code?: unknown }).code === 'SESSION_QUERY_SESSION_NOT_FOUND'
+      ) {
         return false
       }
       throw error
@@ -866,27 +968,35 @@ export class CheckoutManager {
     const draft = this.deps.drafts.get(sessionId)
     if (draft === undefined && this.relations.checkoutOfSession(sessionId) !== undefined) return
     void this.completeDraftOnTurnStart(sessionId, session).catch((error: unknown) => {
-      this.ctx.logger.warn('agentHub: failed to commit draft session ' + sessionId + ': '
-        + (error instanceof Error ? error.message : String(error)))
+      this.ctx.logger.warn(
+        'agentHub: failed to commit draft session ' +
+          sessionId +
+          ': ' +
+          (error instanceof Error ? error.message : String(error)),
+      )
     })
   }
 
   completeDraftOnTurnStart(sessionId: string, session: Session): Promise<void> {
     const existing = this.checkoutCompletions.get(sessionId)
     if (existing !== undefined) return existing
-    const task = this.deps.drafts.serialize('session:' + sessionId, async () => {
-      await this.finishDraftOnTurnStart(sessionId, session)
-    }).finally(() => {
-      if (this.checkoutCompletions.get(sessionId) === task) this.checkoutCompletions.delete(sessionId)
-    })
+    const task = this.deps.drafts
+      .serialize('session:' + sessionId, async () => {
+        await this.finishDraftOnTurnStart(sessionId, session)
+      })
+      .finally(() => {
+        if (this.checkoutCompletions.get(sessionId) === task)
+          this.checkoutCompletions.delete(sessionId)
+      })
     this.checkoutCompletions.set(sessionId, task)
     return task
   }
 
   /** 匹配路径所属 Workspace：同路径优先，其次路径包含关系中最长的祖先。 */
   private matchWorkspaceForPath(path: string): WorkspaceLike | undefined {
-    return this.workspaces()?.list()
-      .filter(candidate => pathWithinWorkspace(candidate.path, path))
+    return this.workspaces()
+      ?.list()
+      .filter((candidate) => pathWithinWorkspace(candidate.path, path))
       .toSorted((left, right) => right.path.length - left.path.length)[0]
   }
 
@@ -902,12 +1012,15 @@ export class CheckoutManager {
     }
     const draft = this.deps.drafts.get(sessionId)
     if (draft?.runtime.kind === 'adapter') {
-      throw new Error('adapter draft session must be submitted through draft prompt routing: ' + sessionId)
+      throw new Error(
+        'adapter draft session must be submitted through draft prompt routing: ' + sessionId,
+      )
     }
     if (draft?.target.kind === 'existing-checkout') {
       const hub = this.deps.findLiveHubAgent(brandString<SessionId>(sessionId))
       if (hub !== undefined) {
-        if (!hub.isDraftSession()) throw new Error('Hub Session already has checkout binding: ' + sessionId)
+        if (!hub.isDraftSession())
+          throw new Error('Hub Session already has checkout binding: ' + sessionId)
         const current = this.deps.drafts.get(sessionId)
         if (current?.target.kind !== 'existing-checkout') {
           throw new Error('draft session is no longer pending for checkout: ' + sessionId)
@@ -931,29 +1044,40 @@ export class CheckoutManager {
       return
     }
     const events = await session.readEvents()
-    const cwd = sessionDirectoryFrom(this.ctx.get('workingDirectory'), session.header, events, session)
-    if (cwd === undefined || cwd.length === 0) throw new Error('session has no working directory: ' + sessionId)
-    const nextCheckoutDraft = draft?.target.kind === 'new-checkout'
-      ? draft.target
-      : this.deps.drafts.pendingCheckout(sessionId)
+    const cwd = sessionDirectoryFrom(
+      this.ctx.get('workingDirectory'),
+      session.header,
+      events,
+      session,
+    )
+    if (cwd === undefined || cwd.length === 0)
+      throw new Error('session has no working directory: ' + sessionId)
+    const nextCheckoutDraft =
+      draft?.target.kind === 'new-checkout'
+        ? draft.target
+        : this.deps.drafts.pendingCheckout(sessionId)
     let workspace: WorkspaceLike | undefined
     if (nextCheckoutDraft !== undefined) {
-      workspace = registry?.list().find(candidate => candidate.id === nextCheckoutDraft.workspaceId)
+      workspace = registry
+        ?.list()
+        .find((candidate) => candidate.id === nextCheckoutDraft.workspaceId)
     } else {
-      const member = registry?.list().find(candidate => candidate.sessionIds.includes(sessionId))
-      workspace = member !== undefined && pathWithinWorkspace(member.path, cwd)
-        ? member
-        : this.matchWorkspaceForPath(cwd)
+      const member = registry?.list().find((candidate) => candidate.sessionIds.includes(sessionId))
+      workspace =
+        member !== undefined && pathWithinWorkspace(member.path, cwd)
+          ? member
+          : this.matchWorkspaceForPath(cwd)
     }
     const workspaceId = nextCheckoutDraft?.workspaceId ?? workspace?.id
     const facts = sessionWorktreeFacts(events)
     const created = facts.created?.path === cwd ? facts.created : undefined
-    const kind: 'local' | 'worktree' = created !== undefined || (workspace !== undefined && cwd !== workspace.path)
-      ? 'worktree'
-      : 'local'
+    const kind: 'local' | 'worktree' =
+      created !== undefined || (workspace !== undefined && cwd !== workspace.path)
+        ? 'worktree'
+        : 'local'
     const record = await this.buildCheckoutRecord({
       path: cwd,
-      ...workspaceId === undefined ? {} : { workspaceId },
+      ...(workspaceId === undefined ? {} : { workspaceId }),
       title: nextCheckoutDraft?.checkoutTitle ?? null,
       kind,
     })
@@ -962,7 +1086,8 @@ export class CheckoutManager {
     const hub = this.deps.findLiveHubAgent(brandString<SessionId>(sessionId))
     try {
       if (hub !== undefined) {
-        if (!hub.isDraftSession()) throw new Error('Hub Session already has checkout binding: ' + sessionId)
+        if (!hub.isDraftSession())
+          throw new Error('Hub Session already has checkout binding: ' + sessionId)
         await hub.bindCheckout(full.id)
       } else {
         await this.relations.bindSessionCheckout(sessionId, full.id, session.header.createdAt)
@@ -978,14 +1103,19 @@ export class CheckoutManager {
 
   private async moveNativeDraftToCheckout(sessionId: string, directory: string): Promise<void> {
     const agent = this.ctx.agents.get(brandString<SessionId>(sessionId))
-    if (agent === undefined) throw new Error('native draft session agent is unavailable: ' + sessionId)
-    const current = sessionDirectoryFrom(undefined, agent.session.header, agent.session.snapshotEvents())
+    if (agent === undefined)
+      throw new Error('native draft session agent is unavailable: ' + sessionId)
+    const current = sessionDirectoryFrom(
+      undefined,
+      agent.session.header,
+      agent.session.snapshotEvents(),
+    )
     // 首轮 pre-step 已经认领输入，这里只写目录投影事件，避免 workingDirectory 通知进入下一步骤。
     if (current !== directory) agent.session.append('workspace-root/change', { cwd: directory })
   }
 
   listCheckouts(): readonly CheckoutRecord[] {
-    return this.relations.listCheckouts().filter(record => this.isCommittedCheckout(record))
+    return this.relations.listCheckouts().filter((record) => this.isCommittedCheckout(record))
   }
 
   /** 只有首成员主记录已经写入的 Checkout 才对外可见。 */
@@ -996,13 +1126,17 @@ export class CheckoutManager {
   /** 按目录、Workspace 与归档过滤 Checkout；分页与输出裁剪由工具层负责。 */
   async queryCheckouts(options: CheckoutListFilter = {}): Promise<readonly CheckoutRecord[]> {
     const includeArchived = options.includeArchived === true
-    const cwd = options.cwd === undefined ? undefined : await canonicalExistingDirectory(options.cwd)
-    let records = this.relations.listCheckouts().filter(record => this.isCommittedCheckout(record))
-    if (!includeArchived) records = records.filter(record => !record.archived)
+    const cwd =
+      options.cwd === undefined ? undefined : await canonicalExistingDirectory(options.cwd)
+    let records = this.relations
+      .listCheckouts()
+      .filter((record) => this.isCommittedCheckout(record))
+    if (!includeArchived) records = records.filter((record) => !record.archived)
     if (options.workspaceId !== undefined) {
-      records = records.filter(record => record.workspaceId === options.workspaceId)
+      records = records.filter((record) => record.workspaceId === options.workspaceId)
     }
-    if (cwd !== undefined) records = records.filter(record => pathWithinWorkspace(record.path, cwd))
+    if (cwd !== undefined)
+      records = records.filter((record) => pathWithinWorkspace(record.path, cwd))
     return records
   }
 
@@ -1047,11 +1181,26 @@ export class CheckoutManager {
         if (options.stopActivity !== true) {
           const active = await this.activeCheckoutSessions(ordered)
           if (active.length > 0) {
-            throw new Error('checkout has active sessions: '
-              + active.map(entry => entry.sessionId + ' (' + entry.activities.map(activity => activity.kind).join(', ') + ')').join(', '))
+            throw new Error(
+              'checkout has active sessions: ' +
+                active
+                  .map(
+                    (entry) =>
+                      entry.sessionId +
+                      ' (' +
+                      entry.activities.map((activity) => activity.kind).join(', ') +
+                      ')',
+                  )
+                  .join(', '),
+            )
           }
         }
-        return await this.archiveCheckoutLocked(current, ordered, registry, options.stopActivity === true)
+        return await this.archiveCheckoutLocked(
+          current,
+          ordered,
+          registry,
+          options.stopActivity === true,
+        )
       }
       const batch = this.relations.archiveBatchOf(id)
       const registry = this.workspaces()
@@ -1061,7 +1210,8 @@ export class CheckoutManager {
       const next: CheckoutRecord = { ...current, archived: false }
       await this.relations.putCheckout(next)
       this.ctx.emit('agent-hub/state-changed')
-      if (batch === undefined || batch.sessionIds.length === 0 || registry === undefined) return next
+      if (batch === undefined || batch.sessionIds.length === 0 || registry === undefined)
+        return next
       const archivedSet = new Set(registry.archivedSessionIds.map(String))
       const remaining: string[] = []
       let firstFailure: unknown
@@ -1076,7 +1226,9 @@ export class CheckoutManager {
       }
       if (remaining.length > 0) {
         await this.relations.setArchiveBatch(id, { ...batch, sessionIds: remaining })
-        throw new Error('failed to unarchive checkout sessions: ' + remaining.join(', '), { cause: firstFailure })
+        throw new Error('failed to unarchive checkout sessions: ' + remaining.join(', '), {
+          cause: firstFailure,
+        })
       }
       await this.relations.clearArchiveBatch(id)
       this.ctx.emit('agent-hub/state-changed')
@@ -1091,7 +1243,10 @@ export class CheckoutManager {
   /** 成员提交与整组归档共用同一临界区，避免在归档进行期间提交新成员。 */
   serializeCheckoutWrite<T>(task: () => Promise<T>): Promise<T> {
     const next = this.archiveTail.then(task, task)
-    this.archiveTail = next.then(() => undefined, () => undefined)
+    this.archiveTail = next.then(
+      () => undefined,
+      () => undefined,
+    )
     return next
   }
 
@@ -1101,7 +1256,7 @@ export class CheckoutManager {
    */
   installArchiveBridge(registry: WorkspaceRegistryLike): () => void {
     const bridge = installRegistryArchiveBridge(registry, {
-      firstSessionCheckout: sessionId => this.firstSessionCheckout(sessionId),
+      firstSessionCheckout: (sessionId) => this.firstSessionCheckout(sessionId),
       archiveFirstSession: async (sessionId, options) => {
         await this.archiveFirstSessionForRegistry(sessionId, options)
       },
@@ -1114,13 +1269,19 @@ export class CheckoutManager {
   }
 
   /** 首会话固定放到最后归档，保证 worktree 所有者归档时其他成员已经归档。 */
-  private orderCheckoutArchiveSessions(checkoutId: string, candidates: readonly string[]): string[] {
+  private orderCheckoutArchiveSessions(
+    checkoutId: string,
+    candidates: readonly string[],
+  ): string[] {
     const first = this.relations.checkout(checkoutId)?.firstSessionId
     if (first === undefined || !candidates.includes(first)) return [...candidates]
-    return [...candidates.filter(sessionId => sessionId !== first), first]
+    return [...candidates.filter((sessionId) => sessionId !== first), first]
   }
 
-  private async archiveSessionDirect(sessionId: SessionId, options?: ArchiveSessionOptionsLike): Promise<void> {
+  private async archiveSessionDirect(
+    sessionId: SessionId,
+    options?: ArchiveSessionOptionsLike,
+  ): Promise<void> {
     const bridge = this.archiveBridge
     if (bridge !== undefined) {
       await bridge.archiveSessionDirect(sessionId, options)
@@ -1128,7 +1289,8 @@ export class CheckoutManager {
     }
     // 桥尚未安装或已恢复时，registry.archiveSession 仍是未包装的原生实现。
     const registry = this.workspaces()
-    if (registry === undefined) throw new Error('workspace registry is unavailable; cannot archive session')
+    if (registry === undefined)
+      throw new Error('workspace registry is unavailable; cannot archive session')
     await registry.archiveSession(sessionId, options)
   }
 
@@ -1151,7 +1313,10 @@ export class CheckoutManager {
         archivedIds.push(sessionId)
       }
       if (archivedIds.length > 0) {
-        await this.relations.setArchiveBatch(current.id, { sessionIds: archivedIds, archivedAt: Date.now() })
+        await this.relations.setArchiveBatch(current.id, {
+          sessionIds: archivedIds,
+          archivedAt: Date.now(),
+        })
       } else {
         await this.relations.clearArchiveBatch(current.id)
       }
@@ -1190,10 +1355,15 @@ export class CheckoutManager {
         await this.archiveSessionDirect(sessionId, options)
         return
       }
-      const candidates = (await this.checkoutCandidateSessions(checkout.id, registry)).filter(id => id !== String(sessionId))
+      const candidates = (await this.checkoutCandidateSessions(checkout.id, registry)).filter(
+        (id) => id !== String(sessionId),
+      )
       const ordered = this.orderCheckoutArchiveSessions(checkout.id, candidates)
       if (options.stopActivity !== true) {
-        const activities = await this.activeCheckoutSessionActivities([...ordered, String(sessionId)])
+        const activities = await this.activeCheckoutSessionActivities([
+          ...ordered,
+          String(sessionId),
+        ])
         if (activities.length > 0) throw new WorkspaceActiveSessionError(sessionId, activities)
       }
       // 最后归档首会话，这样 worktree 标签的归属会话归档时不再被其他成员引用。
@@ -1206,7 +1376,9 @@ export class CheckoutManager {
     })
   }
 
-  private async activeCheckoutSessionActivities(sessionIds: readonly string[]): Promise<SessionActivity[]> {
+  private async activeCheckoutSessionActivities(
+    sessionIds: readonly string[],
+  ): Promise<SessionActivity[]> {
     const activities: SessionActivity[] = []
     for (const sessionId of sessionIds) {
       const found = await this.ctx.waterfall(
@@ -1220,12 +1392,15 @@ export class CheckoutManager {
   }
 
   /** 列出该 Checkout 中尚未归档且仍存在的成员 Session。 */
-  private async checkoutCandidateSessions(checkoutId: string, registry: WorkspaceRegistryLike): Promise<string[]> {
+  private async checkoutCandidateSessions(
+    checkoutId: string,
+    registry: WorkspaceRegistryLike,
+  ): Promise<string[]> {
     const archived = new Set(registry.archivedSessionIds.map(String))
     const candidates: string[] = []
     for (const sessionId of this.relations.sessionIdsOfCheckout(checkoutId)) {
       if (archived.has(sessionId)) continue
-      if (!await this.sessionExists(sessionId)) continue
+      if (!(await this.sessionExists(sessionId))) continue
       candidates.push(sessionId)
     }
     return candidates
@@ -1234,7 +1409,7 @@ export class CheckoutManager {
   private async sessionExists(sessionId: string): Promise<boolean> {
     const id = brandString<SessionId>(sessionId)
     if (this.ctx.sessions.get(id) !== undefined) return true
-    return await this.ctx.sessionPersistence.stat(id) !== undefined
+    return (await this.ctx.sessionPersistence.stat(id)) !== undefined
   }
 
   private async activeCheckoutSessions(
@@ -1263,7 +1438,12 @@ export class CheckoutManager {
       try {
         await registry.unarchiveSession(brandString<SessionId>(sessionId))
       } catch (error: unknown) {
-        this.ctx.logger.warn('agentHub: failed to roll back archived checkout session ' + sessionId + ': ' + String(error))
+        this.ctx.logger.warn(
+          'agentHub: failed to roll back archived checkout session ' +
+            sessionId +
+            ': ' +
+            String(error),
+        )
       }
     }
   }
@@ -1296,7 +1476,8 @@ export class CheckoutManager {
     await runCheckoutBootstrap({
       ctx: this.ctx,
       relations: this.relations,
-      createCheckout: (options, firstSessionId) => this.createCheckoutWithFirstSession(options, firstSessionId),
+      createCheckout: (options, firstSessionId) =>
+        this.createCheckoutWithFirstSession(options, firstSessionId),
     })
   }
 }

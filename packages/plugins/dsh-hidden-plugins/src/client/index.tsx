@@ -31,24 +31,50 @@ declare module '@deepseek-ai/cordis' {
 export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'hidden-plugins: dictionaries')
   const controller = new HiddenPluginsController(ctx)
-  ctx.effect(() => () => { controller.dispose() }, 'hidden-plugins: controller')
+  ctx.effect(
+    () => () => {
+      controller.dispose()
+    },
+    'hidden-plugins: controller',
+  )
   ctx.effect(() => {
     const disposers = [
-      ctx.remote.$on('plugin-manager/changed', () => { controller.changed() }),
-      ctx.on('connection/reset', () => { controller.changed() }),
+      ctx.remote.$on('plugin-manager/changed', () => {
+        controller.changed()
+      }),
+      ctx.on('connection/reset', () => {
+        controller.changed()
+      }),
     ]
-    return () => { for (const dispose of disposers) dispose() }
+    return () => {
+      for (const dispose of disposers) dispose()
+    }
   }, 'hidden-plugins: host changes')
   const translate = ctx.locale.bind(NS)
   const face: HiddenPluginsFace = {
     store: controller.store,
-    ensure: () => { controller.ensure() },
-    retry: () => { controller.retry() },
-    setEnabled: (bundleName, enabled) => { controller.setEnabled(bundleName, enabled) },
+    ensure: () => {
+      controller.ensure()
+    },
+    retry: () => {
+      controller.retry()
+    },
+    setEnabled: (bundleName, enabled) => {
+      controller.setEnabled(bundleName, enabled)
+    },
     t: (key: HiddenLocaleKey, params) => translate(key, params),
-    resolveText: text => ctx.locale.resolveText(text),
+    resolveText: (text) => ctx.locale.resolveText(text),
   }
-  ctx.slots.inject('plugins.tab', () => ctx.slots.register({
-    name: 'plugins.tab', id: 'hidden-plugins', label: () => translate('tab'), locale: NS, inject: () => face,
-  }, HiddenTab))
+  ctx.slots.inject('plugins.tab', () =>
+    ctx.slots.register(
+      {
+        name: 'plugins.tab',
+        id: 'hidden-plugins',
+        label: () => translate('tab'),
+        locale: NS,
+        inject: () => face,
+      },
+      HiddenTab,
+    ),
+  )
 }

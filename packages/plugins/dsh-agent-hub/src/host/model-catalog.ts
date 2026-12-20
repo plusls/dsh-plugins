@@ -1,6 +1,12 @@
 /** DSH LLM provider identity for Hub Sessions; models and metadata are session-scoped in Agent Hub. */
 
-import { LlmAdapter, type GenerateOptions, type LlmModelInfo, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import {
+  LlmAdapter,
+  type GenerateOptions,
+  type LlmModelInfo,
+  type LlmResolvedModelInfo,
+  type StreamChunk,
+} from '@deepseek-ai/dsh-llm'
 import type { HarnessAdapterInfo } from '../shared/contract.ts'
 
 /**
@@ -29,6 +35,8 @@ export class HubLlmAdapter extends LlmAdapter {
   }
 
   stream(_options: GenerateOptions): AsyncIterable<StreamChunk> {
-    throw new Error('Agent Hub models run inside their native harness and cannot serve direct DSH model calls')
+    throw new Error(
+      'Agent Hub models run inside their native harness and cannot serve direct DSH model calls',
+    )
   }
 }

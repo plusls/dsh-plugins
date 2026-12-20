@@ -36,7 +36,10 @@ export class AdapterRegistry {
       throw new Error('harness adapter display name must not be empty')
     }
     const providerId = harnessProviderId(adapter.id)
-    const disposeLlm = this.ctx.llm.registerAdapter([providerId], new HubLlmAdapter(providerId, validated.info))
+    const disposeLlm = this.ctx.llm.registerAdapter(
+      [providerId],
+      new HubLlmAdapter(providerId, validated.info),
+    )
     const entry: AdapterEntry = {
       adapter,
       info: validated.info,
@@ -58,7 +61,7 @@ export class AdapterRegistry {
   }
 
   list(): readonly HarnessAdapter[] {
-    return [...this.entries.values()].map(entry => entry.adapter)
+    return [...this.entries.values()].map((entry) => entry.adapter)
   }
 
   info(id: string): RegisteredAdapterInfo | undefined {
@@ -72,7 +75,11 @@ export class AdapterRegistry {
   require(id: string): AdapterEntry {
     const entry = this.entries.get(id)
     if (entry === undefined) {
-      throw new Error('unknown harness adapter ' + JSON.stringify(id) + '; install or enable the adapter plugin first')
+      throw new Error(
+        'unknown harness adapter ' +
+          JSON.stringify(id) +
+          '; install or enable the adapter plugin first',
+      )
     }
     return entry
   }
@@ -90,7 +97,12 @@ export class AdapterRegistry {
   async assertAvailable(entry: AdapterEntry): Promise<void> {
     const status = await this.refreshStatus(entry)
     if (!status.available) {
-      throw new Error('harness adapter ' + JSON.stringify(entry.adapter.id) + ' is unavailable: ' + status.diagnostic)
+      throw new Error(
+        'harness adapter ' +
+          JSON.stringify(entry.adapter.id) +
+          ' is unavailable: ' +
+          status.diagnostic,
+      )
     }
   }
 
@@ -98,7 +110,7 @@ export class AdapterRegistry {
     return {
       id: entry.adapter.id,
       type: entry.adapter.type,
-      ...entry.info.displayName === undefined ? {} : { displayName: entry.info.displayName },
+      ...(entry.info.displayName === undefined ? {} : { displayName: entry.info.displayName }),
       status: entry.status,
       capabilities: entry.info.capabilities,
     }
@@ -106,22 +118,24 @@ export class AdapterRegistry {
 
   /** 只读内存缓存状态；高频状态拉取不触发 adapter.status() 探测。 */
   cachedViews(): AdapterView[] {
-    return [...this.entries.values()].map(entry => this.viewOf(entry))
+    return [...this.entries.values()].map((entry) => this.viewOf(entry))
   }
 
   /** 主动并发探测所有 adapter 状态；缓存变化时通知前端刷新。 */
   async refreshViews(): Promise<AdapterView[]> {
     let changed = false
-    const views = await Promise.all([...this.entries.values()].map(async entry => {
-      const previous = JSON.stringify(entry.status)
-      try {
-        await this.refreshStatus(entry)
-      } catch (error: unknown) {
-        entry.status = { available: false, diagnostic: errorText(error), warnings: [], info: [] }
-      }
-      if (JSON.stringify(entry.status) !== previous) changed = true
-      return this.viewOf(entry)
-    }))
+    const views = await Promise.all(
+      [...this.entries.values()].map(async (entry) => {
+        const previous = JSON.stringify(entry.status)
+        try {
+          await this.refreshStatus(entry)
+        } catch (error: unknown) {
+          entry.status = { available: false, diagnostic: errorText(error), warnings: [], info: [] }
+        }
+        if (JSON.stringify(entry.status) !== previous) changed = true
+        return this.viewOf(entry)
+      }),
+    )
     if (changed) this.ctx.emit('agent-hub/adapters-changed')
     return views
   }

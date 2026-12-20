@@ -17,6 +17,11 @@ describe('Mermaid 主题配置', () => {
     expect(config.themeVariables).toEqual(LIGHT_THEME.variables)
     expect(config.layout).toBeUndefined()
     expect(config.secure).toEqual(['htmlLabels'])
-    expect(config.flowchart).toEqual({ htmlLabels: false, minNodeWidth: 0, wrappingWidth: 1000, inheritDir: true })
+    expect(config.flowchart).toEqual({
+      htmlLabels: false,
+      minNodeWidth: 0,
+      wrappingWidth: 1000,
+      inheritDir: true,
+    })
   })
 })

@@ -3,7 +3,13 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import type { MagpieSnapshot, ProviderUsageSeries, QuotaCardView, QuotaWindowView, UsageDay } from '../shared.ts'
+import type {
+  MagpieSnapshot,
+  ProviderUsageSeries,
+  QuotaCardView,
+  QuotaWindowView,
+  UsageDay,
+} from '../shared.ts'
 import {
   compactTokens,
   costText,
@@ -46,7 +52,11 @@ function Alert({ title, detail }: { readonly title?: string; readonly detail: st
   )
 }
 
-function WindowRow({ window, now, t }: { readonly window: QuotaWindowView; readonly now: number } & WithText) {
+function WindowRow({
+  window,
+  now,
+  t,
+}: { readonly window: QuotaWindowView; readonly now: number } & WithText) {
   const used = usedPercentOf(window)
   const tone = toneForPercent(window.remaining)
   const detail = resetText(window, now, t)
@@ -70,18 +80,27 @@ function WindowRow({ window, now, t }: { readonly window: QuotaWindowView; reado
         </span>
       </div>
       {meterPercent === null ? null : <Meter percent={meterPercent} tone={tone} />}
-      {meta.length === 0
-        ? null
-        : <div className="mps-windowMeta">{meta.map(part => <span key={part}>{part}</span>)}</div>}
+      {meta.length === 0 ? null : (
+        <div className="mps-windowMeta">
+          {meta.map((part) => (
+            <span key={part}>{part}</span>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
 
-function QuotaCard({ card, now, t }: { readonly card: QuotaCardView; readonly now: number } & WithText) {
-  const meta = [card.plan, card.account].filter((part): part is string => part !== null && part !== '')
-  const readTitle = card.readAt === null
-    ? undefined
-    : t('readAt', { time: formatDateTime(card.readAt) })
+function QuotaCard({
+  card,
+  now,
+  t,
+}: { readonly card: QuotaCardView; readonly now: number } & WithText) {
+  const meta = [card.plan, card.account].filter(
+    (part): part is string => part !== null && part !== '',
+  )
+  const readTitle =
+    card.readAt === null ? undefined : t('readAt', { time: formatDateTime(card.readAt) })
   return (
     <section className="mps-card" title={readTitle}>
       <div className="mps-cardHead">
@@ -89,25 +108,38 @@ function QuotaCard({ card, now, t }: { readonly card: QuotaCardView; readonly no
         {meta.length === 0 ? null : <span className="mps-cardMeta">{meta.join(' · ')}</span>}
       </div>
       {card.error === null ? null : <div className="mps-cardError">{card.error}</div>}
-      {card.balance === null ? null : <div className="mps-balance">{t('balance', { amount: card.balance })}</div>}
+      {card.balance === null ? null : (
+        <div className="mps-balance">{t('balance', { amount: card.balance })}</div>
+      )}
       {card.windows.map((window, index) => (
-        <WindowRow key={card.provider + '-' + String(index) + '-' + window.name} window={window} now={now} t={t} />
+        <WindowRow
+          key={card.provider + '-' + String(index) + '-' + window.name}
+          window={window}
+          now={now}
+          t={t}
+        />
       ))}
-      {card.windows.length === 0 && card.balance === null && card.error === null
-        ? <div className="mps-emptyLine">{t('noWindows')}</div>
-        : null}
+      {card.windows.length === 0 && card.balance === null && card.error === null ? (
+        <div className="mps-emptyLine">{t('noWindows')}</div>
+      ) : null}
     </section>
   )
 }
 
-function BarColumn({ day, max, active, onActivate, t }: {
+function BarColumn({
+  day,
+  max,
+  active,
+  onActivate,
+  t,
+}: {
   readonly day: UsageDay
   readonly max: number
   readonly active: boolean
   readonly onActivate: () => void
 } & WithText) {
   const total = totalOf(day)
-  const shareOf = (value: number): number => max === 0 ? 0 : value / max * 100
+  const shareOf = (value: number): number => (max === 0 ? 0 : (value / max) * 100)
   return (
     <div
       className="mps-barCol"
@@ -122,10 +154,27 @@ function BarColumn({ day, max, active, onActivate, t }: {
     >
       <span className="mps-barValue">{compactTokens(total)}</span>
       <div className="mps-bar" data-empty={total === 0}>
-        {day.output > 0 ? <span className="mps-barOutput" style={{ height: shareOf(day.output).toFixed(2) + '%' }} /> : null}
-        {day.input > 0 ? <span className="mps-barInput" style={{ height: shareOf(day.input).toFixed(2) + '%' }} /> : null}
-        {day.cacheWrite > 0 ? <span className="mps-barCacheWrite" style={{ height: shareOf(day.cacheWrite).toFixed(2) + '%' }} /> : null}
-        {day.cacheRead > 0 ? <span className="mps-barCacheRead" style={{ height: shareOf(day.cacheRead).toFixed(2) + '%' }} /> : null}
+        {day.output > 0 ? (
+          <span
+            className="mps-barOutput"
+            style={{ height: shareOf(day.output).toFixed(2) + '%' }}
+          />
+        ) : null}
+        {day.input > 0 ? (
+          <span className="mps-barInput" style={{ height: shareOf(day.input).toFixed(2) + '%' }} />
+        ) : null}
+        {day.cacheWrite > 0 ? (
+          <span
+            className="mps-barCacheWrite"
+            style={{ height: shareOf(day.cacheWrite).toFixed(2) + '%' }}
+          />
+        ) : null}
+        {day.cacheRead > 0 ? (
+          <span
+            className="mps-barCacheRead"
+            style={{ height: shareOf(day.cacheRead).toFixed(2) + '%' }}
+          />
+        ) : null}
       </div>
       <span className="mps-barDate">{dayLabel(day.time)}</span>
     </div>
@@ -137,17 +186,39 @@ function DayReadout({ day, now, t }: { readonly day: UsageDay; readonly now: num
   return (
     <div className="mps-chartReadout">
       <span className="mps-chartReadoutMain">
-        {dayLabel(day.time) + (sameDay ? t('tooltipTodaySuffix') : '') + ' · ' + t('tooltipTotal', { total: compactTokens(totalOf(day)) })}
+        {dayLabel(day.time) +
+          (sameDay ? t('tooltipTodaySuffix') : '') +
+          ' · ' +
+          t('tooltipTotal', { total: compactTokens(totalOf(day)) })}
       </span>
-      <span>{t('tooltipInputOutput', { input: compactTokens(day.input), output: compactTokens(day.output) })}</span>
-      <span>{t('tooltipCache', { cacheRead: compactTokens(day.cacheRead), cacheWrite: compactTokens(day.cacheWrite) })}</span>
-      <span>{t('tooltipReasoning', { reasoning: compactTokens(day.reasoning), calls: day.calls })}</span>
+      <span>
+        {t('tooltipInputOutput', {
+          input: compactTokens(day.input),
+          output: compactTokens(day.output),
+        })}
+      </span>
+      <span>
+        {t('tooltipCache', {
+          cacheRead: compactTokens(day.cacheRead),
+          cacheWrite: compactTokens(day.cacheWrite),
+        })}
+      </span>
+      <span>
+        {t('tooltipReasoning', { reasoning: compactTokens(day.reasoning), calls: day.calls })}
+      </span>
       <span>{t('tooltipCost', { cost: costText(day.cost) })}</span>
     </div>
   )
 }
 
-function DayChart({ days, range, now, compact = false, label, t }: {
+function DayChart({
+  days,
+  range,
+  now,
+  compact = false,
+  label,
+  t,
+}: {
   readonly days: readonly UsageDay[]
   readonly range: 7 | 30
   readonly now: number
@@ -164,18 +235,24 @@ function DayChart({ days, range, now, compact = false, label, t }: {
   }, [range, shown.length])
   if (shown.length === 0) return <p className="mps-state">{t('noDailyData')}</p>
   const max = Math.max(...shown.map(totalOf), 0)
-  const activeDay = shown.find(day => day.time === picked) ?? shown[shown.length - 1]
+  const activeDay = shown.find((day) => day.time === picked) ?? shown[shown.length - 1]
   return (
-    <div className={'mps-chart' + (compact ? ' mps-chartCompact' : '')} role="group" aria-label={label}>
+    <div
+      className={'mps-chart' + (compact ? ' mps-chartCompact' : '')}
+      role="group"
+      aria-label={label}
+    >
       <div className="mps-chartScroller" ref={scrollRef}>
         <div className="mps-bars">
-          {shown.map(day => (
+          {shown.map((day) => (
             <BarColumn
               key={day.time}
               day={day}
               max={max}
               active={day.time === activeDay?.time}
-              onActivate={() => { setPicked(day.time) }}
+              onActivate={() => {
+                setPicked(day.time)
+              }}
               t={t}
             />
           ))}
@@ -187,7 +264,15 @@ function DayChart({ days, range, now, compact = false, label, t }: {
   )
 }
 
-function UsageSection({ days, providers, providerError, range, onRange, now, t }: {
+function UsageSection({
+  days,
+  providers,
+  providerError,
+  range,
+  onRange,
+  now,
+  t,
+}: {
   readonly days: readonly UsageDay[]
   readonly providers: readonly ProviderUsageSeries[]
   readonly providerError: string | null
@@ -198,28 +283,33 @@ function UsageSection({ days, providers, providerError, range, onRange, now, t }
   const shown = days.slice(-range)
   const today = todayOf(days, now)
   const totals = sumDays(shown)
-  const todayDetail = today === undefined
-    ? t('noToday')
-    : t('todayDetail', {
-        cacheRead: compactTokens(today.cacheRead),
-        cacheWrite: compactTokens(today.cacheWrite),
-        reasoning: compactTokens(today.reasoning),
-        calls: today.calls,
-      })
+  const todayDetail =
+    today === undefined
+      ? t('noToday')
+      : t('todayDetail', {
+          cacheRead: compactTokens(today.cacheRead),
+          cacheWrite: compactTokens(today.cacheWrite),
+          reasoning: compactTokens(today.reasoning),
+          calls: today.calls,
+        })
   return (
     <section className="mps-section">
       <div className="mps-sectionHead">
         <span className="mps-sectionTitle">{t('usageTitle')}</span>
         <div className="mps-ranges" role="group" aria-label={t('periodGroupAria')}>
-          {([7, 30] as const).map(value => (
+          {([7, 30] as const).map((value) => (
             <button
               key={value}
               type="button"
               className="mps-range"
               aria-pressed={range === value}
               data-active={range === value}
-              onClick={() => { onRange(value) }}
-            >{t('rangeDays', { days: value })}</button>
+              onClick={() => {
+                onRange(value)
+              }}
+            >
+              {t('rangeDays', { days: value })}
+            </button>
           ))}
         </div>
       </div>
@@ -227,15 +317,21 @@ function UsageSection({ days, providers, providerError, range, onRange, now, t }
       <div className="mps-todayGrid">
         <div className="mps-todayCell">
           <span className="mps-todayLabel">{t('totalLabel')}</span>
-          <span className="mps-todayValue">{today === undefined ? '—' : compactTokens(totalOf(today))}</span>
+          <span className="mps-todayValue">
+            {today === undefined ? '—' : compactTokens(totalOf(today))}
+          </span>
         </div>
         <div className="mps-todayCell">
           <span className="mps-todayLabel">{t('inputLabel')}</span>
-          <span className="mps-todayValue">{today === undefined ? '—' : compactTokens(today.input)}</span>
+          <span className="mps-todayValue">
+            {today === undefined ? '—' : compactTokens(today.input)}
+          </span>
         </div>
         <div className="mps-todayCell">
           <span className="mps-todayLabel">{t('outputLabel')}</span>
-          <span className="mps-todayValue">{today === undefined ? '—' : compactTokens(today.output)}</span>
+          <span className="mps-todayValue">
+            {today === undefined ? '—' : compactTokens(today.output)}
+          </span>
         </div>
         <div className="mps-todayCell">
           <span className="mps-todayLabel">{t('costLabel')}</span>
@@ -257,7 +353,7 @@ function UsageSection({ days, providers, providerError, range, onRange, now, t }
             t={t}
           />
         </div>
-        {providers.map(provider => {
+        {providers.map((provider) => {
           const providerTotals = sumDays(provider.days.slice(-range))
           return (
             <div className="mps-chartBlock" key={provider.provider}>
@@ -277,9 +373,9 @@ function UsageSection({ days, providers, providerError, range, onRange, now, t }
           )
         })}
       </div>
-      {providerError === null
-        ? null
-        : <p className="mps-state">{t('providerErrorNote', { error: providerError })}</p>}
+      {providerError === null ? null : (
+        <p className="mps-state">{t('providerErrorNote', { error: providerError })}</p>
+      )}
       <div className="mps-periodTotals">
         <span>{t('periodNear', { days: range })}</span>
         <span>
@@ -292,16 +388,37 @@ function UsageSection({ days, providers, providerError, range, onRange, now, t }
         </span>
       </div>
       <div className="mps-legend" aria-hidden="true">
-        <span><i className="mps-swatch mps-swatchOutput" />{t('outputLabel')}</span>
-        <span><i className="mps-swatch mps-swatchInput" />{t('inputLabel')}</span>
-        <span><i className="mps-swatch mps-swatchCacheWrite" />{t('cacheWriteLabel')}</span>
-        <span><i className="mps-swatch mps-swatchCacheRead" />{t('cacheReadLabel')}</span>
+        <span>
+          <i className="mps-swatch mps-swatchOutput" />
+          {t('outputLabel')}
+        </span>
+        <span>
+          <i className="mps-swatch mps-swatchInput" />
+          {t('inputLabel')}
+        </span>
+        <span>
+          <i className="mps-swatch mps-swatchCacheWrite" />
+          {t('cacheWriteLabel')}
+        </span>
+        <span>
+          <i className="mps-swatch mps-swatchCacheRead" />
+          {t('cacheReadLabel')}
+        </span>
       </div>
     </section>
   )
 }
 
-function ReadyBody({ snapshot, now, range, onRange, busy, onRefresh, staleError, t }: {
+function ReadyBody({
+  snapshot,
+  now,
+  range,
+  onRange,
+  busy,
+  onRefresh,
+  staleError,
+  t,
+}: {
   readonly snapshot: MagpieSnapshot
   readonly now: number
   readonly range: 7 | 30
@@ -312,45 +429,55 @@ function ReadyBody({ snapshot, now, range, onRange, busy, onRefresh, staleError,
 } & WithText) {
   return (
     <>
-      {staleError === null
-        ? null
-        : <Alert title={t('alertRefreshFailed')} detail={t('staleDetail', { error: staleError })} />}
-      {snapshot.quotaError === null ? null : <Alert title={t('alertQuotaUnavailable')} detail={snapshot.quotaError} />}
-      {snapshot.quotas === null
-        ? null
-        : snapshot.quotas.cards.length === 0
-          ? <p className="mps-state">{t('noCards')}</p>
-          : (
-              <section className="mps-section">
-                <div className="mps-sectionHead"><span className="mps-sectionTitle">{t('quotaTitle')}</span></div>
-                {snapshot.quotas.cards.map((card, index) => (
-                  <QuotaCard key={card.provider + '-' + String(index)} card={card} now={now} t={t} />
-                ))}
-              </section>
-            )}
-      {snapshot.usageError === null ? null : <Alert title={t('alertUsageUnavailable')} detail={snapshot.usageError} />}
-      {snapshot.usage === null
-        ? null
-        : (
-            <UsageSection
-              days={snapshot.usage.days}
-              providers={snapshot.usage.providers}
-              providerError={snapshot.usage.providerError}
-              range={range}
-              onRange={onRange}
-              now={now}
-              t={t}
-            />
-          )}
+      {staleError === null ? null : (
+        <Alert title={t('alertRefreshFailed')} detail={t('staleDetail', { error: staleError })} />
+      )}
+      {snapshot.quotaError === null ? null : (
+        <Alert title={t('alertQuotaUnavailable')} detail={snapshot.quotaError} />
+      )}
+      {snapshot.quotas === null ? null : snapshot.quotas.cards.length === 0 ? (
+        <p className="mps-state">{t('noCards')}</p>
+      ) : (
+        <section className="mps-section">
+          <div className="mps-sectionHead">
+            <span className="mps-sectionTitle">{t('quotaTitle')}</span>
+          </div>
+          {snapshot.quotas.cards.map((card, index) => (
+            <QuotaCard key={card.provider + '-' + String(index)} card={card} now={now} t={t} />
+          ))}
+        </section>
+      )}
+      {snapshot.usageError === null ? null : (
+        <Alert title={t('alertUsageUnavailable')} detail={snapshot.usageError} />
+      )}
+      {snapshot.usage === null ? null : (
+        <UsageSection
+          days={snapshot.usage.days}
+          providers={snapshot.usage.providers}
+          providerError={snapshot.usage.providerError}
+          range={range}
+          onRange={onRange}
+          now={now}
+          t={t}
+        />
+      )}
       <div className="mps-dialogFooter">
-        <span>{snapshot.fetchedAt === '' ? '' : t('footerUpdated', { time: formatClock(snapshot.fetchedAt) })}</span>
+        <span>
+          {snapshot.fetchedAt === ''
+            ? ''
+            : t('footerUpdated', { time: formatClock(snapshot.fetchedAt) })}
+        </span>
         <RefreshButton busy={busy} onClick={onRefresh} t={t} />
       </div>
     </>
   )
 }
 
-function RefreshButton({ busy, onClick, t }: {
+function RefreshButton({
+  busy,
+  onClick,
+  t,
+}: {
   readonly busy: boolean
   readonly onClick: () => void
 } & WithText) {
@@ -359,7 +486,9 @@ function RefreshButton({ busy, onClick, t }: {
       type="button"
       className="mps-refresh"
       aria-disabled={busy ? 'true' : undefined}
-      onClick={() => { if (!busy) onClick() }}
+      onClick={() => {
+        if (!busy) onClick()
+      }}
     >
       <RefreshIcon busy={busy} />
       <span>{busy ? t('refreshing') : t('refresh')}</span>
@@ -369,13 +498,20 @@ function RefreshButton({ busy, onClick, t }: {
 
 type LoadedState = Exclude<StoreSnapshot['state'], { kind: 'loading' }>
 
-function pillView(state: LoadedState, t: UiTranslate): {
+function pillView(
+  state: LoadedState,
+  t: UiTranslate,
+): {
   label: string
   description: string
   tone: Tone | undefined
 } {
   if (state.kind === 'error') {
-    return { label: t('pillUnavailable'), tone: 'danger', description: t('descFailed', { message: state.message }) }
+    return {
+      label: t('pillUnavailable'),
+      tone: 'danger',
+      description: t('descFailed', { message: state.message }),
+    }
   }
   const snapshot = state.snapshot
   const usageUnavailable = snapshot.usage === null || snapshot.usageError !== null
@@ -387,13 +523,15 @@ function pillView(state: LoadedState, t: UiTranslate): {
       : t('pillToday', { value: compactTokens(totalOf(today)) })
   const descriptions: string[] = []
   if (today !== undefined) {
-    descriptions.push(t('descToday', {
-      input: compactTokens(today.input),
-      output: compactTokens(today.output),
-      cache: compactTokens(today.cacheRead),
-      cacheWrite: compactTokens(today.cacheWrite),
-      cost: costText(today.cost),
-    }))
+    descriptions.push(
+      t('descToday', {
+        input: compactTokens(today.input),
+        output: compactTokens(today.output),
+        cache: compactTokens(today.cacheRead),
+        cacheWrite: compactTokens(today.cacheWrite),
+        cost: costText(today.cost),
+      }),
+    )
   } else if (snapshot.usage !== null) {
     descriptions.push(t('descNoToday'))
   }
@@ -402,7 +540,11 @@ function pillView(state: LoadedState, t: UiTranslate): {
   }
   if (state.error !== null) descriptions.push(t('descRefreshFailed', { error: state.error }))
   descriptions.push(t('descOpen'))
-  const tone: Tone | undefined = usageUnavailable ? 'danger' : state.error !== null ? 'warning' : undefined
+  const tone: Tone | undefined = usageUnavailable
+    ? 'danger'
+    : state.error !== null
+      ? 'warning'
+      : undefined
   return { label, description: descriptions.join('；'), tone }
 }
 
@@ -420,8 +562,8 @@ export function MagpiePill({ t }: WithText) {
   useEffect(() => {
     if (!open) return undefined
     const inside = (target: EventTarget | null): boolean =>
-      target instanceof Node
-      && (rootRef.current?.contains(target) === true || panelRef.current?.contains(target) === true)
+      target instanceof Node &&
+      (rootRef.current?.contains(target) === true || panelRef.current?.contains(target) === true)
     const onPointerDown = (event: PointerEvent): void => {
       if (!inside(event.target)) setOpen(false)
     }
@@ -445,8 +587,12 @@ export function MagpiePill({ t }: WithText) {
   useEffect(() => {
     if (!open) return undefined
     setNow(Date.now())
-    const timer = globalThis.setInterval(() => { setNow(Date.now()) }, 30_000)
-    return () => { globalThis.clearInterval(timer) }
+    const timer = globalThis.setInterval(() => {
+      setNow(Date.now())
+    }, 30_000)
+    return () => {
+      globalThis.clearInterval(timer)
+    }
   }, [open])
 
   if (state.kind === 'loading') return null
@@ -482,8 +628,12 @@ export function MagpiePill({ t }: WithText) {
             }
           }}
         >
-          <span className="mps-pillIcon" data-tone={message.tone}><GaugeIcon size={14} /></span>
-          <span className="mps-pillLabel" aria-hidden="true">{message.label}</span>
+          <span className="mps-pillIcon" data-tone={message.tone}>
+            <GaugeIcon size={14} />
+          </span>
+          <span className="mps-pillLabel" aria-hidden="true">
+            {message.label}
+          </span>
         </button>
       </span>
       {open
@@ -505,28 +655,34 @@ export function MagpiePill({ t }: WithText) {
               </div>
               <div className="mps-dialogRule" aria-hidden="true" />
               <div className="mps-dialogBody">
-                {state.kind === 'error'
-                  ? (
-                      <>
-                        <Alert title={t('pillUnavailable')} detail={state.message} />
-                        <div className="mps-dialogFooter">
-                          <span />
-                          <RefreshButton busy={busy} onClick={() => { store.refresh(true) }} t={t} />
-                        </div>
-                      </>
-                    )
-                  : (
-                      <ReadyBody
-                        snapshot={state.snapshot}
-                        now={now}
-                        range={range}
-                        onRange={setRange}
+                {state.kind === 'error' ? (
+                  <>
+                    <Alert title={t('pillUnavailable')} detail={state.message} />
+                    <div className="mps-dialogFooter">
+                      <span />
+                      <RefreshButton
                         busy={busy}
-                        onRefresh={() => { store.refresh(true) }}
-                        staleError={state.error}
+                        onClick={() => {
+                          store.refresh(true)
+                        }}
                         t={t}
                       />
-                    )}
+                    </div>
+                  </>
+                ) : (
+                  <ReadyBody
+                    snapshot={state.snapshot}
+                    now={now}
+                    range={range}
+                    onRange={setRange}
+                    busy={busy}
+                    onRefresh={() => {
+                      store.refresh(true)
+                    }}
+                    staleError={state.error}
+                    t={t}
+                  />
+                )}
               </div>
             </div>,
             globalThis.document.body,

@@ -1,7 +1,11 @@
 /** 统一 timeline 主线节点：标准工具卡片、adapter 自定义工具与自定义事件渲染分发。 */
 
 import { createElement, memo, type ReactNode } from 'react'
-import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type {
+  PropsLocale,
+  PropsRuntime,
+  TranslateNS,
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import {
   DiffBlock,
   DisclosureRow,
@@ -33,32 +37,50 @@ import { EXTERNAL_TOOL_STYLES } from './styles.ts'
 
 function iconOf(kind: ExternalToolCall['kind']): ReactNode {
   switch (kind) {
-    case 'shell': return <IconApiOutlineRegular size={14} />
-    case 'read': return <IconBrowseOutlineRegular size={14} />
+    case 'shell':
+      return <IconApiOutlineRegular size={14} />
+    case 'read':
+      return <IconBrowseOutlineRegular size={14} />
     case 'write':
     case 'edit_replace':
-    case 'edit_patch': return <IconEditOutlineRegular size={14} />
+    case 'edit_patch':
+      return <IconEditOutlineRegular size={14} />
     case 'file_search':
-    case 'content_search': return <IconSearchOutlineRegular size={14} />
-    case 'web_search': return <IconGlobeOutlineRegular size={14} />
-    case 'fetch': return <IconBrowseOutlineRegular size={14} />
-    case 'adapter_custom': return <IconSparkleRegular size={14} />
-    default: return unreachable(kind)
+    case 'content_search':
+      return <IconSearchOutlineRegular size={14} />
+    case 'web_search':
+      return <IconGlobeOutlineRegular size={14} />
+    case 'fetch':
+      return <IconBrowseOutlineRegular size={14} />
+    case 'adapter_custom':
+      return <IconSparkleRegular size={14} />
+    default:
+      return unreachable(kind)
   }
 }
 
 function kindTitle(t: TranslateNS<'conversation'>, kind: StandardToolKind): string {
   switch (kind) {
-    case 'shell': return t('tool.title.bash')
-    case 'read': return t('tool.title.read')
-    case 'write': return t('tool.title.write')
-    case 'edit_replace': return t('tool.title.edit')
-    case 'edit_patch': return t('tool.title.applyPatch')
-    case 'file_search': return t('tool.title.glob')
-    case 'content_search': return t('tool.title.grep')
-    case 'web_search': return t('tool.title.webSearch')
-    case 'fetch': return t('tool.title.webFetch')
-    default: return unreachable(kind)
+    case 'shell':
+      return t('tool.title.bash')
+    case 'read':
+      return t('tool.title.read')
+    case 'write':
+      return t('tool.title.write')
+    case 'edit_replace':
+      return t('tool.title.edit')
+    case 'edit_patch':
+      return t('tool.title.applyPatch')
+    case 'file_search':
+      return t('tool.title.glob')
+    case 'content_search':
+      return t('tool.title.grep')
+    case 'web_search':
+      return t('tool.title.webSearch')
+    case 'fetch':
+      return t('tool.title.webFetch')
+    default:
+      return unreachable(kind)
   }
 }
 
@@ -70,17 +92,17 @@ function codeToolbarLabels(t: TranslateNS<'conversation'>): DiffBlockLabels {
     copy: t('copy'),
     copied: t('copied'),
     collapseAria: t('diff.collapseAria'),
-    expandAria: count => t('diff.expandAria', { count }),
+    expandAria: (count) => t('diff.expandAria', { count }),
     collapse: t('collapse'),
-    expand: count => t('diff.expandRest', { count }),
+    expand: (count) => t('diff.expandRest', { count }),
   }
 }
 
 function terminalBlockLabels(t: TranslateNS<'conversation'>): TerminalBlockLabels {
   return {
-    commandLine: line => t('terminal.commandLine', { n: line }),
-    signal: signal => t('terminal.signal', { signal }),
-    exitCode: code => t('terminal.exitCode', { code }),
+    commandLine: (line) => t('terminal.commandLine', { n: line }),
+    signal: (signal) => t('terminal.signal', { signal }),
+    exitCode: (code) => t('terminal.exitCode', { code }),
     noExitCode: t('terminal.noExitCode'),
     running: t('terminal.running'),
     failed: t('terminal.failed'),
@@ -90,17 +112,21 @@ function terminalBlockLabels(t: TranslateNS<'conversation'>): TerminalBlockLabel
     noOutput: t('terminal.noOutput'),
     collapseAria: t('terminal.collapseAria'),
     collapse: t('collapse'),
-    expandAria: hidden => t('terminal.expandAria', { n: hidden }),
-    expand: hidden => t('terminal.expandRest', { n: hidden }),
+    expandAria: (hidden) => t('terminal.expandAria', { n: hidden }),
+    expand: (hidden) => t('terminal.expandRest', { n: hidden }),
   }
 }
 
-type TimelineNodeProps =
-  PropsRuntime<'conversation.chat.node', 'agent-hub-timeline'>
-  & PropsLocale<'conversation'>
+type TimelineNodeProps = PropsRuntime<'conversation.chat.node', 'agent-hub-timeline'> &
+  PropsLocale<'conversation'>
 
 /** 主线统一 timeline 节点入口。 */
-export const TimelineNode = memo(function TimelineNode({ node, sessionId, t, useDisclosure }: TimelineNodeProps) {
+export const TimelineNode = memo(function TimelineNode({
+  node,
+  sessionId,
+  t,
+  useDisclosure,
+}: TimelineNodeProps) {
   const data = node.data
   if (data.type === 'external-tool') {
     return (
@@ -168,7 +194,11 @@ function AdapterCustomToolNode(props: {
   const { view, call, sessionId, seq, t, useDisclosure } = props
   const hub = useHubStateSnapshot()
   const adapterType = hubSessionAdapter(hub, sessionId)?.adapterType
-  const renderer = useHarnessExternalToolRenderer(adapterType, call.name, call.adapterCustomKindVersion)
+  const renderer = useHarnessExternalToolRenderer(
+    adapterType,
+    call.name,
+    call.adapterCustomKindVersion,
+  )
   if (adapterType !== undefined && renderer !== undefined) {
     return <>{createElement(renderer, { adapterType, sessionId, seq, view })}</>
   }
@@ -196,15 +226,19 @@ function AdapterCustomEventNode(props: {
   const adapterType = hubSessionAdapter(hub, sessionId)?.adapterType
   const renderer = useHarnessTimelineRenderer(adapterType, event.kind, event.kindVersion)
   if (adapterType !== undefined && renderer !== undefined) {
-    return <>{createElement(renderer, {
-      adapterType,
-      sessionId,
-      seq,
-      id: event.id,
-      kind: event.kind,
-      kindVersion: event.kindVersion,
-      data: event.data,
-    })}</>
+    return (
+      <>
+        {createElement(renderer, {
+          adapterType,
+          sessionId,
+          seq,
+          id: event.id,
+          kind: event.kind,
+          kindVersion: event.kindVersion,
+          data: event.data,
+        })}
+      </>
+    )
   }
   return <GenericEventCard event={event} t={t} useDisclosure={useDisclosure} />
 }
@@ -219,42 +253,57 @@ function ToolCard(props: {
 }): ReactNode {
   const { view, model, title, icon, t, useDisclosure } = props
   const { expanded, toggle } = useDisclosure()
-  const expandable = model.terminal !== null
-    || model.diff !== null
-    || model.inputText !== null
-    || model.outputText !== null
-    || model.errorText !== null
+  const expandable =
+    model.terminal !== null ||
+    model.diff !== null ||
+    model.inputText !== null ||
+    model.outputText !== null ||
+    model.errorText !== null
   const open = expanded && expandable
   const statusSummary = model.errorSummary ?? model.summary
   const summaryText = model.state === 'error' ? statusSummary : model.summary
-  const summaryClass = model.state === 'error'
-    ? 'ahb-extToolSummary ahb-extToolErrorSummary'
-    : model.state === 'stopped' ? 'ahb-extToolSummary ahb-extToolStoppedSummary' : 'ahb-extToolSummary'
-  const hiddenStatus = model.state === 'running'
-    ? t('row.running')
-    : model.state === 'error' ? t('row.failed') : model.state === 'stopped' ? t('row.stopped') : null
-  const resultText = model.errorText !== null && model.outputText !== null
-    ? model.outputText + '\n' + model.errorText
-    : model.errorText ?? model.outputText
-  const collapsedContent = summaryText === '' ? null : (
-    <>
-      <span className='ahb-extToolSep' data-shimmer-decoration aria-hidden />
-      <span className={summaryClass}><TextShimmer>{summaryText}</TextShimmer></span>
-    </>
-  )
+  const summaryClass =
+    model.state === 'error'
+      ? 'ahb-extToolSummary ahb-extToolErrorSummary'
+      : model.state === 'stopped'
+        ? 'ahb-extToolSummary ahb-extToolStoppedSummary'
+        : 'ahb-extToolSummary'
+  const hiddenStatus =
+    model.state === 'running'
+      ? t('row.running')
+      : model.state === 'error'
+        ? t('row.failed')
+        : model.state === 'stopped'
+          ? t('row.stopped')
+          : null
+  const resultText =
+    model.errorText !== null && model.outputText !== null
+      ? model.outputText + '\n' + model.errorText
+      : (model.errorText ?? model.outputText)
+  const collapsedContent =
+    summaryText === '' ? null : (
+      <>
+        <span className="ahb-extToolSep" data-shimmer-decoration aria-hidden />
+        <span className={summaryClass}>
+          <TextShimmer>{summaryText}</TextShimmer>
+        </span>
+      </>
+    )
   const body = contentOf(model, t, resultText)
   return (
     <div
-      className='ahb-extTool'
+      className="ahb-extTool"
       data-agent-hub-timeline={view.call.id}
       data-tool-kind={view.call.kind}
       data-state={model.state}
     >
       <style>{EXTERNAL_TOOL_STYLES}</style>
-      {hiddenStatus === null ? null : <span className='ahb-extToolVisuallyHidden'>{hiddenStatus}</span>}
+      {hiddenStatus === null ? null : (
+        <span className="ahb-extToolVisuallyHidden">{hiddenStatus}</span>
+      )}
       <DisclosureRow
-        rowClassName='ahb-extToolRow'
-        titleClassName='ahb-extToolTitle'
+        rowClassName="ahb-extToolRow"
+        titleClassName="ahb-extToolTitle"
         icon={icon}
         title={title}
         running={model.running}
@@ -279,29 +328,36 @@ function contentOf(
   if (model.terminal !== null) {
     const { exitCode } = model.terminal
     return (
-      <div className='ahb-extToolBody'>
+      <div className="ahb-extToolBody">
         <TerminalBlock
           command={model.terminal.command}
-          {...model.terminal.cwd === null ? {} : { cwd: model.terminal.cwd }}
-          {...resultText === null ? {} : { output: resultText }}
-          {...exitCode === undefined ? {} : { exitCode }}
+          {...(model.terminal.cwd === null ? {} : { cwd: model.terminal.cwd })}
+          {...(resultText === null ? {} : { output: resultText })}
+          {...(exitCode === undefined ? {} : { exitCode })}
           running={model.running}
           maxLines={Infinity}
           labels={terminalBlockLabels(t)}
-          className='ahb-extToolTerminal'
+          className="ahb-extToolTerminal"
         />
       </div>
     )
   }
   if (model.diff !== null) {
     return (
-      <div className='ahb-extToolBody'>
-        <DiffBlock diffs={[...model.diff]} labels={codeToolbarLabels(t)} maxLines={8} className='ahb-extToolDiff' />
+      <div className="ahb-extToolBody">
+        <DiffBlock
+          diffs={[...model.diff]}
+          labels={codeToolbarLabels(t)}
+          maxLines={8}
+          className="ahb-extToolDiff"
+        />
         {model.state === 'error' && resultText !== null ? (
-          <div className='ahb-extToolIoCard'>
-            <div className='ahb-extToolIoSection'>
-              <span className='ahb-extToolIoLabel'>{t('row.output')}</span>
-              <span className='ahb-extToolIoText' data-error>{resultText}</span>
+          <div className="ahb-extToolIoCard">
+            <div className="ahb-extToolIoSection">
+              <span className="ahb-extToolIoLabel">{t('row.output')}</span>
+              <span className="ahb-extToolIoText" data-error>
+                {resultText}
+              </span>
             </div>
           </div>
         ) : null}
@@ -310,19 +366,23 @@ function contentOf(
   }
   if (model.inputText === null && resultText === null) return null
   return (
-    <div className='ahb-extToolBody'>
-      <div className='ahb-extToolIoCard'>
+    <div className="ahb-extToolBody">
+      <div className="ahb-extToolIoCard">
         {model.inputText === null ? null : (
-          <div className='ahb-extToolIoSection'>
-            <span className='ahb-extToolIoLabel'>{t('row.input')}</span>
-            <span className='ahb-extToolIoText'>{model.inputText}</span>
+          <div className="ahb-extToolIoSection">
+            <span className="ahb-extToolIoLabel">{t('row.input')}</span>
+            <span className="ahb-extToolIoText">{model.inputText}</span>
           </div>
         )}
-        {model.inputText !== null && resultText !== null ? <span className='ahb-extToolIoDivider' aria-hidden /> : null}
+        {model.inputText !== null && resultText !== null ? (
+          <span className="ahb-extToolIoDivider" aria-hidden />
+        ) : null}
         {resultText === null ? null : (
-          <div className='ahb-extToolIoSection'>
-            <span className='ahb-extToolIoLabel'>{t('row.output')}</span>
-            <span className='ahb-extToolIoText' data-error={model.state === 'error' || undefined}>{resultText}</span>
+          <div className="ahb-extToolIoSection">
+            <span className="ahb-extToolIoLabel">{t('row.output')}</span>
+            <span className="ahb-extToolIoText" data-error={model.state === 'error' || undefined}>
+              {resultText}
+            </span>
           </div>
         )}
       </div>
@@ -339,15 +399,15 @@ function GenericEventCard(props: {
   const { expanded, toggle } = useDisclosure()
   return (
     <div
-      className='ahb-extTool'
+      className="ahb-extTool"
       data-agent-hub-timeline={event.id}
-      data-timeline-type='adapter_custom'
+      data-timeline-type="adapter_custom"
       data-timeline-kind={event.kind}
     >
       <style>{EXTERNAL_TOOL_STYLES}</style>
       <DisclosureRow
-        rowClassName='ahb-extToolRow'
-        titleClassName='ahb-extToolTitle'
+        rowClassName="ahb-extToolRow"
+        titleClassName="ahb-extToolTitle"
         icon={<IconSparkleRegular size={14} />}
         title={event.kind}
         running={false}
@@ -359,11 +419,11 @@ function GenericEventCard(props: {
         collapsedContent={null}
       >
         {expanded ? (
-          <div className='ahb-extToolBody'>
-            <div className='ahb-extToolIoCard'>
-              <div className='ahb-extToolIoSection'>
-                <span className='ahb-extToolIoLabel'>{t('row.input')}</span>
-                <span className='ahb-extToolIoText'>{formatJson(event.data)}</span>
+          <div className="ahb-extToolBody">
+            <div className="ahb-extToolIoCard">
+              <div className="ahb-extToolIoSection">
+                <span className="ahb-extToolIoLabel">{t('row.input')}</span>
+                <span className="ahb-extToolIoText">{formatJson(event.data)}</span>
               </div>
             </div>
           </div>

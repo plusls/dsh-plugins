@@ -69,7 +69,8 @@ function requireString(value: unknown, name: string): string {
 function optionalString(value: unknown, name: string): string {
   if (value === undefined) return ''
   // 上限取 Linux 的 PATH_MAX：工作目录是合法路径，不能比它更短。
-  if (typeof value !== 'string' || value.length > 4096) throw new Error(`${name} 必须是长度不超过 4096 的字符串`)
+  if (typeof value !== 'string' || value.length > 4096)
+    throw new Error(`${name} 必须是长度不超过 4096 的字符串`)
   return value
 }
 

@@ -8,9 +8,7 @@ import {
   syncDraftCheckoutTitle,
   waitForDraftMutations,
 } from '../src/client/draft-session.ts'
-import {
-  installAdapterCommandGuard,
-} from '../src/client/dsh-compat/index.ts'
+import { installAdapterCommandGuard } from '../src/client/dsh-compat/index.ts'
 import {
   installConversationDraftSendBridge,
   type DraftSendBridgeHooks,
@@ -44,7 +42,12 @@ function createDraftSendFixture(draftSessionId = 'session-draft') {
       _signal?: AbortSignal,
     ): Promise<{ kind: 'success' | 'error' }> {
       const submission = session.beginSubmission({})
-      const result = await session.prompt([{ type: 'text', text }], mode, undefined, submission.requestId)
+      const result = await session.prompt(
+        [{ type: 'text', text }],
+        mode,
+        undefined,
+        submission.requestId,
+      )
       return result.ok ? { kind: 'success' } : { kind: 'error' }
     },
     releaseDraftAttachment(id: string) {
@@ -58,7 +61,9 @@ describe('client draft send bridge', () => {
   it('routes an adapter draft through Hub submission without accepting on the placeholder session', async () => {
     const { released, realSession, conversation } = createDraftSendFixture()
     const originalCrypto = globalThis.crypto
-    vi.stubGlobal('crypto', { getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto) })
+    vi.stubGlobal('crypto', {
+      getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto),
+    })
     const calls: { readonly sessionId: string; readonly request: unknown }[] = []
     const committed: [string, string][] = []
     const submit: DraftSendBridgeHooks['submitDraftPrompt'] = async (sessionId, request) => {
@@ -66,12 +71,19 @@ describe('client draft send bridge', () => {
       return { accepted: true, sessionId: 'hub-fake-new-session' }
     }
     const restore = installConversationDraftSendBridge(conversation, {
-      isAdapterDraft: sessionId => sessionId === 'session-draft',
+      isAdapterDraft: (sessionId) => sessionId === 'session-draft',
       submitDraftPrompt: submit,
-      onCommitted: (draftSessionId, sessionId) => { committed.push([draftSessionId, sessionId]) },
+      onCommitted: (draftSessionId, sessionId) => {
+        committed.push([draftSessionId, sessionId])
+      },
     })
     try {
-      const outcome = await conversation.sendSession(realSession, 'hello adapter', ['att-1', 'att-2'], 'queue')
+      const outcome = await conversation.sendSession(
+        realSession,
+        'hello adapter',
+        ['att-1', 'att-2'],
+        'queue',
+      )
       expect(outcome).toEqual({ kind: 'success' })
       expect(calls).toHaveLength(1)
       expect(calls[0]?.sessionId).toBe('session-draft')
@@ -83,7 +95,7 @@ describe('client draft send bridge', () => {
       expect(realSession.promptCalls).toBe(0)
       expect(released).toEqual(['att-1', 'att-2'])
       expect(committed).toEqual([])
-      await new Promise(resolve => setTimeout(resolve, 0))
+      await new Promise((resolve) => setTimeout(resolve, 0))
       expect(committed).toEqual([['session-draft', 'hub-fake-new-session']])
     } finally {
       restore()
@@ -128,7 +140,10 @@ describe('client draft send bridge', () => {
       onCommitted: () => {},
     })
     try {
-      const changing = changeDraftRuntime('session-draft', { kind: 'adapter', adapterId: 'missing' })
+      const changing = changeDraftRuntime('session-draft', {
+        kind: 'adapter',
+        adapterId: 'missing',
+      })
       const sending = conversation.sendSession(realSession, 'keep me', [], 'queue')
       gate.resolve()
       await expect(changing).rejects.toThrow(/adapter unavailable/)
@@ -151,7 +166,10 @@ describe('client draft send bridge', () => {
         headers: { 'content-type': 'application/json' },
       })
     })
-    const changing = changeDraftRuntime('session-runtime', { kind: 'adapter', adapterId: 'missing' })
+    const changing = changeDraftRuntime('session-runtime', {
+      kind: 'adapter',
+      adapterId: 'missing',
+    })
     const waiting = waitForDraftMutations('session-runtime')
     gate.resolve()
     await expect(changing).rejects.toThrow(/adapter unavailable/)
@@ -176,12 +194,15 @@ describe('client draft send bridge', () => {
             headers: { 'content-type': 'application/json' },
           })
         }
-        return new Response(JSON.stringify({
-          sessionId: 'session-draft',
-          runtime: { kind: 'adapter', adapterId: 'fake-a' },
-          target: { kind: 'new-checkout', workspaceId: 'workspace-project', checkoutTitle: null },
-          config: null,
-        }), { status: 200, headers: { 'content-type': 'application/json' } })
+        return new Response(
+          JSON.stringify({
+            sessionId: 'session-draft',
+            runtime: { kind: 'adapter', adapterId: 'fake-a' },
+            target: { kind: 'new-checkout', workspaceId: 'workspace-project', checkoutTitle: null },
+            config: null,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
       }
       if (type === 'submitDraftPrompt') {
         submitted.push(body)
@@ -204,7 +225,10 @@ describe('client draft send bridge', () => {
       onCommitted: () => {},
     })
     try {
-      const switching = changeDraftRuntime('session-draft', { kind: 'adapter', adapterId: 'missing' })
+      const switching = changeDraftRuntime('session-draft', {
+        kind: 'adapter',
+        adapterId: 'missing',
+      })
       const title = syncDraftCheckoutTitle('session-draft', 'pending title')
       const sending = conversation.sendSession(realSession, 'keep me', [], 'queue')
       gate.resolve()
@@ -215,13 +239,16 @@ describe('client draft send bridge', () => {
       expect(released).toEqual([])
       expect(realSession.beginCalls).toBe(0)
       expect(realSession.promptCalls).toBe(0)
-      await expect(changeDraftRuntime('session-draft', { kind: 'adapter', adapterId: 'fake-a' }))
-        .resolves.toMatchObject({ runtime: { kind: 'adapter', adapterId: 'fake-a' } })
-      await expect(submitDraftPrompt('session-draft', {
-        requestId: 'retry-request',
-        mode: 'queue',
-        content: [{ type: 'text', text: 'retry' }],
-      })).resolves.toEqual({ accepted: true, sessionId: 'hub-new' })
+      await expect(
+        changeDraftRuntime('session-draft', { kind: 'adapter', adapterId: 'fake-a' }),
+      ).resolves.toMatchObject({ runtime: { kind: 'adapter', adapterId: 'fake-a' } })
+      await expect(
+        submitDraftPrompt('session-draft', {
+          requestId: 'retry-request',
+          mode: 'queue',
+          content: [{ type: 'text', text: 'retry' }],
+        }),
+      ).resolves.toEqual({ accepted: true, sessionId: 'hub-new' })
       expect(submitted).toHaveLength(1)
     } finally {
       restore()
@@ -239,21 +266,27 @@ describe('client draft send bridge', () => {
       if (type === 'configureDraft') {
         events.push('configure')
         await gate.promise
-        return new Response(JSON.stringify({
-          sessionId,
-          runtime: { kind: 'adapter', adapterId: 'a' },
-          target: { kind: 'new-checkout', workspaceId: 'workspace-project', checkoutTitle: null },
-          config: { model: 'a-model', reasoningEffort: null, providerOptions: {} },
-        }), { status: 200, headers: { 'content-type': 'application/json' } })
+        return new Response(
+          JSON.stringify({
+            sessionId,
+            runtime: { kind: 'adapter', adapterId: 'a' },
+            target: { kind: 'new-checkout', workspaceId: 'workspace-project', checkoutTitle: null },
+            config: { model: 'a-model', reasoningEffort: null, providerOptions: {} },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
       }
       if (type === 'setDraftRuntime') {
         events.push('switch')
-        return new Response(JSON.stringify({
-          sessionId,
-          runtime: { kind: 'adapter', adapterId: 'b' },
-          target: { kind: 'new-checkout', workspaceId: 'workspace-project', checkoutTitle: null },
-          config: null,
-        }), { status: 200, headers: { 'content-type': 'application/json' } })
+        return new Response(
+          JSON.stringify({
+            sessionId,
+            runtime: { kind: 'adapter', adapterId: 'b' },
+            target: { kind: 'new-checkout', workspaceId: 'workspace-project', checkoutTitle: null },
+            config: null,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
       }
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
@@ -314,7 +347,11 @@ describe('client draft send bridge', () => {
       expect(bodies).not.toContain('submitDraftPrompt')
       gate.resolve()
       await Promise.all([first, second, submitting])
-      expect(bodies).toEqual(['setDraftCheckoutTitle', 'setDraftCheckoutTitle', 'submitDraftPrompt'])
+      expect(bodies).toEqual([
+        'setDraftCheckoutTitle',
+        'setDraftCheckoutTitle',
+        'submitDraftPrompt',
+      ])
     } finally {
       gate.resolve()
     }
@@ -325,20 +362,38 @@ describe('client adapter command guard', () => {
   it('disables slash commands on adapter drafts and hides client contributions on adapter sessions', async () => {
     const calls: string[] = []
     const live = {
-      contributions: new Map<string, { name: string; available: (session: { readonly sessionId: string }) => boolean }>(),
-      decorations: new Map<string, { name: string; available: (session: { readonly sessionId: string }) => boolean }>(),
+      contributions: new Map<
+        string,
+        { name: string; available: (session: { readonly sessionId: string }) => boolean }
+      >(),
+      decorations: new Map<
+        string,
+        { name: string; available: (session: { readonly sessionId: string }) => boolean }
+      >(),
     }
     const commandUi = {
       live,
-      register(entry: { name: string; available: (session: { readonly sessionId: string }) => boolean }) {
+      register(entry: {
+        name: string
+        available: (session: { readonly sessionId: string }) => boolean
+      }) {
         live.contributions.set(entry.name, entry)
-        return () => { live.contributions.delete(entry.name) }
+        return () => {
+          live.contributions.delete(entry.name)
+        }
       },
-      decorate(entry: { name: string; available: (session: { readonly sessionId: string }) => boolean }) {
+      decorate(entry: {
+        name: string
+        available: (session: { readonly sessionId: string }) => boolean
+      }) {
         live.decorations.set(entry.name, entry)
-        return () => { live.decorations.delete(entry.name) }
+        return () => {
+          live.decorations.delete(entry.name)
+        }
       },
-      async candidates(session: { readonly sessionId: string }): Promise<readonly { readonly name: string }[]> {
+      async candidates(session: {
+        readonly sessionId: string
+      }): Promise<readonly { readonly name: string }[]> {
         calls.push('candidates:' + session.sessionId)
         return [{ name: 'plan' }]
       },
@@ -350,7 +405,11 @@ describe('client adapter command guard', () => {
         calls.push('matchSpace:' + session.sessionId)
         return undefined
       },
-      async matchClaim(session: { readonly sessionId: string }, _token: string, _signal: AbortSignal) {
+      async matchClaim(
+        session: { readonly sessionId: string },
+        _token: string,
+        _signal: AbortSignal,
+      ) {
         calls.push('matchClaim:' + session.sessionId)
         return { claim: { name: 'plan' } }
       },
@@ -368,21 +427,43 @@ describe('client adapter command guard', () => {
     commandUi.register(existingContribution)
     commandUi.decorate(existingDecoration)
     const restore = installAdapterCommandGuard(commandUi, {
-      isAdapterDraft: sessionId => sessionId === 'session-draft',
-      isAdapterSession: sessionId => sessionId === 'session-adapter',
+      isAdapterDraft: (sessionId) => sessionId === 'session-draft',
+      isAdapterSession: (sessionId) => sessionId === 'session-adapter',
     })
     try {
       expect(await commandUi.candidates({ sessionId: 'session-draft' })).toEqual([])
       expect(commandUi.dispatch({ session: { sessionId: 'session-draft' } })).toBe('handled')
       expect(commandUi.matchSpace({ sessionId: 'session-draft' }, '/plan')).toBeUndefined()
-      expect(await commandUi.matchClaim({ sessionId: 'session-draft' }, '/plan', new AbortController().signal)).toBeUndefined()
-      expect(await commandUi.matchEnter({ sessionId: 'session-draft' }, '/plan', new AbortController().signal)).toBeUndefined()
+      expect(
+        await commandUi.matchClaim(
+          { sessionId: 'session-draft' },
+          '/plan',
+          new AbortController().signal,
+        ),
+      ).toBeUndefined()
+      expect(
+        await commandUi.matchEnter(
+          { sessionId: 'session-draft' },
+          '/plan',
+          new AbortController().signal,
+        ),
+      ).toBeUndefined()
       expect(calls).toEqual([])
-      await commandUi.matchEnter({ sessionId: 'session-native' }, '/plan', new AbortController().signal)
+      await commandUi.matchEnter(
+        { sessionId: 'session-native' },
+        '/plan',
+        new AbortController().signal,
+      )
       expect(calls).toEqual(['matchEnter:session-native'])
-      await commandUi.matchEnter({ sessionId: 'session-adapter' }, '/plan', new AbortController().signal)
+      await commandUi.matchEnter(
+        { sessionId: 'session-adapter' },
+        '/plan',
+        new AbortController().signal,
+      )
       expect(calls).toEqual(['matchEnter:session-native', 'matchEnter:session-adapter'])
-      expect(live.contributions.get('model')?.available({ sessionId: 'session-adapter' })).toBe(false)
+      expect(live.contributions.get('model')?.available({ sessionId: 'session-adapter' })).toBe(
+        false,
+      )
       expect(live.decorations.get('goal')?.available({ sessionId: 'session-adapter' })).toBe(false)
       expect(live.contributions.get('model')?.available({ sessionId: 'session-native' })).toBe(true)
       const registered = { name: 'theme', available: () => true }

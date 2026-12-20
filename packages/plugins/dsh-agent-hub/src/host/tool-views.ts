@@ -3,7 +3,11 @@
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { z } from 'zod'
-import type { HarnessCatalogInfo, HarnessStatusInfoItem, ProviderOptionsSchema } from '../shared/contract.ts'
+import type {
+  HarnessCatalogInfo,
+  HarnessStatusInfoItem,
+  ProviderOptionsSchema,
+} from '../shared/contract.ts'
 import type { AdapterView } from './adapter-registry.ts'
 import { externalToolsOf } from './records.ts'
 import type { JsonValue } from '../shared/schema/common.ts'
@@ -86,13 +90,14 @@ const checkoutCursorSchema = z.object({
 
 export function normalizeLimit(value: number | undefined, fallback: number, max: number): number {
   if (value === undefined) return fallback
-  if (!Number.isSafeInteger(value) || value <= 0) throw new TypeError('limit must be a positive integer')
+  if (!Number.isSafeInteger(value) || value <= 0)
+    throw new TypeError('limit must be a positive integer')
   if (value > max) throw new TypeError('limit must be at most ' + String(max))
   return value
 }
 
 export function titleOfEvents(events: readonly SessionEvent[]): string | null {
-  const event = events.findLast(candidate => candidate.type === 'session/title')
+  const event = events.findLast((candidate) => candidate.type === 'session/title')
   if (event === undefined || event.type !== 'session/title') return null
   return event.data.title.length === 0 ? null : event.data.title
 }
@@ -102,7 +107,7 @@ export function lastEventTime(events: readonly SessionEvent[]): number | undefin
 }
 
 function textOfContentBlocks(blocks: readonly ContentBlock[]): string {
-  return blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('')
+  return blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('')
 }
 
 function compactActivitySummary(text: string): string | undefined {
@@ -131,17 +136,17 @@ export interface InspectAdapterResult {
 export function projectAdapterCatalog(info: HarnessCatalogInfo): InspectAdapterResult {
   return {
     defaults: info.config,
-    models: info.catalog.models.map(model => ({
+    models: info.catalog.models.map((model) => ({
       id: model.id,
-      ...model.name === undefined ? {} : { name: model.name },
-      reasoningEfforts: model.reasoningEfforts.map(effort => effort.id),
+      ...(model.name === undefined ? {} : { name: model.name }),
+      reasoningEfforts: model.reasoningEfforts.map((effort) => effort.id),
       defaultReasoningEffort: model.defaultReasoningEffort,
     })),
-    modes: info.catalog.modes.map(mode => ({
+    modes: info.catalog.modes.map((mode) => ({
       id: mode.id,
       name: mode.name,
-      ...mode.description === undefined ? {} : { description: mode.description },
-      ...mode.isUnattended === undefined ? {} : { isUnattended: mode.isUnattended },
+      ...(mode.description === undefined ? {} : { description: mode.description }),
+      ...(mode.isUnattended === undefined ? {} : { isUnattended: mode.isUnattended }),
     })),
     providerOptionsSchema: info.catalog.providerOptionsSchema,
   }
@@ -149,38 +154,41 @@ export function projectAdapterCatalog(info: HarnessCatalogInfo): InspectAdapterR
 
 export type ActivityEntry =
   | {
-    readonly seq: number
-    readonly time: number
-    readonly kind: 'message'
-    readonly text: string
-    readonly senderSessionId?: string
-  }
+      readonly seq: number
+      readonly time: number
+      readonly kind: 'message'
+      readonly text: string
+      readonly senderSessionId?: string
+    }
   | {
-    readonly seq: number
-    readonly time: number
-    readonly kind: 'assistant'
-    readonly text: string
-  }
+      readonly seq: number
+      readonly time: number
+      readonly kind: 'assistant'
+      readonly text: string
+    }
   | {
-    readonly seq: number
-    readonly time: number
-    readonly kind: 'tool'
-    readonly name: string
-    readonly status: string
-    readonly summary?: string
-  }
+      readonly seq: number
+      readonly time: number
+      readonly kind: 'tool'
+      readonly name: string
+      readonly status: string
+      readonly summary?: string
+    }
   | {
-    readonly seq: number
-    readonly time: number
-    readonly kind: 'turn-end'
-    readonly reason: string
-    readonly error?: string
-  }
+      readonly seq: number
+      readonly time: number
+      readonly kind: 'turn-end'
+      readonly reason: string
+      readonly error?: string
+    }
 
 /** 只投影 Agent 决策需要的消息、可见回复、工具摘要和回合结束，排除思考、内部注入与原始工具载荷。 */
 export function projectActivity(events: readonly SessionEvent[]): ActivityEntry[] {
   const entries: ActivityEntry[] = []
-  const toolCalls = new Map<string, { readonly seq: number; readonly time: number; readonly name: string }>()
+  const toolCalls = new Map<
+    string,
+    { readonly seq: number; readonly time: number; readonly name: string }
+  >()
   const toolResults = new Map<string, { readonly status: string; readonly summary?: string }>()
   for (const event of events) {
     switch (event.type) {
@@ -194,7 +202,9 @@ export function projectActivity(events: readonly SessionEvent[]): ActivityEntry[
           time: event.time,
           kind: 'message',
           text,
-          ...source.kind !== 'agent-message' ? {} : { senderSessionId: String(source.senderSessionId) },
+          ...(source.kind !== 'agent-message'
+            ? {}
+            : { senderSessionId: String(source.senderSessionId) }),
         })
         break
       }
@@ -211,7 +221,7 @@ export function projectActivity(events: readonly SessionEvent[]): ActivityEntry[
           time: event.time,
           kind: 'turn-end',
           reason: reason.kind,
-          ...reason.kind !== 'error' ? {} : { error: reason.error.message },
+          ...(reason.kind !== 'error' ? {} : { error: reason.error.message }),
         })
         break
       }
@@ -226,7 +236,7 @@ export function projectActivity(events: readonly SessionEvent[]): ActivityEntry[
       case 'tool/result': {
         toolResults.set(String(event.data.message.toolCallId), {
           status: event.data.message.isError === true ? 'failed' : 'completed',
-          ...event.data.error?.reason === undefined ? {} : { summary: event.data.error.reason },
+          ...(event.data.error?.reason === undefined ? {} : { summary: event.data.error.reason }),
         })
         break
       }
@@ -242,12 +252,13 @@ export function projectActivity(events: readonly SessionEvent[]): ActivityEntry[
       kind: 'tool',
       name: call.name,
       status: result?.status ?? 'running',
-      ...result?.summary === undefined ? {} : { summary: result.summary },
+      ...(result?.summary === undefined ? {} : { summary: result.summary }),
     })
   }
   for (const entry of externalToolsOf(events)) {
     const outcome = entry.view.result?.outcome ?? null
-    const summarySource = outcome === null ? null : outcome.status === 'failed' ? outcome.error : outcome.output
+    const summarySource =
+      outcome === null ? null : outcome.status === 'failed' ? outcome.error : outcome.output
     const summary = summarySource === null ? undefined : compactActivitySummary(summarySource)
     entries.push({
       seq: entry.seq,
@@ -255,7 +266,7 @@ export function projectActivity(events: readonly SessionEvent[]): ActivityEntry[
       kind: 'tool',
       name: entry.view.call.name,
       status: outcome?.status ?? 'running',
-      ...summary === undefined ? {} : { summary },
+      ...(summary === undefined ? {} : { summary }),
     })
   }
   return entries.toSorted((left, right) => left.seq - right.seq)
@@ -266,29 +277,32 @@ export function selectActivity(
   options: { readonly limit: number; readonly beforeSeq?: number },
 ): ActivityEntry[] {
   const beforeSeq = options.beforeSeq
-  const bounded = beforeSeq === undefined
-    ? entries
-    : entries.filter(entry => entry.seq < beforeSeq)
+  const bounded =
+    beforeSeq === undefined ? entries : entries.filter((entry) => entry.seq < beforeSeq)
   return bounded.slice(-options.limit)
 }
 
 /** 工具输出只暴露 adapter 可用性、诊断与状态信息，不泄漏内部 capabilities 与显示字段。 */
-export function projectAdapterList(views: readonly AdapterView[]): { readonly adapters: readonly AdapterOutput[] } {
+export function projectAdapterList(views: readonly AdapterView[]): {
+  readonly adapters: readonly AdapterOutput[]
+} {
   return {
-    adapters: views.map((view): AdapterOutput => view.status.available
-      ? {
-          id: view.id,
-          available: true,
-          warnings: view.status.warnings,
-          info: view.status.info,
-        }
-      : {
-          id: view.id,
-          available: false,
-          diagnostic: view.status.diagnostic,
-          warnings: view.status.warnings,
-          info: view.status.info,
-        }),
+    adapters: views.map((view): AdapterOutput =>
+      view.status.available
+        ? {
+            id: view.id,
+            available: true,
+            warnings: view.status.warnings,
+            info: view.status.info,
+          }
+        : {
+            id: view.id,
+            available: false,
+            diagnostic: view.status.diagnostic,
+            warnings: view.status.warnings,
+            info: view.status.info,
+          },
+    ),
   }
 }
 
@@ -352,7 +366,10 @@ export function isAgentStatus(value: unknown): value is AgentSnapshot['status'] 
 }
 
 /** 在读取会话存储前完成 limit 与 cursor 校验，非法参数立刻抛出 TypeError。 */
-export function prepareAgentListPage(options: { readonly limit?: number; readonly cursor?: string }): AgentListPage {
+export function prepareAgentListPage(options: {
+  readonly limit?: number
+  readonly cursor?: string
+}): AgentListPage {
   const limit = normalizeLimit(options.limit, DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT)
   if (options.cursor === undefined) return { limit }
   return { limit, cursorKey: decodeAgentCursor(options.cursor) }
@@ -363,15 +380,20 @@ export function projectAgentList(
   snapshots: readonly AgentSnapshot[],
   page: AgentListPage,
 ): { readonly agents: readonly AgentSnapshot[]; readonly nextCursor?: string } {
-  let filtered = snapshots.toSorted((left, right) => compareAgentSortKeys(agentSortKey(left), agentSortKey(right)))
+  let filtered = snapshots.toSorted((left, right) =>
+    compareAgentSortKeys(agentSortKey(left), agentSortKey(right)),
+  )
   const cursorKey = page.cursorKey
   if (cursorKey !== undefined) {
-    filtered = filtered.filter(output => compareAgentSortKeys(agentSortKey(output), cursorKey) > 0)
+    filtered = filtered.filter(
+      (output) => compareAgentSortKeys(agentSortKey(output), cursorKey) > 0,
+    )
   }
   const outputsPage = filtered.slice(0, page.limit)
   const last = outputsPage.at(-1)
-  const nextCursor = filtered.length > page.limit && last !== undefined ? encodeAgentCursor(last) : undefined
-  return { agents: outputsPage, ...nextCursor === undefined ? {} : { nextCursor } }
+  const nextCursor =
+    filtered.length > page.limit && last !== undefined ? encodeAgentCursor(last) : undefined
+  return { agents: outputsPage, ...(nextCursor === undefined ? {} : { nextCursor }) }
 }
 
 export interface CheckoutPageCursor {
@@ -422,7 +444,10 @@ function checkoutOutput(record: CheckoutRecord): CheckoutOutput {
 }
 
 /** 在读取 Checkout 记录前完成 limit 与 cursor 校验，非法参数立刻抛出 TypeError。 */
-export function prepareCheckoutListPage(options: { readonly limit?: number; readonly cursor?: string }): CheckoutListPage {
+export function prepareCheckoutListPage(options: {
+  readonly limit?: number
+  readonly cursor?: string
+}): CheckoutListPage {
   const limit = normalizeLimit(options.limit, DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT)
   if (options.cursor === undefined) return { limit }
   return { limit, cursorKey: decodeCheckoutCursor(options.cursor) }
@@ -433,14 +458,20 @@ export function projectCheckoutList(
   records: readonly CheckoutRecord[],
   page: CheckoutListPage,
 ): { readonly checkouts: readonly CheckoutOutput[]; readonly nextCursor?: string } {
-  let filtered = records.map(checkoutOutput)
-    .toSorted((left, right) => compareCheckoutSortKeys(checkoutSortKey(left), checkoutSortKey(right)))
+  let filtered = records
+    .map(checkoutOutput)
+    .toSorted((left, right) =>
+      compareCheckoutSortKeys(checkoutSortKey(left), checkoutSortKey(right)),
+    )
   const cursorKey = page.cursorKey
   if (cursorKey !== undefined) {
-    filtered = filtered.filter(output => compareCheckoutSortKeys(checkoutSortKey(output), cursorKey) > 0)
+    filtered = filtered.filter(
+      (output) => compareCheckoutSortKeys(checkoutSortKey(output), cursorKey) > 0,
+    )
   }
   const outputsPage = filtered.slice(0, page.limit)
   const last = outputsPage.at(-1)
-  const nextCursor = filtered.length > page.limit && last !== undefined ? encodeCheckoutCursor(last) : undefined
-  return { checkouts: outputsPage, ...nextCursor === undefined ? {} : { nextCursor } }
+  const nextCursor =
+    filtered.length > page.limit && last !== undefined ? encodeCheckoutCursor(last) : undefined
+  return { checkouts: outputsPage, ...(nextCursor === undefined ? {} : { nextCursor }) }
 }

@@ -33,9 +33,12 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 
 /** 同源会话记录已由服务端协议校验；这里只做节点路由所需的最小类型收窄。 */
 function isTimelineRecord(data: unknown): data is TimelineRecord {
-  if (!isRecord(data) || data['timelineVersion'] !== 1 || typeof data['id'] !== 'string') return false
+  if (!isRecord(data) || data['timelineVersion'] !== 1 || typeof data['id'] !== 'string')
+    return false
   const type = data['type']
-  return type === 'external-tool-call' || type === 'external-tool-result' || type === 'adapter_custom'
+  return (
+    type === 'external-tool-call' || type === 'external-tool-result' || type === 'adapter_custom'
+  )
 }
 
 function recordDataFor(event: SessionEventLike, type: string): unknown {
@@ -79,7 +82,8 @@ export function startTimelineRecord(data: unknown): TimelineNodeData {
 export function updateTimelineRecord(state: TimelineNodeData, data: unknown): TimelineNodeData {
   if (!isTimelineRecord(data)) throw new TypeError('timeline record: invalid record')
   if (data.type === 'external-tool-result') {
-    if (state.type !== 'external-tool') throw new Error('external tool result does not match a tool call node')
+    if (state.type !== 'external-tool')
+      throw new Error('external tool result does not match a tool call node')
     const call = state.view.call
     const result = externalToolResultOfTimelineRecord(data)
     if (result.id !== call.id) throw new Error('external tool result does not match its call')
@@ -91,7 +95,8 @@ export function updateTimelineRecord(state: TimelineNodeData, data: unknown): Ti
     return { type: 'external-tool', view }
   }
   if (data.type === 'adapter_custom') {
-    if (state.type !== 'adapter_custom') throw new Error('adapter timeline update does not match an adapter node')
+    if (state.type !== 'adapter_custom')
+      throw new Error('adapter timeline update does not match an adapter node')
     if (state.id !== data.id) throw new Error('adapter timeline update does not match its id')
     if (state.kind !== data.kind || state.kindVersion !== data.kindVersion) {
       throw new Error('adapter timeline kind or version changed for ' + data.id)
@@ -114,10 +119,8 @@ export const timelineNodeDefinition: ConversationNodeDefinition<TimelineNodeData
     return matchTimelineRecord(type, recordDataFor(event, type))
   },
   start: (_context, match) => startFromMatch(match),
-  update: (context, match) => updateTimelineRecord(
-    context.state,
-    recordDataFor(match.event, TIMELINE_RECORD),
-  ),
+  update: (context, match) =>
+    updateTimelineRecord(context.state, recordDataFor(match.event, TIMELINE_RECORD)),
   buildViewNode: (context) => {
     if (context.state === undefined) return null
     const start = context.start ?? context.matches[0]

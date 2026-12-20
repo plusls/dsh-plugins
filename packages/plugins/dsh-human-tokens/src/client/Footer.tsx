@@ -24,38 +24,38 @@ export function Footer(props: FooterProps) {
   const description = `huken：累计读入 ${read} huk，累计输入 ${typed} 字${reread === undefined ? '' : `，回读占比 ${reread}`}，打开明细`
   return (
     <button
-      type='button'
-      className='ht-footer'
+      type="button"
+      className="ht-footer"
       data-wide={wide}
       data-connected={state.connected}
-      onClick={() => { store.toggle() }}
+      onClick={() => {
+        store.toggle()
+      }}
       title={description}
       aria-label={description}
-      aria-haspopup='dialog'
+      aria-haspopup="dialog"
       aria-expanded={state.open}
     >
-      <span className='ht-footerItem' data-kind='read'>
+      <span className="ht-footerItem" data-kind="read">
         <ArrowDownIcon />
-        <span className='ht-footerLabel'>读入</span>
-        <span className='ht-footerValue'>{read}</span>
+        <span className="ht-footerLabel">读入</span>
+        <span className="ht-footerValue">{read}</span>
       </span>
-      <span className='ht-footerDot' aria-hidden='true' />
-      <span className='ht-footerItem' data-kind='typed'>
+      <span className="ht-footerDot" aria-hidden="true" />
+      <span className="ht-footerItem" data-kind="typed">
         <ArrowUpIcon />
-        <span className='ht-footerLabel'>输入</span>
-        <span className='ht-footerValue'>{typed}</span>
+        <span className="ht-footerLabel">输入</span>
+        <span className="ht-footerValue">{typed}</span>
       </span>
-      {reread === undefined
-        ? null
-        : (
-          <>
-            <span className='ht-footerDot' aria-hidden='true' />
-            <span className='ht-footerItem' data-kind='reread'>
-              <span className='ht-footerLabel'>回读占比</span>
-              <span className='ht-footerValue'>{reread}</span>
-            </span>
-          </>
-        )}
+      {reread === undefined ? null : (
+        <>
+          <span className="ht-footerDot" aria-hidden="true" />
+          <span className="ht-footerItem" data-kind="reread">
+            <span className="ht-footerLabel">回读占比</span>
+            <span className="ht-footerValue">{reread}</span>
+          </span>
+        </>
+      )}
     </button>
   )
 }

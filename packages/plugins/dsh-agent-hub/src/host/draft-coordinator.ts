@@ -16,7 +16,10 @@ export interface PendingDraftCheckout {
 }
 
 /** 判断两个草稿目标是否指向同一个提交目的地；新建 Checkout 的标题不参与目的地比较。 */
-export function sameDraftDestination(left: HubDraftSessionTarget, right: HubDraftSessionTarget): boolean {
+export function sameDraftDestination(
+  left: HubDraftSessionTarget,
+  right: HubDraftSessionTarget,
+): boolean {
   if (left.kind !== right.kind) return false
   return left.kind === 'new-checkout' && right.kind === 'new-checkout'
     ? left.workspaceId === right.workspaceId
@@ -30,11 +33,16 @@ function sameDraftRecord(left: DraftSessionRecord, right: DraftSessionRecord): b
   if (JSON.stringify(left.config) !== JSON.stringify(right.config)) return false
   if (left.target.kind !== right.target.kind) return false
   if (left.target.kind === 'new-checkout' && right.target.kind === 'new-checkout') {
-    return left.target.workspaceId === right.target.workspaceId
-      && left.target.checkoutTitle === right.target.checkoutTitle
+    return (
+      left.target.workspaceId === right.target.workspaceId &&
+      left.target.checkoutTitle === right.target.checkoutTitle
+    )
   }
-  return left.target.kind === 'existing-checkout' && right.target.kind === 'existing-checkout'
-    && left.target.checkoutId === right.target.checkoutId
+  return (
+    left.target.kind === 'existing-checkout' &&
+    right.target.kind === 'existing-checkout' &&
+    left.target.checkoutId === right.target.checkoutId
+  )
 }
 
 export class DraftCoordinator {
@@ -48,7 +56,10 @@ export class DraftCoordinator {
   serialize<T>(key: string, task: () => Promise<T>): Promise<T> {
     const previous = this.tails.get(key) ?? Promise.resolve()
     const next = previous.catch(() => undefined).then(task)
-    const tracked = next.then(() => undefined, () => undefined)
+    const tracked = next.then(
+      () => undefined,
+      () => undefined,
+    )
     this.tails.set(key, tracked)
     void tracked.finally(() => {
       if (this.tails.get(key) === tracked) this.tails.delete(key)
@@ -63,7 +74,11 @@ export class DraftCoordinator {
   set(sessionId: string, record: DraftSessionRecord): boolean {
     const previous = this.records.get(sessionId)
     if (previous !== undefined && sameDraftRecord(previous, record)) return false
-    this.records.set(sessionId, { runtime: record.runtime, target: record.target, config: record.config })
+    this.records.set(sessionId, {
+      runtime: record.runtime,
+      target: record.target,
+      config: record.config,
+    })
     return true
   }
 

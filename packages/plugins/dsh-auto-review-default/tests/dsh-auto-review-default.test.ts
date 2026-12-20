@@ -37,7 +37,9 @@ function run(
         if (options.selectError !== undefined) throw options.selectError
         selected.push('auto')
       },
-      warn: (message) => { warnings.push(message) },
+      warn: (message) => {
+        warnings.push(message)
+      },
     },
     state,
   )
@@ -56,7 +58,9 @@ function makeSession(
   const events = [...initial]
   return {
     header,
-    get seq() { return events.length },
+    get seq() {
+      return events.length
+    },
     readEvents: async () => events.slice(),
   }
 }
@@ -131,7 +135,9 @@ describe('apply', () => {
     const selected: Array<{ session: unknown; name: string }> = []
     ctx.provide(serviceName, {
       names: ['workspace-write', 'auto'],
-      set: (session: unknown, name: string) => { selected.push({ session, name }) },
+      set: (session: unknown, name: string) => {
+        selected.push({ session, name })
+      },
     })
     try {
       await ctx.plugin(plugin)
@@ -150,7 +156,9 @@ describe('apply', () => {
       const selected: unknown[] = []
       ctx.provide(serviceName, {
         names: ['workspace-write', 'auto'],
-        set: () => { selected.push('auto') },
+        set: () => {
+          selected.push('auto')
+        },
       })
       try {
         await ctx.plugin(plugin)
@@ -173,13 +181,17 @@ describe('apply', () => {
     const reads: number[] = []
     ctx.provide(serviceName, {
       names: ['workspace-write', 'auto'],
-      set: () => { selected.push('auto') },
+      set: () => {
+        selected.push('auto')
+      },
     })
     try {
       await ctx.plugin(plugin)
       const session = {
         header: input.header,
-        get seq() { return 0 },
+        get seq() {
+          return 0
+        },
         readEvents: async () => {
           reads.push(1)
           return []
@@ -206,9 +218,13 @@ describe('apply', () => {
         order.push(`select:${name}`)
       }
       async [Service.init](): Promise<void> {
-        this.ctx.on('agent/created', () => {
-          order.push('pin')
-        }, { prepend: true })
+        this.ctx.on(
+          'agent/created',
+          () => {
+            order.push('pin')
+          },
+          { prepend: true },
+        )
       }
     }
     const ctx = new Context()
@@ -217,9 +233,11 @@ describe('apply', () => {
       await ctx.plugin(plugin)
       const session = {
         header: { isSeeded: false },
-        get seq() { return 0 },
+        get seq() {
+          return 0
+        },
         readEvents: async () => {
-          await new Promise<void>(resolve => setTimeout(resolve, 5))
+          await new Promise<void>((resolve) => setTimeout(resolve, 5))
           return []
         },
       }
@@ -235,7 +253,9 @@ describe('apply', () => {
     const selected: unknown[] = []
     ctx.provide(serviceName, {
       names: ['workspace-write', 'auto'],
-      set: () => { selected.push('auto') },
+      set: () => {
+        selected.push('auto')
+      },
     })
     try {
       await ctx.plugin(plugin)
@@ -243,11 +263,14 @@ describe('apply', () => {
       let reads = 0
       const session = {
         header: { isSeeded: false },
-        get seq() { return events.length },
+        get seq() {
+          return events.length
+        },
         readEvents: async () => {
           reads += 1
           const snapshot = events.slice()
-          if (reads === 1) events.push({ type: 'permission/preset', data: { preset: 'workspace-write' } })
+          if (reads === 1)
+            events.push({ type: 'permission/preset', data: { preset: 'workspace-write' } })
           return snapshot
         },
       }
@@ -263,7 +286,9 @@ describe('apply', () => {
     const selected: unknown[] = []
     ctx.provide(serviceName, {
       names: ['workspace-write', 'auto'],
-      set: () => { selected.push('auto') },
+      set: () => {
+        selected.push('auto')
+      },
     })
     try {
       await ctx.plugin(plugin)
@@ -271,7 +296,9 @@ describe('apply', () => {
       let reads = 0
       const session = {
         header: { isSeeded: false },
-        get seq() { return events.length },
+        get seq() {
+          return events.length
+        },
         readEvents: async () => {
           reads += 1
           const snapshot = events.slice()
@@ -290,17 +317,25 @@ describe('apply', () => {
     const ctx = new Context()
     ctx.provide(serviceName, {
       names: ['auto'],
-      set: () => { throw new Error('should not select Auto') },
+      set: () => {
+        throw new Error('should not select Auto')
+      },
     })
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
     try {
       await ctx.plugin(plugin)
       const session = {
         header: { isSeeded: false },
-        get seq() { return 0 },
-        readEvents: async () => { throw new Error('session data is closed') },
+        get seq() {
+          return 0
+        },
+        readEvents: async () => {
+          throw new Error('session data is closed')
+        },
       }
-      await expect(ctx.events.serial('agent/created', { source: 'startup', agent: { session } })).resolves.toBeUndefined()
+      await expect(
+        ctx.events.serial('agent/created', { source: 'startup', agent: { session } }),
+      ).resolves.toBeUndefined()
       expect(warn).toHaveBeenCalledTimes(1)
       expect(String(warn.mock.calls[0]?.[0])).toContain('session data is closed')
     } finally {

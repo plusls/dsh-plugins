@@ -45,13 +45,19 @@ export function prune(db: DatabaseSync, now: number, today: string): void {
   try {
     db.prepare('DELETE FROM blocks WHERE last_at < ?').run(now - BLOCK_RETENTION_MS)
     db.prepare('DELETE FROM sessions WHERE last_at < ?').run(now - BLOCK_RETENTION_MS)
-    db.prepare('DELETE FROM session_days WHERE day < ?').run(shiftDayKey(today, -(RANKING_DAYS - 1)))
+    db.prepare('DELETE FROM session_days WHERE day < ?').run(
+      shiftDayKey(today, -(RANKING_DAYS - 1)),
+    )
     db.prepare('DELETE FROM batches WHERE at < ?').run(now - BATCH_RETENTION_MS)
     db.prepare('DELETE FROM messages WHERE first_seen_at < ?').run(now - MESSAGE_RETENTION_MS)
     db.prepare('DELETE FROM slots WHERE day < ?').run(cutoffKey)
     db.exec('COMMIT')
   } catch (error) {
-    try { db.exec('ROLLBACK') } catch { /* 没有活动事务可回滚 */ }
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* 没有活动事务可回滚 */
+    }
     throw error
   }
 }

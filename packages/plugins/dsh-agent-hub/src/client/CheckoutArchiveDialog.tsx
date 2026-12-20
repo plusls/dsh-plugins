@@ -1,7 +1,11 @@
 /** Checkout 级联归档确认弹窗：预览成员活动、停止活动并归档、取消。 */
 
 import { type ReactNode } from 'react'
-import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type {
+  PropsLocale,
+  PropsRuntime,
+  TranslateNS,
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   previewHubCheckoutArchive,
@@ -48,7 +52,9 @@ export async function toggleCheckoutArchive(
     options.notify?.(options.t('archiveCheckoutDone'), true)
     return 'completed'
   }
-  const titles = new Map(preview.active.map(entry => [entry.sessionId, options.sessionTitle(entry.sessionId)]))
+  const titles = new Map(
+    preview.active.map((entry) => [entry.sessionId, options.sessionTitle(entry.sessionId)]),
+  )
   overlay.request({ target, preview, titles, options })
   return 'confirm'
 }
@@ -62,11 +68,12 @@ function CheckoutArchiveForm(props: {
   const { t } = options
   const action = useDialogAction(t)
 
-  const confirm = (): Promise<void> => action.run(async () => {
-    await setHubCheckoutArchived(target.checkoutId, true, { stopActivity: true })
-    options.notify?.(t('archiveCheckoutDone'), true)
-    onClose()
-  })
+  const confirm = (): Promise<void> =>
+    action.run(async () => {
+      await setHubCheckoutArchived(target.checkoutId, true, { stopActivity: true })
+      options.notify?.(t('archiveCheckoutDone'), true)
+      onClose()
+    })
 
   const cancel = (): void => {
     if (!action.busy) onClose()
@@ -79,39 +86,57 @@ function CheckoutArchiveForm(props: {
       onClose={onClose}
       closeDisabled={action.busy}
       wide
-      footer={<>
-        <Button variant='outline' size='sm' disabled={action.busy} onClick={cancel}>{t('cancel')}</Button>
-        <Button variant='outline' size='sm' disabled={action.busy} onClick={() => { void confirm() }}>
-          {preview.active.length > 0 ? t('stopAndArchive') : t('archive')}
-        </Button>
-      </>}
+      footer={
+        <>
+          <Button variant="outline" size="sm" disabled={action.busy} onClick={cancel}>
+            {t('cancel')}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={action.busy}
+            onClick={() => {
+              void confirm()
+            }}
+          >
+            {preview.active.length > 0 ? t('stopAndArchive') : t('archive')}
+          </Button>
+        </>
+      }
     >
-      <p className='ahb-dialogText'>
+      <p className="ahb-dialogText">
         {preview.active.length > 0
-          ? t('archiveCheckoutConfirmActive', { name: target.displayTitle, n: preview.active.length })
+          ? t('archiveCheckoutConfirmActive', {
+              name: target.displayTitle,
+              n: preview.active.length,
+            })
           : t('archiveCheckoutConfirm', { name: target.displayTitle })}
       </p>
-      {preview.active.length === 0
-        ? null
-        : (
-          <ul className='ahb-dialogList'>
-            {preview.active.map(entry => (
-              <li key={entry.sessionId} className='ahb-dialogListItem'>
-                <span className='ahb-dialogListTitle'>{titles.get(entry.sessionId) ?? entry.sessionId}</span>
-                <span className='ahb-dialogListDetail'>
-                  {entry.activities.map(activity => activityText(activity, t)).join('；')}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      <p className='ahb-dialogText'>
+      {preview.active.length === 0 ? null : (
+        <ul className="ahb-dialogList">
+          {preview.active.map((entry) => (
+            <li key={entry.sessionId} className="ahb-dialogListItem">
+              <span className="ahb-dialogListTitle">
+                {titles.get(entry.sessionId) ?? entry.sessionId}
+              </span>
+              <span className="ahb-dialogListDetail">
+                {entry.activities.map((activity) => activityText(activity, t)).join('；')}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="ahb-dialogText">
         {t('archiveCheckoutMembers', { n: preview.sessionIds.length })}
       </p>
-      {target.kind === 'worktree'
-        ? <p className='ahb-dialogHint'>{t('archiveCheckoutWorktreeHint')}</p>
-        : null}
-      {action.error === undefined ? null : <p className='ahb-error' role='alert'>{action.error}</p>}
+      {target.kind === 'worktree' ? (
+        <p className="ahb-dialogHint">{t('archiveCheckoutWorktreeHint')}</p>
+      ) : null}
+      {action.error === undefined ? null : (
+        <p className="ahb-error" role="alert">
+          {action.error}
+        </p>
+      )}
     </Dialog>
   )
 }

@@ -10,9 +10,8 @@ import { configureDraftSession } from './draft-session.ts'
 import { useDraftCatalog } from './useDraftCatalog.ts'
 import { useHubSessionState } from './useHubSession.ts'
 
-export type HubPermissionSelectProps =
-  & PropsRuntime<'conversation.input.permission'>
-  & PropsLocale<'agentHub'>
+export type HubPermissionSelectProps = PropsRuntime<'conversation.input.permission'> &
+  PropsLocale<'agentHub'>
 
 export function HubPermissionSelect(props: HubPermissionSelectProps): ReactNode {
   const { sessionId, t, locked } = props
@@ -23,7 +22,8 @@ export function HubPermissionSelect(props: HubPermissionSelectProps): ReactNode 
   const draftCatalog = useDraftCatalog(sessionId, draftAdapter)
   const [busy, setBusy] = useState(false)
   const [draftErrorState, setDraftErrorState] = useState<string | undefined>(undefined)
-  if (draftAdapter === undefined && (session === undefined || session.status === 'cold')) return null
+  if (draftAdapter === undefined && (session === undefined || session.status === 'cold'))
+    return null
   const catalog = draftAdapter !== undefined ? draftCatalog.info?.catalog : session?.catalog
   if (catalog === undefined || catalog === null) return null
   const modes = catalog.modes
@@ -31,13 +31,14 @@ export function HubPermissionSelect(props: HubPermissionSelectProps): ReactNode 
 
   const currentMode = draftAdapter !== undefined ? draftAdapter.config?.mode : session?.config.mode
   if (currentMode === undefined) return null
-  const options: readonly ComposerSelectOption[] = modes.map(mode => ({
+  const options: readonly ComposerSelectOption[] = modes.map((mode) => ({
     value: mode.id,
     label: mode.name,
-    ...mode.description === undefined ? {} : { title: mode.description },
+    ...(mode.description === undefined ? {} : { title: mode.description }),
   }))
-  const current = options.find(option => option.value === currentMode)
-  const disabled = locked || busy || (draftAdapter === undefined && session?.capabilities.configure !== true)
+  const current = options.find((option) => option.value === currentMode)
+  const disabled =
+    locked || busy || (draftAdapter === undefined && session?.capabilities.configure !== true)
   const choose = async (next: string): Promise<void> => {
     if (next === currentMode) return
     setBusy(true)
@@ -46,7 +47,8 @@ export function HubPermissionSelect(props: HubPermissionSelectProps): ReactNode 
       if (draftAdapter !== undefined) await configureDraftSession(sessionId, { mode: next })
       else await configureHubSession(sessionId, { mode: next })
     } catch (caught: unknown) {
-      const message = t('configureFailed') + ': ' + (caught instanceof Error ? caught.message : String(caught))
+      const message =
+        t('configureFailed') + ': ' + (caught instanceof Error ? caught.message : String(caught))
       if (draftAdapter !== undefined) setDraftErrorState(message)
       else setError(message)
     } finally {
@@ -54,20 +56,36 @@ export function HubPermissionSelect(props: HubPermissionSelectProps): ReactNode 
     }
   }
   return (
-    <span className='ahb-permissionControl'>
+    <span className="ahb-permissionControl">
       <ComposerSelect
         ariaLabel={t('mode')}
-        title={draftAdapter !== undefined ? draftErrorState ?? current?.title : error === undefined ? current?.title : error}
+        title={
+          draftAdapter !== undefined
+            ? (draftErrorState ?? current?.title)
+            : error === undefined
+              ? current?.title
+              : error
+        }
         value={currentMode}
         disabled={disabled}
         leading={<IconShieldOutlineRegular size={16} />}
         fallbackLabel={currentMode}
         options={options}
-        onChange={(next) => { void choose(next) }}
+        onChange={(next) => {
+          void choose(next)
+        }}
       />
-      {draftAdapter !== undefined
-        ? draftErrorState === undefined ? null : <span className='ahb-composerError' role='alert' title={draftErrorState}>{draftErrorState}</span>
-        : error === undefined ? null : <span className='ahb-composerError' role='alert' title={error}>{error}</span>}
+      {draftAdapter !== undefined ? (
+        draftErrorState === undefined ? null : (
+          <span className="ahb-composerError" role="alert" title={draftErrorState}>
+            {draftErrorState}
+          </span>
+        )
+      ) : error === undefined ? null : (
+        <span className="ahb-composerError" role="alert" title={error}>
+          {error}
+        </span>
+      )}
     </span>
   )
 }

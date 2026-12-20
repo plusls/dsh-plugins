@@ -33,17 +33,25 @@ class TestHost implements InstanceHost {
 
   onVolatileUpdate(listener: () => void): () => void {
     this.updateListener = listener
-    return () => { if (this.updateListener === listener) this.updateListener = undefined }
+    return () => {
+      if (this.updateListener === listener) this.updateListener = undefined
+    }
   }
 
   onDispose(dispose: () => Promise<void>, _label: string): void {
     this.disposeCallback = dispose
   }
 
-  warn(message: string): void { this.warnings.push(message) }
-  error(message: string): void { this.errors.push(message) }
+  warn(message: string): void {
+    this.warnings.push(message)
+  }
+  error(message: string): void {
+    this.errors.push(message)
+  }
 
-  volatileUpdate(): void { this.updateListener?.() }
+  volatileUpdate(): void {
+    this.updateListener?.()
+  }
 
   async dispose(): Promise<void> {
     const dispose = this.disposeCallback
@@ -80,14 +88,16 @@ function mutableSource(initial: Record<string, InstanceOptions>): {
   let current = initial
   return {
     read: () => current,
-    set: (next) => { current = next },
+    set: (next) => {
+      current = next
+    },
   }
 }
 
 async function waitFor(check: () => boolean | Promise<boolean>, label: string): Promise<void> {
   for (let index = 0; index < 200; index++) {
     if (await check()) return
-    await new Promise(resolve => setTimeout(resolve, 2))
+    await new Promise((resolve) => setTimeout(resolve, 2))
   }
   throw new Error('timed out waiting for ' + label)
 }
@@ -113,7 +123,7 @@ describe('Claude Code plugin instance registration', () => {
     expect(host.adapters.size).toBe(0)
     expect(host.unregistered).toEqual(['claude-ds', 'claude-code'])
     host.volatileUpdate()
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await new Promise((resolve) => setTimeout(resolve, 10))
     expect(host.adapters.size).toBe(0)
   })
 
@@ -135,13 +145,20 @@ describe('Claude Code plugin instance registration', () => {
 
     source.set({ 'claude-code': options({ displayName: 'Renamed' }) })
     host.volatileUpdate()
-    await waitFor(async () => (await host.adapters.get('claude-code')!.describe()).displayName === 'Renamed', 'display name change')
+    await waitFor(
+      async () => (await host.adapters.get('claude-code')!.describe()).displayName === 'Renamed',
+      'display name change',
+    )
     expect(host.unregistered).toEqual(['claude-code'])
     expect(host.registered).toEqual(['claude-code', 'claude-code'])
 
     source.set({ 'claude-code': options({ displayName: 'Renamed', configDir: '/tmp/claude-ds' }) })
     host.volatileUpdate()
-    await waitFor(async () => (await host.adapters.get('claude-code')!.describe()).capabilities.listSessions === false, 'capability re-registration')
+    await waitFor(
+      async () =>
+        (await host.adapters.get('claude-code')!.describe()).capabilities.listSessions === false,
+      'capability re-registration',
+    )
     expect(host.unregistered).toEqual(['claude-code', 'claude-code'])
     expect(host.registered).toEqual(['claude-code', 'claude-code', 'claude-code'])
 
@@ -151,5 +168,4 @@ describe('Claude Code plugin instance registration', () => {
     expect(host.unregistered).toEqual(['claude-code', 'claude-code', 'claude-code'])
     await host.dispose()
   })
-
 })

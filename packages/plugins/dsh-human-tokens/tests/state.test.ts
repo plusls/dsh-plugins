@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { EMPTY_DAY } from '../src/host/stats.ts'
 import {
-  completionRateOf, readShareOf, readSpeedOf, readingTimeOf, rereadRateOf, rereadSpeedOf, typingSpeedOf,
+  completionRateOf,
+  readShareOf,
+  readSpeedOf,
+  readingTimeOf,
+  rereadRateOf,
+  rereadSpeedOf,
+  typingSpeedOf,
 } from '../src/client/state.ts'
 
 describe('state helpers', () => {
@@ -16,8 +22,13 @@ describe('state helpers', () => {
 
   it('computes speeds against their own active time', () => {
     const stats = {
-      ...EMPTY_DAY, readChars: 50, rereadChars: 10, typedChars: 30,
-      activeReadMs: 5000, activeRereadMs: 2000, activeTypingMs: 10_000,
+      ...EMPTY_DAY,
+      readChars: 50,
+      rereadChars: 10,
+      typedChars: 30,
+      activeReadMs: 5000,
+      activeRereadMs: 2000,
+      activeTypingMs: 10_000,
     }
     expect(readSpeedOf(stats)).toBeCloseTo(10)
     expect(rereadSpeedOf(stats)).toBeCloseTo(5)

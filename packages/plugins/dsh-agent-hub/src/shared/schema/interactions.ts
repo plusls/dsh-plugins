@@ -34,49 +34,79 @@ const actionSchema = z.strictObject({
   input: jsonValueSchema.optional(),
 })
 
-const permissionRequestSchema = z.strictObject({
-  kind: z.literal('permission'),
-  title: nonEmptyStringSchema,
-  description: z.string().optional(),
-  input: jsonValueSchema.optional(),
-  actions: z.array(actionSchema).min(1),
-}).superRefine((request, context) => {
-  const ids = new Set<string>()
-  const labels = new Set<string>()
-  for (const [index, action] of request.actions.entries()) {
-    if (ids.has(action.id)) context.addIssue({ code: 'custom', path: ['actions', index, 'id'], message: 'permission action ids must be unique' })
-    ids.add(action.id)
-    if (labels.has(action.label)) context.addIssue({ code: 'custom', path: ['actions', index, 'label'], message: 'permission action labels must be unique' })
-    labels.add(action.label)
-  }
-  if (!request.actions.some(action => action.behavior === 'allow')) {
-    context.addIssue({ code: 'custom', path: ['actions'], message: 'permission request needs at least one allow action' })
-  }
-})
+const permissionRequestSchema = z
+  .strictObject({
+    kind: z.literal('permission'),
+    title: nonEmptyStringSchema,
+    description: z.string().optional(),
+    input: jsonValueSchema.optional(),
+    actions: z.array(actionSchema).min(1),
+  })
+  .superRefine((request, context) => {
+    const ids = new Set<string>()
+    const labels = new Set<string>()
+    for (const [index, action] of request.actions.entries()) {
+      if (ids.has(action.id))
+        context.addIssue({
+          code: 'custom',
+          path: ['actions', index, 'id'],
+          message: 'permission action ids must be unique',
+        })
+      ids.add(action.id)
+      if (labels.has(action.label))
+        context.addIssue({
+          code: 'custom',
+          path: ['actions', index, 'label'],
+          message: 'permission action labels must be unique',
+        })
+      labels.add(action.label)
+    }
+    if (!request.actions.some((action) => action.behavior === 'allow')) {
+      context.addIssue({
+        code: 'custom',
+        path: ['actions'],
+        message: 'permission request needs at least one allow action',
+      })
+    }
+  })
 
 export const interactionRequestSchema = z.union([
-  z.strictObject({
-    kind: z.literal('questions'),
-    questions: z.array(questionSchema).min(1),
-  }).superRefine((request, context) => {
-    const ids = new Set<string>()
-    for (const [index, question] of request.questions.entries()) {
-      if (ids.has(question.id)) context.addIssue({ code: 'custom', path: ['questions', index, 'id'], message: 'question ids must be unique' })
-      ids.add(question.id)
-    }
-  }),
+  z
+    .strictObject({
+      kind: z.literal('questions'),
+      questions: z.array(questionSchema).min(1),
+    })
+    .superRefine((request, context) => {
+      const ids = new Set<string>()
+      for (const [index, question] of request.questions.entries()) {
+        if (ids.has(question.id))
+          context.addIssue({
+            code: 'custom',
+            path: ['questions', index, 'id'],
+            message: 'question ids must be unique',
+          })
+        ids.add(question.id)
+      }
+    }),
   z.strictObject({ kind: z.literal('plan'), plan: nonEmptyStringSchema }),
-  z.strictObject({
-    kind: z.literal('form'),
-    title: nonEmptyStringSchema,
-    fields: z.array(fieldSchema).min(1),
-  }).superRefine((request, context) => {
-    const names = new Set<string>()
-    for (const [index, field] of request.fields.entries()) {
-      if (names.has(field.name)) context.addIssue({ code: 'custom', path: ['fields', index, 'name'], message: 'form field names must be unique' })
-      names.add(field.name)
-    }
-  }),
+  z
+    .strictObject({
+      kind: z.literal('form'),
+      title: nonEmptyStringSchema,
+      fields: z.array(fieldSchema).min(1),
+    })
+    .superRefine((request, context) => {
+      const names = new Set<string>()
+      for (const [index, field] of request.fields.entries()) {
+        if (names.has(field.name))
+          context.addIssue({
+            code: 'custom',
+            path: ['fields', index, 'name'],
+            message: 'form field names must be unique',
+          })
+        names.add(field.name)
+      }
+    }),
   permissionRequestSchema,
 ])
 export type HarnessInteractionRequest = z.infer<typeof interactionRequestSchema>

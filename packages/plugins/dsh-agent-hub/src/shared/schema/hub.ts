@@ -86,20 +86,24 @@ export type HubTargetLocation = z.infer<typeof hubTargetLocationSchema>
 
 export const hubCheckoutActivitySchema = z.strictObject({
   kind: nonEmptyStringSchema,
-  items: z.array(z.strictObject({
-    id: nonEmptyStringSchema,
-    label: z.string().optional(),
-  })),
+  items: z.array(
+    z.strictObject({
+      id: nonEmptyStringSchema,
+      label: z.string().optional(),
+    }),
+  ),
 })
 export type HubCheckoutActivity = z.infer<typeof hubCheckoutActivitySchema>
 
 export const hubCheckoutArchivePreviewSchema = z.strictObject({
   checkoutId: nonEmptyStringSchema,
   sessionIds: z.array(nonEmptyStringSchema),
-  active: z.array(z.strictObject({
-    sessionId: nonEmptyStringSchema,
-    activities: z.array(hubCheckoutActivitySchema),
-  })),
+  active: z.array(
+    z.strictObject({
+      sessionId: nonEmptyStringSchema,
+      activities: z.array(hubCheckoutActivitySchema),
+    }),
+  ),
 })
 export type HubCheckoutArchivePreview = z.infer<typeof hubCheckoutArchivePreviewSchema>
 
@@ -200,13 +204,14 @@ const hubSessionStateBaseFields = {
   revertableMessageIds: z.array(nonEmptyStringSchema),
 } as const
 
-const onlineHubSessionStateSchema = (status: 'idle' | 'running') => z.strictObject({
-  ...hubSessionStateBaseFields,
-  status: z.literal(status),
-  /** checkoutId 为 null 表示处于内存草稿会话阶段、尚未发送首条消息入组。 */
-  checkoutId: nonEmptyStringSchema.nullable(),
-  catalog: sessionCatalogSchema,
-})
+const onlineHubSessionStateSchema = (status: 'idle' | 'running') =>
+  z.strictObject({
+    ...hubSessionStateBaseFields,
+    status: z.literal(status),
+    /** checkoutId 为 null 表示处于内存草稿会话阶段、尚未发送首条消息入组。 */
+    checkoutId: nonEmptyStringSchema.nullable(),
+    catalog: sessionCatalogSchema,
+  })
 
 /** 在线与冷态会话状态；冷态无实时目录，且必已绑定 Checkout。 */
 export const hubSessionStateSchema = z.discriminatedUnion('status', [
@@ -263,7 +268,7 @@ export const importSessionPayloadSchema = z.strictObject(importSessionFields)
 export type HubImportSessionPayload = z.infer<typeof importSessionPayloadSchema>
 
 const startSessionFields = {
-  message: z.string().refine(text => text.trim().length > 0, 'message must not be empty'),
+  message: z.string().refine((text) => text.trim().length > 0, 'message must not be empty'),
   title: z.string().optional(),
   target: hubTargetLocationSchema.optional(),
   model: z.string().optional(),

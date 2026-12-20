@@ -36,7 +36,9 @@ export function DiagramCard({ diagram, code, theme, dark, t, onShowSource }: Dia
   const [menuOpen, setMenuOpen] = useState(false)
   const [viewerOpen, setViewerOpen] = useState(false)
   const [message, setMessage] = useState<StatusMessage | undefined>(undefined)
-  const closeViewer = useCallback(() => { setViewerOpen(false) }, [])
+  const closeViewer = useCallback(() => {
+    setViewerOpen(false)
+  }, [])
 
   const notify = useCallback((tone: StatusMessage['tone'], text: string): void => {
     if (timerRef.current !== undefined) window.clearTimeout(timerRef.current)
@@ -47,9 +49,12 @@ export function DiagramCard({ diagram, code, theme, dark, t, onShowSource }: Dia
     }, 2400)
   }, [])
 
-  useEffect(() => () => {
-    if (timerRef.current !== undefined) window.clearTimeout(timerRef.current)
-  }, [])
+  useEffect(
+    () => () => {
+      if (timerRef.current !== undefined) window.clearTimeout(timerRef.current)
+    },
+    [],
+  )
 
   useEffect(() => {
     if (!menuOpen) return () => {}
@@ -72,7 +77,9 @@ export function DiagramCard({ diagram, code, theme, dark, t, onShowSource }: Dia
     }
   }, [menuOpen])
 
-  const closeMenu = (): void => { setMenuOpen(false) }
+  const closeMenu = (): void => {
+    setMenuOpen(false)
+  }
 
   const copyCode = async (): Promise<void> => {
     closeMenu()
@@ -90,9 +97,12 @@ export function DiagramCard({ diagram, code, theme, dark, t, onShowSource }: Dia
       await copyDiagramImage(diagram, theme.background)
       notify('success', t('copiedImage'))
     } catch (error) {
-      const text = error instanceof ClipboardInsecureContextError
-        ? t('copyImageInsecure')
-        : error instanceof ClipboardUnsupportedError ? t('copyImageUnsupported') : t('copyImageFailed')
+      const text =
+        error instanceof ClipboardInsecureContextError
+          ? t('copyImageInsecure')
+          : error instanceof ClipboardUnsupportedError
+            ? t('copyImageUnsupported')
+            : t('copyImageFailed')
       notify('error', text)
     }
   }
@@ -117,33 +127,79 @@ export function DiagramCard({ diagram, code, theme, dark, t, onShowSource }: Dia
             aria-label={t('moreActions')}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            onClick={() => { setMenuOpen(open => !open) }}
+            onClick={() => {
+              setMenuOpen((open) => !open)
+            }}
           >
             <IconMore />
           </button>
           {menuOpen && (
             <div className="dmp-menu" role="menu" aria-label={t('moreActions')}>
-              <button type="button" className="dmp-menuItem" role="menuitem" onClick={() => { closeMenu(); onShowSource() }}>
-                <IconCode />{t('showSource')}
+              <button
+                type="button"
+                className="dmp-menuItem"
+                role="menuitem"
+                onClick={() => {
+                  closeMenu()
+                  onShowSource()
+                }}
+              >
+                <IconCode />
+                {t('showSource')}
               </button>
-              <button type="button" className="dmp-menuItem" role="menuitem" onClick={() => { void copyCode() }}>
-                <IconCopy />{t('copyCode')}
+              <button
+                type="button"
+                className="dmp-menuItem"
+                role="menuitem"
+                onClick={() => {
+                  void copyCode()
+                }}
+              >
+                <IconCopy />
+                {t('copyCode')}
               </button>
-              <button type="button" className="dmp-menuItem" role="menuitem" onClick={() => { void copyImage() }}>
-                <IconImage />{t('copyImage')}
+              <button
+                type="button"
+                className="dmp-menuItem"
+                role="menuitem"
+                onClick={() => {
+                  void copyImage()
+                }}
+              >
+                <IconImage />
+                {t('copyImage')}
               </button>
-              <button type="button" className="dmp-menuItem" role="menuitem" onClick={() => { void downloadImage() }}>
-                <IconDownload />{t('downloadImage')}
+              <button
+                type="button"
+                className="dmp-menuItem"
+                role="menuitem"
+                onClick={() => {
+                  void downloadImage()
+                }}
+              >
+                <IconDownload />
+                {t('downloadImage')}
               </button>
             </div>
           )}
         </div>
-        <button type="button" className="dmp-toolButton" aria-label={t('expand')} onClick={() => { setViewerOpen(true) }}>
+        <button
+          type="button"
+          className="dmp-toolButton"
+          aria-label={t('expand')}
+          onClick={() => {
+            setViewerOpen(true)
+          }}
+        >
           <IconExpand />
         </button>
       </div>
       {message !== undefined && (
-        <div className="dmp-status" data-tone={message.tone} role={message.tone === 'error' ? 'alert' : 'status'}>
+        <div
+          className="dmp-status"
+          data-tone={message.tone}
+          role={message.tone === 'error' ? 'alert' : 'status'}
+        >
           {message.text}
         </div>
       )}

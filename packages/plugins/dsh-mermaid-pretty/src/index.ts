@@ -40,10 +40,13 @@ export function createRuntimeRoute(loadAsset: () => ArrayBuffer | null): FetchRo
     fetch: async (request) => {
       const asset = loadAsset()
       if (asset === null) {
-        return Response.json({ error: 'Mermaid runtime unavailable' }, {
-          status: 404,
-          headers: { 'cache-control': 'no-store' },
-        })
+        return Response.json(
+          { error: 'Mermaid runtime unavailable' },
+          {
+            status: 404,
+            headers: { 'cache-control': 'no-store' },
+          },
+        )
       }
       const etag = etagOf(asset)
       if (request.headers.get('if-none-match') === etag) {
@@ -97,5 +100,8 @@ export function apply(ctx: Context): void {
     return cached
   }
 
-  ctx.effect(() => ctx.connection.fetch.register(createRuntimeRoute(loadAsset)), 'mermaid-pretty: runtime route')
+  ctx.effect(
+    () => ctx.connection.fetch.register(createRuntimeRoute(loadAsset)),
+    'mermaid-pretty: runtime route',
+  )
 }

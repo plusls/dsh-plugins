@@ -50,19 +50,32 @@ const PRUNE_INTERVAL_MS = 60 * 60 * 1000
 export function apply(ctx: Context): void {
   const db = openDatabase(defaultDatabasePath())
   const routes = createRoutes(db, () => Date.now())
-  ctx.effect(() => () => { db.close() }, 'human-tokens: database')
-  ctx.effect(() => ctx.connection.fetch.register({
-    path: INGEST_PATH,
-    methods: ['POST'],
-    requestBody: 'buffered',
-    fetch: request => routes.ingest(request),
-  }), 'human-tokens: ingest route')
-  ctx.effect(() => ctx.connection.fetch.register({
-    path: STATS_PATH,
-    methods: ['GET'],
-    requestBody: 'buffered',
-    fetch: request => routes.stats(request),
-  }), 'human-tokens: stats route')
+  ctx.effect(
+    () => () => {
+      db.close()
+    },
+    'human-tokens: database',
+  )
+  ctx.effect(
+    () =>
+      ctx.connection.fetch.register({
+        path: INGEST_PATH,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: (request) => routes.ingest(request),
+      }),
+    'human-tokens: ingest route',
+  )
+  ctx.effect(
+    () =>
+      ctx.connection.fetch.register({
+        path: STATS_PATH,
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: (request) => routes.stats(request),
+      }),
+    'human-tokens: stats route',
+  )
   // 清理失败不该让进程崩溃：另一个实例持锁、或者用户正用 sqlite3 打开这个库，都会让写入超时。
   const runPrune = (): void => {
     try {
@@ -76,6 +89,8 @@ export function apply(ctx: Context): void {
   runPrune()
   ctx.effect(() => {
     const timer = setInterval(runPrune, PRUNE_INTERVAL_MS)
-    return () => { clearInterval(timer) }
+    return () => {
+      clearInterval(timer)
+    }
   }, 'human-tokens: prune')
 }

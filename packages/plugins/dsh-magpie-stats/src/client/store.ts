@@ -58,10 +58,13 @@ export function createStore(): SnapshotStore {
         throw new Error('HTTP ' + String(response.status))
       }
       if (!response.ok) {
-        const message = typeof payload === 'object' && payload !== null && 'error' in payload
-          && typeof payload.error === 'string'
-          ? payload.error
-          : 'HTTP ' + String(response.status)
+        const message =
+          typeof payload === 'object' &&
+          payload !== null &&
+          'error' in payload &&
+          typeof payload.error === 'string'
+            ? payload.error
+            : 'HTTP ' + String(response.status)
         throw new Error(message)
       }
       const parsed = parseSnapshot(payload)
@@ -92,7 +95,9 @@ export function createStore(): SnapshotStore {
       if (Date.now() - lastLoadedAt >= REFRESH_INTERVAL_MS && !snapshot.busy) void load(false)
     }
     globalThis.document.addEventListener('visibilitychange', onVisibility)
-    removeVisibility = () => { globalThis.document.removeEventListener('visibilitychange', onVisibility) }
+    removeVisibility = () => {
+      globalThis.document.removeEventListener('visibilitychange', onVisibility)
+    }
     return () => {
       sequence++
       if (timer !== undefined) globalThis.clearInterval(timer)
@@ -104,9 +109,13 @@ export function createStore(): SnapshotStore {
     getSnapshot: () => snapshot,
     subscribe: (listener) => {
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      return () => {
+        listeners.delete(listener)
+      }
     },
-    refresh: (fresh = false) => { void load(fresh) },
+    refresh: (fresh = false) => {
+      void load(fresh)
+    },
     start,
   }
 }

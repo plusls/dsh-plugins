@@ -73,9 +73,16 @@ export interface StatsResponse {
 
 /** 空的一天。 */
 export const EMPTY_DAY: DayStats = {
-  readChars: 0, completedChars: 0, rereadChars: 0, typedChars: 0,
-  activeReadMs: 0, activeRereadMs: 0, activeTypingMs: 0,
-  messages: 0, revisits: 0, switches: 0,
+  readChars: 0,
+  completedChars: 0,
+  rereadChars: 0,
+  typedChars: 0,
+  activeReadMs: 0,
+  activeRereadMs: 0,
+  activeTypingMs: 0,
+  messages: 0,
+  revisits: 0,
+  switches: 0,
 }
 
 function numberField(row: Record<string, unknown>, key: string): number {
@@ -159,10 +166,14 @@ const TOTAL_SQL = [
 export function readStats(db: DatabaseSync, day: string, recentDays = 30): StatsResponse {
   const todayRow = db.prepare('SELECT * FROM days WHERE day = ?').get(day)
   const totalRow = db.prepare(TOTAL_SQL).get()
-  const dayRows = db.prepare('SELECT * FROM days WHERE day <= ? ORDER BY day DESC LIMIT ?').all(day, recentDays)
-  const slotRows = db.prepare(
-    'SELECT slot, read_chars, reread_chars, typed_chars, active_read_ms, active_reread_ms, active_typing_ms, switches FROM slots WHERE day = ? ORDER BY slot',
-  ).all(day)
+  const dayRows = db
+    .prepare('SELECT * FROM days WHERE day <= ? ORDER BY day DESC LIMIT ?')
+    .all(day, recentDays)
+  const slotRows = db
+    .prepare(
+      'SELECT slot, read_chars, reread_chars, typed_chars, active_read_ms, active_reread_ms, active_typing_ms, switches FROM slots WHERE day = ? ORDER BY slot',
+    )
+    .all(day)
   const cutoff = shiftDayKey(day, -(RANKING_DAYS - 1))
   const sessionRows = db.prepare(SESSION_SQL).all(cutoff, recentDays * 4)
   const projectRows = db.prepare(PROJECT_SQL).all(cutoff, recentDays * 4)
@@ -172,8 +183,8 @@ export function readStats(db: DatabaseSync, day: string, recentDays = 30): Stats
     today: dayStatsOf(todayRow),
     total: dayStatsOf(totalRow),
     producedChars: numberField(toRecord(producedRow) ?? {}, 'n'),
-    days: dayRows.map(row => ({ day: dayOf(row), ...dayStatsOf(row) })),
-    slots: slotRows.map(row => {
+    days: dayRows.map((row) => ({ day: dayOf(row), ...dayStatsOf(row) })),
+    slots: slotRows.map((row) => {
       const record = toRecord(row) ?? {}
       return {
         slot: numberField(record, 'slot'),
@@ -186,7 +197,7 @@ export function readStats(db: DatabaseSync, day: string, recentDays = 30): Stats
         switches: numberField(record, 'switches'),
       }
     }),
-    sessions: sessionRows.map(row => {
+    sessions: sessionRows.map((row) => {
       const record = toRecord(row) ?? {}
       return {
         sessionId: textOf(record, 'session_id'),
@@ -197,7 +208,7 @@ export function readStats(db: DatabaseSync, day: string, recentDays = 30): Stats
         lastAt: numberField(record, 'last_at'),
       }
     }),
-    projects: projectRows.map(row => {
+    projects: projectRows.map((row) => {
       const record = toRecord(row) ?? {}
       return {
         project: textOf(record, 'project'),

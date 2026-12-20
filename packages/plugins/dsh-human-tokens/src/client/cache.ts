@@ -50,16 +50,18 @@ function isInterval(value: unknown): boolean {
 
 function isProgress(value: unknown): value is BlockProgress {
   const intervals = fieldOf(value, 'intervals')
-  return typeof fieldOf(value, 'key') === 'string'
-    && typeof fieldOf(value, 'stateId') === 'string'
-    && typeof fieldOf(value, 'message') === 'string'
-    && typeof fieldOf(value, 'sessionId') === 'string'
-    && isFiniteNumber(fieldOf(value, 'chars'))
-    && isFiniteNumber(fieldOf(value, 'readChars'))
-    && isFiniteNumber(fieldOf(value, 'visibleMs'))
-    && isFiniteNumber(fieldOf(value, 'lastSeen'))
-    && Array.isArray(intervals)
-    && intervals.every(isInterval)
+  return (
+    typeof fieldOf(value, 'key') === 'string' &&
+    typeof fieldOf(value, 'stateId') === 'string' &&
+    typeof fieldOf(value, 'message') === 'string' &&
+    typeof fieldOf(value, 'sessionId') === 'string' &&
+    isFiniteNumber(fieldOf(value, 'chars')) &&
+    isFiniteNumber(fieldOf(value, 'readChars')) &&
+    isFiniteNumber(fieldOf(value, 'visibleMs')) &&
+    isFiniteNumber(fieldOf(value, 'lastSeen')) &&
+    Array.isArray(intervals) &&
+    intervals.every(isInterval)
+  )
 }
 
 /**
@@ -68,18 +70,23 @@ function isProgress(value: unknown): value is BlockProgress {
  */
 export function saveProgress(rows: readonly BlockProgress[]): void {
   try {
-    storage()?.setItem(STORAGE_KEY, JSON.stringify(rows.map(row => ({
-      key: row.key,
-      stateId: row.stateId,
-      message: row.message,
-      sessionId: row.sessionId,
-      chars: row.chars,
-      intervals: row.intervals,
-      readChars: row.readChars,
-      visibleMs: row.visibleMs,
-      visible: false,
-      lastSeen: row.lastSeen,
-    }))))
+    storage()?.setItem(
+      STORAGE_KEY,
+      JSON.stringify(
+        rows.map((row) => ({
+          key: row.key,
+          stateId: row.stateId,
+          message: row.message,
+          sessionId: row.sessionId,
+          chars: row.chars,
+          intervals: row.intervals,
+          readChars: row.readChars,
+          visibleMs: row.visibleMs,
+          visible: false,
+          lastSeen: row.lastSeen,
+        })),
+      ),
+    )
   } catch {
     // 配额不足时保留内存状态即可，下次还会再写。
   }

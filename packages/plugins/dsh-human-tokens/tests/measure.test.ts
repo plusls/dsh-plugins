@@ -1,19 +1,52 @@
 import { describe, expect, it } from 'vitest'
 import {
-  advanceBlock, attentionOf, blockUnits, canAdvance, countsAsReading, countsBlockUnit, countsSubtree,
-  DROP_MS, FORGET_AFTER_MS, hasProgressRoom, intervalsLength, mergeIntervals, messageKeyOf, MIN_VISIBLE_PX, poolWeightOf,
-  READ_SPEED, rowIdentity,
-  type BlockElement, type BlockProgress, type BlockSample, type Interval,
+  advanceBlock,
+  attentionOf,
+  blockUnits,
+  canAdvance,
+  countsAsReading,
+  countsBlockUnit,
+  countsSubtree,
+  DROP_MS,
+  FORGET_AFTER_MS,
+  hasProgressRoom,
+  intervalsLength,
+  mergeIntervals,
+  messageKeyOf,
+  MIN_VISIBLE_PX,
+  poolWeightOf,
+  READ_SPEED,
+  rowIdentity,
+  type BlockElement,
+  type BlockProgress,
+  type BlockSample,
+  type Interval,
 } from '../src/client/measure.ts'
 
 const FULL: Interval = { start: 0, end: 1 }
 
 function sample(key: string, chars: number, span: Interval = FULL, visiblePx = 400): BlockSample {
-  return { key, message: 'm1', sessionId: 's1', chars, span, visiblePx, visible: span.end > span.start }
+  return {
+    key,
+    message: 'm1',
+    sessionId: 's1',
+    chars,
+    span,
+    visiblePx,
+    visible: span.end > span.start,
+  }
 }
 
 function hidden(key: string, chars: number): BlockSample {
-  return { key, message: 'm1', sessionId: 's1', chars, span: { start: 0, end: 0 }, visiblePx: 0, visible: false }
+  return {
+    key,
+    message: 'm1',
+    sessionId: 's1',
+    chars,
+    span: { start: 0, end: 0 },
+    visiblePx: 0,
+    visible: false,
+  }
 }
 
 function tick(
@@ -23,11 +56,20 @@ function tick(
   attentionMs = 500,
   active = true,
 ): BlockProgress {
-  return advanceBlock(previous, next, now, { elapsedMs: 500, attentionMs: active ? attentionMs : 0, active })
+  return advanceBlock(previous, next, now, {
+    elapsedMs: 500,
+    attentionMs: active ? attentionMs : 0,
+    active,
+  })
 }
 
 /** 连续采样若干轮，用来跳过 DROP_MS 门槛。 */
-function run(previous: BlockProgress | undefined, next: BlockSample, rounds: number, start = 1000): BlockProgress {
+function run(
+  previous: BlockProgress | undefined,
+  next: BlockSample,
+  rounds: number,
+  start = 1000,
+): BlockProgress {
   let block = tick(previous, next, start)
   for (let index = 1; index < rounds; index += 1) block = tick(block, next, start + index * 500)
   return block
@@ -35,7 +77,11 @@ function run(previous: BlockProgress | undefined, next: BlockSample, rounds: num
 
 const EMPTY_RECT = { top: 0, bottom: 0, left: 0, right: 0, height: 0, width: 0 }
 
-function fakeElement(inner: { text: string; parent?: BlockElement | null; hasChild?: boolean }): BlockElement {
+function fakeElement(inner: {
+  text: string
+  parent?: BlockElement | null
+  hasChild?: boolean
+}): BlockElement {
   return {
     nodeType: 1,
     tagName: 'P',
@@ -54,7 +100,9 @@ function fakeElement(inner: { text: string; parent?: BlockElement | null; hasChi
 
 describe('mergeIntervals', () => {
   it('merges overlapping ranges', () => {
-    expect(mergeIntervals([{ start: 0, end: 0.3 }], { start: 0.2, end: 0.6 })).toEqual([{ start: 0, end: 0.6 }])
+    expect(mergeIntervals([{ start: 0, end: 0.3 }], { start: 0.2, end: 0.6 })).toEqual([
+      { start: 0, end: 0.6 },
+    ])
   })
 
   it('keeps disjoint ranges apart', () => {
@@ -66,11 +114,18 @@ describe('mergeIntervals', () => {
 
   it('clips to the block and ignores an empty span', () => {
     expect(mergeIntervals([], { start: -0.5, end: 1.5 })).toEqual([{ start: 0, end: 1 }])
-    expect(mergeIntervals([{ start: 0, end: 0.2 }], { start: 0.5, end: 0.5 })).toEqual([{ start: 0, end: 0.2 }])
+    expect(mergeIntervals([{ start: 0, end: 0.2 }], { start: 0.5, end: 0.5 })).toEqual([
+      { start: 0, end: 0.2 },
+    ])
   })
 
   it('measures the union length', () => {
-    expect(intervalsLength([{ start: 0, end: 0.3 }, { start: 0.5, end: 0.9 }])).toBeCloseTo(0.7)
+    expect(
+      intervalsLength([
+        { start: 0, end: 0.3 },
+        { start: 0.5, end: 0.9 },
+      ]),
+    ).toBeCloseTo(0.7)
   })
 })
 
@@ -108,8 +163,8 @@ describe('advanceBlock 推进', () => {
     expect(shareA + shareB).toBeCloseTo(500)
     const a2 = tick(a, sample('a', 500), 5000, shareA)
     const b2 = tick(b, sample('b', 500), 5000, shareB)
-    expect((a2.readChars - a.readChars) + (b2.readChars - b.readChars)).toBeCloseTo(READ_SPEED * 0.5)
-    expect(a2.readChars - a.readChars).toBeCloseTo(READ_SPEED * shareA / 1000)
+    expect(a2.readChars - a.readChars + (b2.readChars - b.readChars)).toBeCloseTo(READ_SPEED * 0.5)
+    expect(a2.readChars - a.readChars).toBeCloseTo((READ_SPEED * shareA) / 1000)
   })
 
   it('never advances past the accumulated coverage', () => {
@@ -257,7 +312,14 @@ describe('countsBlockUnit', () => {
 })
 
 describe('countsSubtree', () => {
-  const base = { ariaHidden: false, formula: false, hidden: false, closedDetails: false, table: false, cssHidden: false }
+  const base = {
+    ariaHidden: false,
+    formula: false,
+    hidden: false,
+    closedDetails: false,
+    table: false,
+    cssHidden: false,
+  }
 
   it('counts ordinary text', () => {
     expect(countsSubtree(base)).toBe(true)
@@ -292,18 +354,32 @@ describe('countsAsReading', () => {
 describe('rowIdentity', () => {
   it('prefers the flow key and reports the group', () => {
     const element = {
-      getAttribute: (name: string) => (name === 'data-chat-flow-key'
-        ? '["n1","reasoning"]'
-        : name === 'data-chat-node-key' ? 'n1'
-          : name === 'data-chat-flow-kind' ? 'assistant-step'
-            : name === 'data-chat-group-part' ? 'reasoning' : null),
+      getAttribute: (name: string) =>
+        name === 'data-chat-flow-key'
+          ? '["n1","reasoning"]'
+          : name === 'data-chat-node-key'
+            ? 'n1'
+            : name === 'data-chat-flow-kind'
+              ? 'assistant-step'
+              : name === 'data-chat-group-part'
+                ? 'reasoning'
+                : null,
     }
-    expect(rowIdentity(element)).toEqual({ key: '["n1","reasoning"]', kind: 'assistant-step', groupPart: 'reasoning' })
+    expect(rowIdentity(element)).toEqual({
+      key: '["n1","reasoning"]',
+      kind: 'assistant-step',
+      groupPart: 'reasoning',
+    })
   })
 
   it('falls back to the node key when no flow key is present', () => {
     const element = {
-      getAttribute: (name: string) => (name === 'data-chat-node-key' ? 'k1' : name === 'data-chat-flow-kind' ? 'assistant-step' : null),
+      getAttribute: (name: string) =>
+        name === 'data-chat-node-key'
+          ? 'k1'
+          : name === 'data-chat-flow-kind'
+            ? 'assistant-step'
+            : null,
     }
     expect(rowIdentity(element)).toEqual({ key: 'k1', kind: 'assistant-step', groupPart: null })
   })

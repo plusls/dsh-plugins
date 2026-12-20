@@ -92,11 +92,19 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
     setSelected('')
     setCandidates({ status: 'loading', items: [] })
     try {
-      const response = await fetch(PROVIDERS_REQUEST_PATH, { headers: { accept: 'application/json' }, cache: 'no-store' })
+      const response = await fetch(PROVIDERS_REQUEST_PATH, {
+        headers: { accept: 'application/json' },
+        cache: 'no-store',
+      })
       const payload: unknown = await response.json()
       if (!response.ok) {
-        const detail = typeof payload === 'object' && payload !== null && 'error' in payload
-          && typeof payload.error === 'string' ? payload.error : 'HTTP ' + String(response.status)
+        const detail =
+          typeof payload === 'object' &&
+          payload !== null &&
+          'error' in payload &&
+          typeof payload.error === 'string'
+            ? payload.error
+            : 'HTTP ' + String(response.status)
         throw new Error(detail)
       }
       setCandidates({ status: 'ready', items: parseProvidersResponse(payload) })
@@ -109,21 +117,27 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
     }
   }, [])
 
-  useEffect(() => { void loadCandidates() }, [loadCandidates])
+  useEffect(() => {
+    void loadCandidates()
+  }, [loadCandidates])
 
   const save = async (nextBaseUrl: string, nextKeyRef: string): Promise<void> => {
     if (snapshot.status !== 'ready' || !snapshot.writable) return
     const trimmedBase = nextBaseUrl.trim()
     const trimmedRef = nextKeyRef.trim()
-    if (!isBaseUrlSetting(trimmedBase) || (trimmedRef !== '' && !isCredentialRefName(trimmedRef))) return
+    if (!isBaseUrlSetting(trimmedBase) || (trimmedRef !== '' && !isCredentialRefName(trimmedRef)))
+      return
     setBusy(true)
     setMessage(undefined)
     const nextBase = normalizedBase(trimmedBase)
     try {
-      const accepted = await form.mutate([
-        { op: 'set', path: ['baseUrl'], value: nextBase },
-        { op: 'set', path: ['apiKeyRef'], value: trimmedRef },
-      ], snapshot.revision)
+      const accepted = await form.mutate(
+        [
+          { op: 'set', path: ['baseUrl'], value: nextBase },
+          { op: 'set', path: ['apiKeyRef'], value: trimmedRef },
+        ],
+        snapshot.revision,
+      )
       if (accepted) {
         setBaseUrl(nextBase)
         setKeyRef(trimmedRef)
@@ -168,44 +182,75 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
         <h3 style={{ fontSize: '14px', margin: '0 0 6px' }}>{t('title')}</h3>
         <p style={muted()}>{t('intro')}</p>
       </div>
-      <div style={{ ...stack(), gap: '8px', padding: '10px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.25))' }}>
+      <div
+        style={{
+          ...stack(),
+          gap: '8px',
+          padding: '10px',
+          borderRadius: '8px',
+          border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.25))',
+        }}
+      >
         <strong style={{ fontSize: '13px' }}>{t('importTitle')}</strong>
         {candidates.status === 'loading' ? <p style={muted()}>{t('loadingProviders')}</p> : null}
-        {candidates.status === 'error'
-          ? (
-              <p style={{ ...muted(), color: DANGER }}>
-                {t('loadFailed')}：{candidates.error}
-                <button type="button" style={{ marginInlineStart: '8px' }} onClick={() => { void loadCandidates() }}>{t('retry')}</button>
-              </p>
-            )
-          : null}
-        {candidates.status === 'ready' && candidates.items.length === 0
-          ? <p style={muted()}>{t('noProviders')}</p>
-          : null}
-        {candidates.status === 'ready' && candidates.items.length > 0
-          ? (
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <select
-                  style={{ ...control(), minWidth: '220px', flex: '1' }}
-                  value={selected}
-                  disabled={disabled}
-                  onChange={(event) => { setSelected(event.target.value) }}
-                >
-                  <option value="">{t('chooseProvider')}</option>
-                  {candidates.items.map((candidate, index) => (
-                    <option key={String(index)} value={String(index)}>{candidateLabel(candidate)}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={disabled || selected === ''}
-                  onClick={importCandidate}
-                  style={{ padding: '6px 12px', borderRadius: '6px', cursor: disabled || selected === '' ? 'default' : 'pointer' }}
-                >{t('importAndSave')}</button>
-                <button type="button" disabled={disabled} onClick={() => { void loadCandidates() }} style={{ padding: '6px 12px', borderRadius: '6px' }}>{t('refreshList')}</button>
-              </div>
-            )
-          : null}
+        {candidates.status === 'error' ? (
+          <p style={{ ...muted(), color: DANGER }}>
+            {t('loadFailed')}：{candidates.error}
+            <button
+              type="button"
+              style={{ marginInlineStart: '8px' }}
+              onClick={() => {
+                void loadCandidates()
+              }}
+            >
+              {t('retry')}
+            </button>
+          </p>
+        ) : null}
+        {candidates.status === 'ready' && candidates.items.length === 0 ? (
+          <p style={muted()}>{t('noProviders')}</p>
+        ) : null}
+        {candidates.status === 'ready' && candidates.items.length > 0 ? (
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <select
+              style={{ ...control(), minWidth: '220px', flex: '1' }}
+              value={selected}
+              disabled={disabled}
+              onChange={(event) => {
+                setSelected(event.target.value)
+              }}
+            >
+              <option value="">{t('chooseProvider')}</option>
+              {candidates.items.map((candidate, index) => (
+                <option key={String(index)} value={String(index)}>
+                  {candidateLabel(candidate)}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={disabled || selected === ''}
+              onClick={importCandidate}
+              style={{
+                padding: '6px 12px',
+                borderRadius: '6px',
+                cursor: disabled || selected === '' ? 'default' : 'pointer',
+              }}
+            >
+              {t('importAndSave')}
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => {
+                void loadCandidates()
+              }}
+              style={{ padding: '6px 12px', borderRadius: '6px' }}
+            >
+              {t('refreshList')}
+            </button>
+          </div>
+        ) : null}
       </div>
       <label style={field()}>
         <span>{t('baseUrl')}</span>
@@ -216,7 +261,7 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
           placeholder={t('basePlaceholder')}
           onChange={(event) => {
             setBaseUrl(event.target.value)
-            setDirty(current => ({ ...current, baseUrl: true }))
+            setDirty((current) => ({ ...current, baseUrl: true }))
           }}
         />
         {invalidBase ? <p style={{ ...muted(), color: DANGER }}>{t('invalidBase')}</p> : null}
@@ -230,7 +275,7 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
           placeholder={t('keyPlaceholder')}
           onChange={(event) => {
             setKeyRef(event.target.value)
-            setDirty(current => ({ ...current, apiKeyRef: true }))
+            setDirty((current) => ({ ...current, apiKeyRef: true }))
           }}
         />
         {invalidRef ? <p style={{ ...muted(), color: DANGER }}>{t('invalidKey')}</p> : null}
@@ -240,9 +285,17 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
         <button
           type="button"
           disabled={saveDisabled}
-          onClick={() => { void save(baseUrl, keyRef) }}
-          style={{ padding: '6px 12px', borderRadius: '6px', cursor: saveDisabled ? 'default' : 'pointer' }}
-        >{busy ? t('saving') : t('save')}</button>
+          onClick={() => {
+            void save(baseUrl, keyRef)
+          }}
+          style={{
+            padding: '6px 12px',
+            borderRadius: '6px',
+            cursor: saveDisabled ? 'default' : 'pointer',
+          }}
+        >
+          {busy ? t('saving') : t('save')}
+        </button>
         <button
           type="button"
           disabled={disabled}
@@ -253,9 +306,13 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
             void save('', '')
           }}
           style={{ padding: '6px 12px', borderRadius: '6px' }}
-        >{t('clear')}</button>
+        >
+          {t('clear')}
+        </button>
         {message === 'saved' ? <span style={muted()}>{t('saved')}</span> : null}
-        {message === 'failed' ? <span style={{ ...muted(), color: DANGER }}>{t('failed')}</span> : null}
+        {message === 'failed' ? (
+          <span style={{ ...muted(), color: DANGER }}>{t('failed')}</span>
+        ) : null}
       </div>
     </section>
   )

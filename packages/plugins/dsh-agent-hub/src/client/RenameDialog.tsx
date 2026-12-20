@@ -41,25 +41,57 @@ export function RenameDialog(props: RenameDialogProps): ReactNode {
       closeLabel={t('close')}
       onClose={onClose}
       closeDisabled={action.busy}
-      footer={<>
-        <Button variant='outline' size='sm' disabled={action.busy} onClick={close}>{t('cancel')}</Button>
-        <Button variant='outline' size='sm' type='submit' form={formId} disabled={action.busy}>{t('save')}</Button>
-        {actionLabel === undefined || runAction === undefined ? null : (
-          <Button variant='outline' size='sm' disabled={action.busy} onClick={() => { void runAction() }}>
-            {actionLabel}
+      footer={
+        <>
+          <Button variant="outline" size="sm" disabled={action.busy} onClick={close}>
+            {t('cancel')}
           </Button>
-        )}
-      </>}
+          <Button variant="outline" size="sm" type="submit" form={formId} disabled={action.busy}>
+            {t('save')}
+          </Button>
+          {actionLabel === undefined || runAction === undefined ? null : (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={action.busy}
+              onClick={() => {
+                void runAction()
+              }}
+            >
+              {actionLabel}
+            </Button>
+          )}
+        </>
+      }
     >
-      <form id={formId} className='ahb-dialogForm'
-        onSubmit={(event) => { event.preventDefault(); void submit() }}>
-        <label className='ahb-dialogField'>
+      <form
+        id={formId}
+        className="ahb-dialogForm"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void submit()
+        }}
+      >
+        <label className="ahb-dialogField">
           <span>{fieldLabel}</span>
-          <Input ref={inputRef} className='ahb-dialogInput' type='text' value={draft}
-            disabled={action.busy} aria-label={fieldLabel}
-            onChange={(event) => { setDraft(event.currentTarget.value); action.clearError() }} />
+          <Input
+            ref={inputRef}
+            className="ahb-dialogInput"
+            type="text"
+            value={draft}
+            disabled={action.busy}
+            aria-label={fieldLabel}
+            onChange={(event) => {
+              setDraft(event.currentTarget.value)
+              action.clearError()
+            }}
+          />
         </label>
-        {action.error === undefined ? null : <p className='ahb-error' role='alert'>{action.error}</p>}
+        {action.error === undefined ? null : (
+          <p className="ahb-error" role="alert">
+            {action.error}
+          </p>
+        )}
       </form>
     </Dialog>
   )

@@ -35,7 +35,12 @@ import { AdapterRegistry, type AdapterView } from './adapter-registry.ts'
 import { CheckoutManager, type CheckoutListFilter } from './checkout-manager.ts'
 import { LiveAgentPublisher } from './live-agent-publisher.ts'
 import { SessionLifecycle } from './session-lifecycle.ts'
-import { SessionOperations, type AgentListFilter, type AgentSnapshot, type SessionSnapshot } from './session-operations.ts'
+import {
+  SessionOperations,
+  type AgentListFilter,
+  type AgentSnapshot,
+  type SessionSnapshot,
+} from './session-operations.ts'
 import { registerArchiveHooks } from './archive-hooks.ts'
 import { isAdapterSessionRouting } from './session-identity.ts'
 import { hasOpenForgeWorktreeRequest, openForgeWorktreeRequestOf } from './records.ts'
@@ -92,7 +97,22 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export class AgentHubService extends Service implements AgentHubServiceContract {
-  static inject = ['agents', 'sessions', 'sessionData', 'sessionPersistence', 'sessionQuery', 'workspaceRegistry', 'systemPrompt', 'tools', 'storageDomain', 'llm', 'attachments', 'commands', 'userQuestions', 'approval']
+  static inject = [
+    'agents',
+    'sessions',
+    'sessionData',
+    'sessionPersistence',
+    'sessionQuery',
+    'workspaceRegistry',
+    'systemPrompt',
+    'tools',
+    'storageDomain',
+    'llm',
+    'attachments',
+    'commands',
+    'userQuestions',
+    'approval',
+  ]
 
   private readonly host: { readonly ctx: Context }
   private readonly adapters: AdapterRegistry
@@ -112,7 +132,12 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
 
   protected async [Service.init](): Promise<void> {
     const domain: HubDomain = await this.host.ctx.storageDomain.open(hubDomainSpec)
-    this.host.ctx.effect(() => async () => { await domain.close() }, 'agentHub.domain')
+    this.host.ctx.effect(
+      () => async () => {
+        await domain.close()
+      },
+      'agentHub.domain',
+    )
     const relations = new HubRelations(domain)
     await relations.migrate()
     this.relations = relations
@@ -122,7 +147,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
       ctx: this.host.ctx,
       relations,
       drafts: this.drafts,
-      findLiveHubAgent: sessionId => publisher.hubAgent(sessionId),
+      findLiveHubAgent: (sessionId) => publisher.hubAgent(sessionId),
     })
     publisher = new LiveAgentPublisher({
       ctx: this.host.ctx,
@@ -146,7 +171,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
       resume: async (sessionId, signal) => {
         await lifecycle.resumeFromRegistry({
           resumeSessionId: sessionId,
-          ...signal === undefined ? {} : { signal },
+          ...(signal === undefined ? {} : { signal }),
         })
       },
     })
@@ -154,9 +179,10 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     this.checkouts = checkouts
     this.lifecycle = lifecycle
     this.operations = operations
-    const isAdapterSession = (sessionId: string): boolean => isAdapterSessionRouting(relations, sessionId, {
-      live: publisher.hubAgent(brandString<SessionId>(sessionId)) !== undefined,
-    })
+    const isAdapterSession = (sessionId: string): boolean =>
+      isAdapterSessionRouting(relations, sessionId, {
+        live: publisher.hubAgent(brandString<SessionId>(sessionId)) !== undefined,
+      })
     // 启动恢复期间先缓存 turn/start 事件，待独占清理完成后补扫，避免漏建或抢占。
     const bufferedTurnStarts: Session[] = []
     let startupReady = false
@@ -195,20 +221,35 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
       if (publisher.hubAgent(agent.id) !== undefined) return
       const sessionId = String(agent.id)
       const draft = checkouts?.draftSession(sessionId)
-      if (draft === undefined || draft.runtime.kind !== 'dsh' || draft.target.kind !== 'existing-checkout') return
+      if (
+        draft === undefined ||
+        draft.runtime.kind !== 'dsh' ||
+        draft.target.kind !== 'existing-checkout'
+      )
+        return
       if (message.source.kind !== 'user') return
       if (hasOpenForgeWorktreeRequest(agent.session.snapshotEvents())) return
       // DSH 在 turn/start 后立即认领输入并组装首个请求，目录切换必须先完成，不能等 pre-step。
       try {
-        void agent.runMaintenance(async () => {
-          await checkouts?.completeDraftOnTurnStart(sessionId, agent.session)
-        }).catch((error: unknown) => {
-          this.host.ctx.logger.warn('agentHub: failed to prepare native draft session ' + sessionId + ': '
-            + (error instanceof Error ? error.message : String(error)))
-        })
+        void agent
+          .runMaintenance(async () => {
+            await checkouts?.completeDraftOnTurnStart(sessionId, agent.session)
+          })
+          .catch((error: unknown) => {
+            this.host.ctx.logger.warn(
+              'agentHub: failed to prepare native draft session ' +
+                sessionId +
+                ': ' +
+                (error instanceof Error ? error.message : String(error)),
+            )
+          })
       } catch (error: unknown) {
-        this.host.ctx.logger.warn('agentHub: failed to schedule native draft preparation ' + sessionId + ': '
-          + (error instanceof Error ? error.message : String(error)))
+        this.host.ctx.logger.warn(
+          'agentHub: failed to schedule native draft preparation ' +
+            sessionId +
+            ': ' +
+            (error instanceof Error ? error.message : String(error)),
+        )
       }
     })
     // 先归档未提交残留并收编可信原生会话，再清理空组与孤立数据。
@@ -218,12 +259,19 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     for (const session of bufferedTurnStarts) checkouts.handleTurnStart(session)
     bufferedTurnStarts.length = 0
     this.restorePatches = installRegistryBridge(this.host.ctx, {
-      resume: async options => await lifecycle.resumeFromRegistry(options),
+      resume: async (options) => await lifecycle.resumeFromRegistry(options),
       createFromData: async (data, options) => await lifecycle.createFromData(data, options),
       isAdapterSession,
     })
-    this.host.ctx.effect(() => () => { this.restorePatches?.() }, 'agentHub.registryPatches')
-    const emitStateChanged = (): void => { this.host.ctx.emit('agent-hub/state-changed') }
+    this.host.ctx.effect(
+      () => () => {
+        this.restorePatches?.()
+      },
+      'agentHub.registryPatches',
+    )
+    const emitStateChanged = (): void => {
+      this.host.ctx.emit('agent-hub/state-changed')
+    }
     this.host.ctx.on('agent-hub/adapters-changed', emitStateChanged)
     this.host.ctx.on('agent-hub/agents-changed', emitStateChanged)
     this.host.ctx.on('workspace/session-archived', ({ sessionId }) => {
@@ -234,12 +282,14 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     this.host.ctx.inject(['sessionController'], (sessionCtx) => {
       sessionCtx.effect(() => {
         const restoreFork = installSessionForkBridge(sessionCtx, {
-          forkHubSession: request => lifecycle.forkFromNativeSession(request),
-          bindForkedSession: (sourceSessionId, childSessionId) => checkouts.bindForkedSession(sourceSessionId, childSessionId),
+          forkHubSession: (request) => lifecycle.forkFromNativeSession(request),
+          bindForkedSession: (sourceSessionId, childSessionId) =>
+            checkouts.bindForkedSession(sourceSessionId, childSessionId),
           isAdapterSession,
         })
         const restorePrompt = installSessionPromptBridge(sessionCtx, {
-          intercept: async (request, signal, principal) => await this.handleDraftPrompt(request, signal, principal),
+          intercept: async (request, signal, principal) =>
+            await this.handleDraftPrompt(request, signal, principal),
         })
         return () => {
           restorePrompt()
@@ -255,14 +305,24 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
       }, 'agentHub.workspaceArchiveBridge')
     })
     this.host.ctx.inject(['commands'], (scope) => {
-      scope.effect(() => installHostAdapterCommandFilter(scope, {
-        isAdapterRuntime: sessionId => isAdapterSession(sessionId)
-          || this.drafts.get(sessionId)?.runtime.kind === 'adapter',
-        ownsAdapterCommand: (sessionId, name) =>
-          publisher.hubAgent(brandString<SessionId>(sessionId))?.ownsAdapterCommand(name) === true,
-      }), 'agentHub.adapterCommandFilter')
+      scope.effect(
+        () =>
+          installHostAdapterCommandFilter(scope, {
+            isAdapterRuntime: (sessionId) =>
+              isAdapterSession(sessionId) || this.drafts.get(sessionId)?.runtime.kind === 'adapter',
+            ownsAdapterCommand: (sessionId, name) =>
+              publisher.hubAgent(brandString<SessionId>(sessionId))?.ownsAdapterCommand(name) ===
+              true,
+          }),
+        'agentHub.adapterCommandFilter',
+      )
     })
-    this.host.ctx.effect(() => async () => { await publisher.disposeAll() }, 'agentHub.lifecycle')
+    this.host.ctx.effect(
+      () => async () => {
+        await publisher.disposeAll()
+      },
+      'agentHub.lifecycle',
+    )
     registerArchiveHooks({
       ctx: this.host.ctx,
       adapters: this.adapters,
@@ -296,11 +356,12 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
   async registerAdapter(adapter: HarnessAdapter): Promise<() => Promise<void>> {
     const unregister = await this.adapters.register(adapter)
     let released: Promise<void> | undefined
-    return () => released ??= (async () => {
-      unregister()
-      await this.publisher?.releaseAdapter(adapter)
-      this.host.ctx.emit('agent-hub/state-changed')
-    })()
+    return () =>
+      (released ??= (async () => {
+        unregister()
+        await this.publisher?.releaseAdapter(adapter)
+        this.host.ctx.emit('agent-hub/state-changed')
+      })())
   }
 
   listAdapters(): readonly HarnessAdapter[] {
@@ -358,7 +419,10 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     return this.requireOperations().configureAgentState(sessionId, changes)
   }
 
-  selectModel(sessionId: string, selection: { model: string; reasoningEffort?: string }): Promise<HubSessionState> {
+  selectModel(
+    sessionId: string,
+    selection: { model: string; reasoningEffort?: string },
+  ): Promise<HubSessionState> {
     return this.requireOperations().selectModel(sessionId, selection)
   }
 
@@ -403,11 +467,12 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
   listRelations() {
     const relations = this.relations
     return {
-      births: relations?.listBirths().map(({ childSessionId, record }) => ({
-        childSessionId,
-        creatorSessionId: record.creatorSessionId,
-        createdAt: record.createdAt,
-      })) ?? [],
+      births:
+        relations?.listBirths().map(({ childSessionId, record }) => ({
+          childSessionId,
+          creatorSessionId: record.creatorSessionId,
+          createdAt: record.createdAt,
+        })) ?? [],
       dependencies: [...(relations?.listDependencies() ?? [])],
     }
   }
@@ -452,9 +517,14 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     return this.requireCheckouts().setDraftCheckoutTitle(sessionId, title)
   }
 
-  private draftCatalogTarget(target: HubDraftSessionTarget): import('../shared/schema/hub.ts').HubTargetLocation {
-    if (target.kind === 'existing-checkout') return { kind: 'checkout', checkoutId: target.checkoutId }
-    const workspace = this.workspaces()?.list().find(candidate => candidate.id === target.workspaceId)
+  private draftCatalogTarget(
+    target: HubDraftSessionTarget,
+  ): import('../shared/schema/hub.ts').HubTargetLocation {
+    if (target.kind === 'existing-checkout')
+      return { kind: 'checkout', checkoutId: target.checkoutId }
+    const workspace = this.workspaces()
+      ?.list()
+      .find((candidate) => candidate.id === target.workspaceId)
     if (workspace === undefined) throw new TypeError('unknown workspace ' + target.workspaceId)
     return { kind: 'new-checkout', cwd: workspace.path }
   }
@@ -471,9 +541,9 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
       adapterId,
       target: this.draftCatalogTarget(target),
       config,
-      ...model === undefined ? {} : { model },
-      ...reasoningEffort === undefined ? {} : { reasoningEffort },
-      ...signal === undefined ? {} : { signal },
+      ...(model === undefined ? {} : { model }),
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      ...(signal === undefined ? {} : { signal }),
     })
   }
 
@@ -492,8 +562,11 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
       }
       const entry = this.adapters.require(runtime.adapterId)
       await this.adapters.assertAvailable(entry)
-      const info = await this.describeAdapterDraftCatalog(current.target, runtime.adapterId, { mode: null })
-      if (this.drafts.get(sessionId) !== current) throw new Error('draft session was removed or replaced: ' + sessionId)
+      const info = await this.describeAdapterDraftCatalog(current.target, runtime.adapterId, {
+        mode: null,
+      })
+      if (this.drafts.get(sessionId) !== current)
+        throw new Error('draft session was removed or replaced: ' + sessionId)
       const next: DraftSessionRecord = { target: current.target, runtime, config: info.config }
       if (this.drafts.set(sessionId, next)) this.host.ctx.emit('agent-hub/state-changed')
       return { sessionId, ...next }
@@ -513,23 +586,26 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     return await this.drafts.serialize('session:' + sessionId, async () => {
       const current = this.drafts.get(sessionId)
       if (current === undefined) throw new Error('draft session does not exist: ' + sessionId)
-      if (current.runtime.kind !== 'adapter') throw new Error('draft runtime is not an adapter: ' + sessionId)
+      if (current.runtime.kind !== 'adapter')
+        throw new Error('draft runtime is not an adapter: ' + sessionId)
       const model = changes.model ?? current.config?.model
-      const reasoningEffort = changes.reasoningEffort
-        ?? (changes.model === undefined ? current.config?.reasoningEffort ?? undefined : undefined)
-      const mode = changes.mode === undefined ? current.config?.mode ?? null : changes.mode
+      const reasoningEffort =
+        changes.reasoningEffort ??
+        (changes.model === undefined ? (current.config?.reasoningEffort ?? undefined) : undefined)
+      const mode = changes.mode === undefined ? (current.config?.mode ?? null) : changes.mode
       const providerOptions = changes.providerOptions ?? current.config?.providerOptions
       const info = await this.describeAdapterDraftCatalog(
         current.target,
         current.runtime.adapterId,
         {
           mode,
-          ...providerOptions === undefined ? {} : { providerOptions },
+          ...(providerOptions === undefined ? {} : { providerOptions }),
         },
         model,
         reasoningEffort,
       )
-      if (this.drafts.get(sessionId) !== current) throw new Error('draft session was removed or replaced: ' + sessionId)
+      if (this.drafts.get(sessionId) !== current)
+        throw new Error('draft session was removed or replaced: ' + sessionId)
       const next: DraftSessionRecord = { ...current, config: info.config }
       if (this.drafts.set(sessionId, next)) this.host.ctx.emit('agent-hub/state-changed')
       return { sessionId, runtime: next.runtime, target: next.target, config: next.config }
@@ -542,16 +618,18 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
   ): Promise<HarnessCatalogInfo> {
     const current = this.drafts.get(sessionId)
     if (current === undefined) throw new Error('draft session does not exist: ' + sessionId)
-    if (current.runtime.kind !== 'adapter') throw new Error('draft runtime is not an adapter: ' + sessionId)
+    if (current.runtime.kind !== 'adapter')
+      throw new Error('draft runtime is not an adapter: ' + sessionId)
     const model = options.model ?? current.config?.model
-    const reasoningEffort = options.reasoningEffort
-      ?? (options.model === undefined ? current.config?.reasoningEffort ?? undefined : undefined)
+    const reasoningEffort =
+      options.reasoningEffort ??
+      (options.model === undefined ? (current.config?.reasoningEffort ?? undefined) : undefined)
     const mode = current.config?.mode ?? null
     const providerOptions = current.config?.providerOptions
     return await this.describeAdapterDraftCatalog(
       current.target,
       current.runtime.adapterId,
-      { mode, ...providerOptions === undefined ? {} : { providerOptions } },
+      { mode, ...(providerOptions === undefined ? {} : { providerOptions }) },
       model,
       reasoningEffort,
     )
@@ -587,18 +665,24 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
           type: 'image',
           mediaType: this.imageMediaTypeOf(part.mediaType),
           data: part.data,
-          ...part.name === undefined ? {} : { name: part.name },
+          ...(part.name === undefined ? {} : { name: part.name }),
         })
         continue
       }
       const staged = uploads?.resolve(agent, part.receiptId)
       if (staged === undefined) throw new Error('File was not uploaded for this session.')
       if (staged.type === 'file') parts.push({ type: 'file', attachment: staged.attachment })
-      else parts.push({ type: 'image', attachment: staged.attachment, encodedBytes: staged.encodedBytes })
+      else
+        parts.push({
+          type: 'image',
+          attachment: staged.attachment,
+          encodedBytes: staged.encodedBytes,
+        })
     }
     // 上传图片在 DSH 线上也以 file receipt 传输，能力校验必须按解析后的真实内容类型进行。
     for (const part of parts) {
-      if (!inputs.includes(part.type)) throw new Error('adapter does not accept ' + part.type + ' input')
+      if (!inputs.includes(part.type))
+        throw new Error('adapter does not accept ' + part.type + ' input')
     }
     signal.throwIfAborted()
     const admitted = await this.host.ctx.attachments.admitPromptContent(parts)
@@ -623,29 +707,41 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
       if (current.runtime.kind !== 'adapter') return undefined
       const placeholderId = brandString<SessionId>(sessionId)
       const agent = this.host.ctx.agents.get(placeholderId)
-      if (agent === undefined) throw new Error('draft placeholder session is unavailable: ' + sessionId)
+      if (agent === undefined)
+        throw new Error('draft placeholder session is unavailable: ' + sessionId)
       const entry = this.adapters.require(current.runtime.adapterId)
       await this.adapters.assertAvailable(entry)
-      if (!request.content.some(part => part.type !== 'text' || part.text.trim().length > 0)) {
+      if (!request.content.some((part) => part.type !== 'text' || part.text.trim().length > 0)) {
         throw new Error('prompt content must include non-whitespace text or an attachment')
       }
-      const clientTimeZone = request.clientTimeZone === undefined
-        ? undefined
-        : canonicalClientTimeZone(request.clientTimeZone)
+      const clientTimeZone =
+        request.clientTimeZone === undefined
+          ? undefined
+          : canonicalClientTimeZone(request.clientTimeZone)
       if (request.clientTimeZone !== undefined && clientTimeZone === undefined) {
         throw new TypeError('clientTimeZone must be UTC or a valid IANA Area/Location name')
       }
       const uploads = this.draftFileUploads()
-      const receiptIds = request.content.flatMap(part => part.type === 'file' ? [part.receiptId] : [])
+      const receiptIds = request.content.flatMap((part) =>
+        part.type === 'file' ? [part.receiptId] : [],
+      )
       const binding = uploads?.bindPrompt(agent, receiptIds, request.requestId)
       try {
-        const content = await this.admitDraftPromptContent(agent, request, signal, entry.info.capabilities.inputs)
-        const config = current.config ?? (await this.describeAdapterDraftCatalog(
-          current.target,
-          current.runtime.adapterId,
-          { mode: null },
-        )).config
-        if (this.drafts.get(sessionId) !== current) throw new Error('draft session was removed or replaced: ' + sessionId)
+        const content = await this.admitDraftPromptContent(
+          agent,
+          request,
+          signal,
+          entry.info.capabilities.inputs,
+        )
+        const config =
+          current.config ??
+          (
+            await this.describeAdapterDraftCatalog(current.target, current.runtime.adapterId, {
+              mode: null,
+            })
+          ).config
+        if (this.drafts.get(sessionId) !== current)
+          throw new Error('draft session was removed or replaced: ' + sessionId)
         const events = agent.session.snapshotEvents()
         const title = titleOfEvents(events)
         const forgeRequest = openForgeWorktreeRequestOf(events)
@@ -661,8 +757,8 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
           config,
           content,
           source,
-          ...title === null ? {} : { title },
-          ...forgeRequest === undefined ? {} : { forgeRequest },
+          ...(title === null ? {} : { title }),
+          ...(forgeRequest === undefined ? {} : { forgeRequest }),
           signal,
         })
         binding?.commit()
@@ -694,7 +790,8 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     signal: AbortSignal,
   ): Promise<{ readonly accepted: true; readonly sessionId: string }> {
     const sessionId = await this.commitDraftAdapterPrompt(request, signal, undefined)
-    if (sessionId === undefined) throw new Error('draft session is not an adapter draft: ' + String(request.sessionId))
+    if (sessionId === undefined)
+      throw new Error('draft session is not an adapter draft: ' + String(request.sessionId))
     return { accepted: true as const, sessionId }
   }
 
@@ -702,17 +799,20 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     const relations = this.requireRelations()
     const sessionAdapters = new Map<string, import('../shared/schema/hub.ts').HubSessionAdapter>()
     for (const entry of relations.listAdapterSessions()) sessionAdapters.set(entry.sessionId, entry)
-    for (const entry of this.publisher?.listUnboundAdapterSessions() ?? []) sessionAdapters.set(entry.sessionId, entry)
+    for (const entry of this.publisher?.listUnboundAdapterSessions() ?? [])
+      sessionAdapters.set(entry.sessionId, entry)
     return {
       adapters: this.adapters.cachedViews(),
       agents: this.listAgents(),
-      sessionAdapters: [...sessionAdapters.values()].toSorted((left, right) => left.sessionId.localeCompare(right.sessionId)),
+      sessionAdapters: [...sessionAdapters.values()].toSorted((left, right) =>
+        left.sessionId.localeCompare(right.sessionId),
+      ),
       relations: this.listRelations(),
-      checkouts: this.listCheckouts().map(record => ({
+      checkouts: this.listCheckouts().map((record) => ({
         ...record,
         sessionIds: relations.sessionIdsOfCheckout(record.id),
       })),
-      workspaces: (this.workspaces()?.list() ?? []).map(workspace => ({
+      workspaces: (this.workspaces()?.list() ?? []).map((workspace) => ({
         id: workspace.id,
         path: workspace.path,
         title: workspace.title,

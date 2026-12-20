@@ -7,9 +7,12 @@ import type { HubLocaleKey } from './locales.ts'
 
 export function pendingKindLabel(kind: string): HubLocaleKey {
   switch (kind) {
-    case 'approval': return 'waitingApproval'
-    case 'plan-review': return 'planReview'
-    default: return 'waitingAnswer'
+    case 'approval':
+      return 'waitingApproval'
+    case 'plan-review':
+      return 'planReview'
+    default:
+      return 'waitingAnswer'
   }
 }
 
@@ -36,7 +39,8 @@ export function sessionStateOf(props: SessionMarkProps): SessionStateView {
     return { state: 'warning', label: t(pendingKindLabel(pendingInteraction)) }
   }
   if (running) return { state: 'ongoing', label: t('running') }
-  if (unread) return { state: failed ? 'error' : 'done', label: t(failed ? 'unreadFailed' : 'unread') }
+  if (unread)
+    return { state: failed ? 'error' : 'done', label: t(failed ? 'unreadFailed' : 'unread') }
   if (cold === true) return { state: 'idle', label: t('cold') }
   return { state: 'idle', label: t('idle') }
 }
@@ -47,13 +51,17 @@ export function SessionMark(props: SessionMarkProps): ReactNode {
   return (
     <>
       {view.state === 'idle' && props.cold !== true ? null : <StateDot state={view.state} />}
-      <span className='ahb-hubVisuallyHidden'>{view.label}</span>
+      <span className="ahb-hubVisuallyHidden">{view.label}</span>
     </>
   )
 }
 
 /** 行尾相对时间；没有 update 时省略。 */
-export function sessionTimeLabel(updatedAt: number, now: number, t: TranslateNS<'agentHub'>): string {
+export function sessionTimeLabel(
+  updatedAt: number,
+  now: number,
+  t: TranslateNS<'agentHub'>,
+): string {
   const { unit, n } = relativeTime(updatedAt, now)
   const keys = {
     now: 'timeNow',

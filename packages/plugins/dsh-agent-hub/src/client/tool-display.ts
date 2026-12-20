@@ -60,7 +60,9 @@ function summaryOf(call: ExternalToolCall): string {
     case 'file_search':
       return call.data.pattern + (call.data.path === null ? '' : ' · ' + call.data.path)
     case 'content_search': {
-      const location = [call.data.path, call.data.glob].filter((value): value is string => value !== null)
+      const location = [call.data.path, call.data.glob].filter(
+        (value): value is string => value !== null,
+      )
       return call.data.query + (location.length === 0 ? '' : ' · ' + location.join(' · '))
     }
     case 'web_search':
@@ -88,13 +90,15 @@ function inputTextOf(call: ExternalToolCall): string | null {
       return call.data.path === null ? null : JSON.stringify({ path: call.data.path }, null, 2)
     case 'content_search': {
       const extra = {
-        ...call.data.path === null ? {} : { path: call.data.path },
-        ...call.data.glob === null ? {} : { glob: call.data.glob },
+        ...(call.data.path === null ? {} : { path: call.data.path }),
+        ...(call.data.glob === null ? {} : { glob: call.data.glob }),
       }
       return Object.keys(extra).length === 0 ? null : JSON.stringify(extra, null, 2)
     }
     case 'fetch':
-      return call.data.prompt === null ? null : JSON.stringify({ prompt: call.data.prompt }, null, 2)
+      return call.data.prompt === null
+        ? null
+        : JSON.stringify({ prompt: call.data.prompt }, null, 2)
     case 'adapter_custom':
       return call.data === null ? null : JSON.stringify(call.data, null, 2)
     default:
@@ -120,9 +124,7 @@ function terminalOf(view: ExternalToolView): ExternalToolDisplayModel['terminal'
   return {
     command: call.data.command,
     cwd: call.data.cwd,
-    exitCode: view.result?.kind === 'shell'
-      ? view.result.data.exitCode ?? undefined
-      : undefined,
+    exitCode: view.result?.kind === 'shell' ? (view.result.data.exitCode ?? undefined) : undefined,
   }
 }
 
@@ -130,9 +132,14 @@ export function externalToolDisplayModel(view: ExternalToolView): ExternalToolDi
   const call = view.call
   const outcome = view.result?.outcome ?? null
   const status: ExternalToolStatus = outcome === null ? 'running' : outcome.status
-  const state: ExternalToolRowState = status === 'running' ? 'running'
-    : status === 'completed' ? 'ok'
-      : status === 'failed' ? 'error' : 'stopped'
+  const state: ExternalToolRowState =
+    status === 'running'
+      ? 'running'
+      : status === 'completed'
+        ? 'ok'
+        : status === 'failed'
+          ? 'error'
+          : 'stopped'
   const errorText = outcome?.status === 'failed' ? outcome.error : null
   const errorSummary = errorText === null ? null : firstLine(errorText) || errorText
   return {

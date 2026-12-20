@@ -31,7 +31,9 @@ export type CatalogResponse =
 /**
  * 读一次模型目录。目录由设置控制器的 `models` 远端命名空间提供。
  */
-export function catalogCall(remote: ClientServices['remote']): (() => Promise<CatalogResponse>) | undefined {
+export function catalogCall(
+  remote: ClientServices['remote'],
+): (() => Promise<CatalogResponse>) | undefined {
   const models = remote.models
   if (models !== undefined && typeof models.catalog === 'function') return () => models.catalog()
   return undefined

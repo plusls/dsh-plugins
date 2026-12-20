@@ -40,11 +40,13 @@ export interface EffortOption {
  * @returns 每项带 provider 和 model 的选项。
  */
 export function modelOptions(groups: readonly CatalogGroup[]): ModelOption[] {
-  return groups.flatMap(group => group.models.map(model => ({
-    provider: group.id,
-    model: model.id,
-    label: `${group.name} / ${model.name}`,
-  })))
+  return groups.flatMap((group) =>
+    group.models.map((model) => ({
+      provider: group.id,
+      model: model.id,
+      label: `${group.name} / ${model.name}`,
+    })),
+  )
 }
 
 /**
@@ -59,9 +61,9 @@ export function effortOptions(
   provider: string,
   model: string,
 ): EffortOption[] {
-  const group = groups.find(candidate => candidate.id === provider)
-  const entry = group?.models.find(candidate => candidate.id === model)
-  return (entry?.reasoning?.efforts ?? []).map(effort => ({ id: effort.id, label: effort.name }))
+  const group = groups.find((candidate) => candidate.id === provider)
+  const entry = group?.models.find((candidate) => candidate.id === model)
+  return (entry?.reasoning?.efforts ?? []).map((effort) => ({ id: effort.id, label: effort.name }))
 }
 
 /**
@@ -77,5 +79,7 @@ export function routeAvailable(
   model: string,
 ): boolean {
   if (provider === '' || model === '') return true
-  return groups.some(group => group.id === provider && group.models.some(entry => entry.id === model))
+  return groups.some(
+    (group) => group.id === provider && group.models.some((entry) => entry.id === model),
+  )
 }

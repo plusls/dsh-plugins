@@ -13,7 +13,14 @@ class FakeText {
   constructor(readonly textContent: string) {}
 }
 
-interface Rect { top: number; bottom: number; left: number; right: number; height: number; width: number }
+interface Rect {
+  top: number
+  bottom: number
+  left: number
+  right: number
+  height: number
+  width: number
+}
 
 class FakeElement extends FakeElementBase {
   readonly nodeType = 1
@@ -26,11 +33,17 @@ class FakeElement extends FakeElementBase {
   chatRoot: FakeElement | null = null
   rect: Rect = { top: 0, bottom: 0, left: 0, right: 800, height: 0, width: 800 }
   get textContent(): string {
-    return this.childNodes.map(node => node.textContent).join('')
+    return this.childNodes.map((node) => node.textContent).join('')
   }
-  getAttribute(name: string): string | null { return this.attrs[name] ?? null }
-  hasAttribute(name: string): boolean { return name in this.attrs }
-  getBoundingClientRect(): Rect { return this.rect }
+  getAttribute(name: string): string | null {
+    return this.attrs[name] ?? null
+  }
+  hasAttribute(name: string): boolean {
+    return name in this.attrs
+  }
+  getBoundingClientRect(): Rect {
+    return this.rect
+  }
   closest(selector: string): FakeElement | null {
     if (selector === '[data-conversation-scroll]') return this.port
     if (selector === '[data-conversation-session]') return this.chatRoot
@@ -48,20 +61,27 @@ class FakeElement extends FakeElementBase {
 function eventTarget() {
   const listeners: Array<{ type: string; listener: () => void; capture: boolean }> = []
   return {
-    addEventListener(type: string, listener: () => void, options?: { capture?: boolean; passive?: boolean }) {
+    addEventListener(
+      type: string,
+      listener: () => void,
+      options?: { capture?: boolean; passive?: boolean },
+    ) {
       listeners.push({ type, listener, capture: options?.capture === true })
     },
     removeEventListener(type: string, listener: () => void, options?: { capture?: boolean }) {
       const capture = options?.capture === true
       for (let index = listeners.length - 1; index >= 0; index -= 1) {
         const item = listeners[index]
-        if (item?.type === type && item.listener === listener && item.capture === capture) listeners.splice(index, 1)
+        if (item?.type === type && item.listener === listener && item.capture === capture)
+          listeners.splice(index, 1)
       }
     },
     fire(type: string) {
       for (const item of listeners) if (item.type === type) item.listener()
     },
-    count() { return listeners.length },
+    count() {
+      return listeners.length
+    },
   }
 }
 
@@ -100,7 +120,10 @@ function scene(text = 'x'.repeat(200), secondText?: string, session = 's1') {
     visibilityState: 'visible',
     hasFocus: () => focused,
     querySelectorAll: (selector: string) => {
-      if (selector === '[data-chat-node-key]') return created.map(item => item.row).filter(row => !hidden.has(row.attrs['data-chat-node-key'] ?? ''))
+      if (selector === '[data-chat-node-key]')
+        return created
+          .map((item) => item.row)
+          .filter((row) => !hidden.has(row.attrs['data-chat-node-key'] ?? ''))
       if (selector === '[data-conversation-session]') return [chatRoot]
       return []
     },
@@ -111,14 +134,20 @@ function scene(text = 'x'.repeat(200), secondText?: string, session = 's1') {
     win,
     row: created[0]?.row,
     paragraph: created[0]?.paragraph,
-    rows: created.map(item => item.row),
+    rows: created.map((item) => item.row),
     setRowVisible: (key: string, visible: boolean) => {
       if (visible) hidden.delete(key)
       else hidden.add(key)
     },
-    setFocus: (value: boolean) => { focused = value },
-    fireWindow: (type: string) => { winEvents.fire(type) },
-    fireDocument: (type: string) => { docEvents.fire(type) },
+    setFocus: (value: boolean) => {
+      focused = value
+    },
+    fireWindow: (type: string) => {
+      winEvents.fire(type)
+    },
+    fireDocument: (type: string) => {
+      docEvents.fire(type)
+    },
     listenerCount: () => docEvents.count() + winEvents.count(),
   }
 }
@@ -190,13 +219,14 @@ describe('采样器', () => {
     reader.stop()
     const pending = reader.takePending()
     expect(pending.blocks.length).toBe(2)
-    const active = pending.blocks.map(block => block.activeMs)
+    const active = pending.blocks.map((block) => block.activeMs)
     expect(Math.max(...active)).toBeGreaterThan(1000)
   })
   it('does not run the clock for a sliver that can never advance', () => {
     const now = { value: 1000 }
     const { reader, paragraph } = setup(now)
-    if (paragraph !== undefined) paragraph.rect = { top: 795, bottom: 805, left: 0, right: 800, height: 10, width: 800 }
+    if (paragraph !== undefined)
+      paragraph.rect = { top: 795, bottom: 805, left: 0, right: 800, height: 10, width: 800 }
     reader.start()
     for (let index = 0; index < 6; index += 1) {
       now.value += 500
@@ -292,7 +322,9 @@ describe('采样器', () => {
     now.value += 500
     vi.advanceTimersByTime(500)
     reader.stop()
-    expect(reader.takePending().produced).toEqual([{ message: messageKeyOf('n1', ['x'.repeat(100)]), chars: 100 }])
+    expect(reader.takePending().produced).toEqual([
+      { message: messageKeyOf('n1', ['x'.repeat(100)]), chars: 100 },
+    ])
   })
 
   it('splits attention between paragraphs by visible characters', () => {
@@ -305,12 +337,16 @@ describe('采样器', () => {
     }
     reader.stop()
     const pending = reader.takePending()
-    const large = pending.blocks.find(block => block.message === messageKeyOf('n1', ['x'.repeat(200)]))
-    const small = pending.blocks.find(block => block.message === messageKeyOf('n2', ['x'.repeat(100)]))
+    const large = pending.blocks.find(
+      (block) => block.message === messageKeyOf('n1', ['x'.repeat(200)]),
+    )
+    const small = pending.blocks.find(
+      (block) => block.message === messageKeyOf('n2', ['x'.repeat(100)]),
+    )
     expect(large).toBeDefined()
     expect(small).toBeDefined()
-    expect((large?.activeMs ?? 0)).toBeGreaterThan((small?.activeMs ?? 0))
-    expect((large?.delta ?? 0)).toBeGreaterThan((small?.delta ?? 0))
+    expect(large?.activeMs ?? 0).toBeGreaterThan(small?.activeMs ?? 0)
+    expect(large?.delta ?? 0).toBeGreaterThan(small?.delta ?? 0)
     // 字符数 2:1，分摊后的字符增量与时间也近似 2:1。
     expect((large?.delta ?? 0) / Math.max(1, small?.delta ?? 0)).toBeCloseTo(2, 0)
   })
@@ -344,7 +380,7 @@ describe('采样器', () => {
       vi.advanceTimersByTime(500)
     }
     const rebuilt = reader.takePending()
-    expect(rebuilt.blocks.some(block => block.firstProgress)).toBe(true)
+    expect(rebuilt.blocks.some((block) => block.firstProgress)).toBe(true)
     reader.stop()
   })
 
@@ -356,10 +392,12 @@ describe('采样器', () => {
     a.reader.start()
     b.reader.start()
     for (let index = 0; index < 4; index += 1) {
-      nowA.value += 500; nowB.value += 500
+      nowA.value += 500
+      nowB.value += 500
       vi.advanceTimersByTime(500)
     }
-    a.reader.stop(); b.reader.stop()
+    a.reader.stop()
+    b.reader.stop()
     const keyA = a.reader.takePending().blocks[0]?.key
     const keyB = b.reader.takePending().blocks[0]?.key
     expect(keyA).toBe(keyB)
@@ -448,7 +486,12 @@ describe('采样器', () => {
   })
 
   it('ignores localized sr-only footnote labels for identity and chars', () => {
-    const addFootnote = (parts: ReturnType<typeof setup>, id: string | undefined, className: string | undefined, text: string) => {
+    const addFootnote = (
+      parts: ReturnType<typeof setup>,
+      id: string | undefined,
+      className: string | undefined,
+      text: string,
+    ) => {
       const element = new FakeElement()
       element.tagName = 'H2'
       if (id !== undefined) element.attrs['id'] = id
@@ -466,11 +509,14 @@ describe('采样器', () => {
     addFootnote(b, 'footnote-label', 'sr-only', '脚注')
     a.reader.start()
     b.reader.start()
-    nowA.value += 500; nowB.value += 500
+    nowA.value += 500
+    nowB.value += 500
     vi.advanceTimersByTime(500)
-    nowA.value += 500; nowB.value += 500
+    nowA.value += 500
+    nowB.value += 500
     vi.advanceTimersByTime(500)
-    a.reader.stop(); b.reader.stop()
+    a.reader.stop()
+    b.reader.stop()
     const pendingA = a.reader.takePending()
     const pendingB = b.reader.takePending()
     expect(pendingA.blocks[0]?.key).toBe(pendingB.blocks[0]?.key)
@@ -500,7 +546,7 @@ describe('采样器', () => {
     restored.reader.stop()
     const pending = restored.reader.takePending()
     expect(pending.blocks.length).toBeGreaterThan(0)
-    expect(pending.blocks.every(block => !block.firstProgress)).toBe(true)
+    expect(pending.blocks.every((block) => !block.firstProgress)).toBe(true)
   })
 
   it('keeps separate pending entries for rebuilt states without lowering progress', () => {
@@ -523,9 +569,11 @@ describe('采样器', () => {
     }
     reader.stop()
     const pending = reader.takePending().blocks
-    const states = new Set(pending.map(block => block.stateId))
+    const states = new Set(pending.map((block) => block.stateId))
     expect(states.size).toBeGreaterThanOrEqual(2)
     const snapshot = reader.snapshot()[0]
-    expect(Math.max(...pending.map(block => block.progress))).toBeGreaterThan(snapshot?.readChars ?? 0)
+    expect(Math.max(...pending.map((block) => block.progress))).toBeGreaterThan(
+      snapshot?.readChars ?? 0,
+    )
   })
 })

@@ -15,21 +15,23 @@ export const errorSchema = z.strictObject({
 
 const tokenCountSchema = z.number().finite().nonnegative()
 
-const tokenUsageSchema = z.strictObject({
-  inputTokens: tokenCountSchema,
-  outputTokens: tokenCountSchema,
-  totalTokens: tokenCountSchema.optional(),
-  cacheReadTokens: tokenCountSchema.optional(),
-  cacheWriteTokens: tokenCountSchema.optional(),
-  reasoningTokens: tokenCountSchema.optional(),
-}).transform((usage): TokenUsage => ({
-  inputTokens: usage.inputTokens,
-  outputTokens: usage.outputTokens,
-  ...usage.totalTokens === undefined ? {} : { totalTokens: usage.totalTokens },
-  ...usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: usage.cacheReadTokens },
-  ...usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: usage.cacheWriteTokens },
-  ...usage.reasoningTokens === undefined ? {} : { reasoningTokens: usage.reasoningTokens },
-}))
+const tokenUsageSchema = z
+  .strictObject({
+    inputTokens: tokenCountSchema,
+    outputTokens: tokenCountSchema,
+    totalTokens: tokenCountSchema.optional(),
+    cacheReadTokens: tokenCountSchema.optional(),
+    cacheWriteTokens: tokenCountSchema.optional(),
+    reasoningTokens: tokenCountSchema.optional(),
+  })
+  .transform((usage): TokenUsage => ({
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    ...(usage.totalTokens === undefined ? {} : { totalTokens: usage.totalTokens }),
+    ...(usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: usage.cacheReadTokens }),
+    ...(usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: usage.cacheWriteTokens }),
+    ...(usage.reasoningTokens === undefined ? {} : { reasoningTokens: usage.reasoningTokens }),
+  }))
 
 const assistantEventSchema = z.strictObject({
   type: z.literal('assistant'),
@@ -71,7 +73,13 @@ const catalogEventSchema = z.strictObject({ type: z.literal('catalog') })
 const configEventSchema = sessionInfoSchema.extend({ type: z.literal('config') })
 /** External harness 主动切换自己的工作目录后上报新目录；会话级事件，不带 turnId。 */
 const cwdEventSchema = z.strictObject({ type: z.literal('cwd'), cwd: nonEmptyStringSchema })
-export const turnEndReasonSchema = z.enum(['completed', 'aborted', 'error', 'max-tokens', 'refusal'])
+export const turnEndReasonSchema = z.enum([
+  'completed',
+  'aborted',
+  'error',
+  'max-tokens',
+  'refusal',
+])
 export type HarnessTurnEndReason = z.infer<typeof turnEndReasonSchema>
 
 const turnEndFields = {

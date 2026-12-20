@@ -29,21 +29,22 @@ export interface MessageRevertActionInjected {
   revert: (sessionId: string, messageId: string) => Promise<void>
 }
 
-export type MessageRevertActionProps =
-  PropsRuntime<'conversation.chat.user-actions' | 'conversation.chat.assistant-actions'>
-  & InjectFace<MessageRevertActionInjected>
-  & PropsLocale<'agentHub'>
+export type MessageRevertActionProps = PropsRuntime<
+  'conversation.chat.user-actions' | 'conversation.chat.assistant-actions'
+> &
+  InjectFace<MessageRevertActionInjected> &
+  PropsLocale<'agentHub'>
 
 export function MessageRevertAction(props: MessageRevertActionProps): ReactNode {
   const { sessionId, messageId, revert, useReverting, useSessions, t } = props
-  const origin = useSessions(state => state.byId[sessionId]?.origin)
+  const origin = useSessions((state) => state.byId[sessionId]?.origin)
   const hubState = useHubStateSnapshot()
   const hubSession = isHubAdapterSession(hubState, sessionId)
   const hiddenOrigin = origin === 'subagent' || origin === 'side'
   const { session } = useHubSessionState(sessionId, hubSession && !hiddenOrigin)
   const owner: AssistantActionOwnerProps | UserActionOwnerProps = { messageId }
   const id = String(owner.messageId)
-  const ongoingMessageId = useReverting(map => map.get(sessionId))
+  const ongoingMessageId = useReverting((map) => map.get(sessionId))
   const canRevert = isRevertableMessage({ origin, session, messageId: id })
   const ongoing = ongoingMessageId !== undefined
   const triggered = ongoingMessageId === id
@@ -56,10 +57,10 @@ export function MessageRevertAction(props: MessageRevertActionProps): ReactNode 
   return (
     <>
       <style>{MESSAGE_REVERT_STYLES}</style>
-      <Tooltip label={label} side='bottom'>
+      <Tooltip label={label} side="bottom">
         <button
-          type='button'
-          className='ahb-messageRevert'
+          type="button"
+          className="ahb-messageRevert"
           aria-label={label}
           disabled={ongoing}
           data-action-ongoing={triggered ? '' : undefined}

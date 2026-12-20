@@ -3,7 +3,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { DraftAttachmentId, SubmitOutcome } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {
+  DraftAttachmentId,
+  SubmitOutcome,
+} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { methodOf, replaceInstanceMethod } from '../../shared/prototype-method.ts'
 import { errorText } from '../../shared/error-text.ts'
 import { submitHubDraftPrompt } from '../api.ts'
@@ -26,9 +29,12 @@ interface ConversationDraftSendFace {
 }
 
 function isConversationDraftSendFace(value: unknown): value is ConversationDraftSendFace {
-  return typeof value === 'object' && value !== null
-    && typeof Reflect.get(value, 'sendSession') === 'function'
-    && typeof Reflect.get(value, 'releaseDraftAttachment') === 'function'
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof Reflect.get(value, 'sendSession') === 'function' &&
+    typeof Reflect.get(value, 'releaseDraftAttachment') === 'function'
+  )
 }
 
 function isSendSessionMethod(value: unknown): value is SendSessionMethod {
@@ -82,7 +88,7 @@ function draftSessionFacade(
               requestId,
               mode,
               content,
-              ...clientTimeZone === undefined ? {} : { clientTimeZone },
+              ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
             })
             onCommittedSession(result.sessionId)
             return { ok: true, value: { accepted: true } }
@@ -120,8 +126,13 @@ export function installConversationDraftSendBridge(
       const requestId = brandString<DraftRequestId>(randomUuid())
       let committedSessionId: string | undefined
       const facade = draftSessionFacade(
-        session, draftSessionId, requestId, hooks.submitDraftPrompt,
-        (sessionId) => { committedSessionId = sessionId },
+        session,
+        draftSessionId,
+        requestId,
+        hooks.submitDraftPrompt,
+        (sessionId) => {
+          committedSessionId = sessionId
+        },
       )
       const outcome = await original.call(this, facade, text, attachmentIds, mode, signal, accept)
       if (outcome.kind === 'success') {
@@ -129,7 +140,9 @@ export function installConversationDraftSendBridge(
         if (committedSessionId !== undefined) {
           const targetSessionId = committedSessionId
           // 等 Composer 收到 success 并提交清空草稿持久化后再切换页面，避免旧占位残留草稿文本。
-          setTimeout(() => { hooks.onCommitted(draftSessionId, targetSessionId) }, 0)
+          setTimeout(() => {
+            hooks.onCommitted(draftSessionId, targetSessionId)
+          }, 0)
         }
       }
       return outcome
@@ -143,7 +156,7 @@ export function installDraftSendBridge(
   onCommitted: (draftSessionId: string, sessionId: string) => void,
 ): () => void {
   return installConversationDraftSendBridge(ctx.get('conversation'), {
-    isAdapterDraft: sessionId => draftRuntimeIsAdapter(currentHubState(), sessionId),
+    isAdapterDraft: (sessionId) => draftRuntimeIsAdapter(currentHubState(), sessionId),
     submitDraftPrompt: submitHubDraftPrompt,
     onCommitted,
   })

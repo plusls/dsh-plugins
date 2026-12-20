@@ -24,9 +24,10 @@ const cache = new Map<string, CacheEntry>()
 
 function keyOf(sessionId: string, draft: HubDraftSessionView | undefined): string {
   if (draft?.runtime.kind !== 'adapter') return ''
-  const target = draft.target.kind === 'new-checkout'
-    ? 'new:' + draft.target.workspaceId
-    : 'checkout:' + draft.target.checkoutId
+  const target =
+    draft.target.kind === 'new-checkout'
+      ? 'new:' + draft.target.workspaceId
+      : 'checkout:' + draft.target.checkoutId
   return [
     sessionId,
     draft.runtime.adapterId,
@@ -48,8 +49,13 @@ function ensureEntry(sessionId: string, key: string): CacheEntry {
     promise: Promise.resolve(),
   } as CacheEntry & { promise: Promise<void> }
   entry.promise = fetchHubDraftCatalog(sessionId).then(
-    (info) => { entry.info = info; entry.error = undefined },
-    (caught: unknown) => { entry.error = errorText(caught) },
+    (info) => {
+      entry.info = info
+      entry.error = undefined
+    },
+    (caught: unknown) => {
+      entry.error = errorText(caught)
+    },
   )
   cache.set(sessionId, entry)
   return entry
@@ -68,19 +74,29 @@ export function useDraftCatalog(
       return undefined
     }
     let active = true
-    void entry.promise.then(() => { if (active) setVersion(value => value + 1) })
+    void entry.promise.then(() => {
+      if (active) setVersion((value) => value + 1)
+    })
     return () => {
       active = false
       if (cache.get(sessionId) === entry) cache.delete(sessionId)
     }
   }, [entry, sessionId])
-  useEffect(() => subscribeHubStateSnapshot(() => {
-    const current = cache.get(sessionId)
-    if (current !== undefined && current.error !== undefined) {
-      cache.delete(sessionId)
-      setVersion(value => value + 1)
-    }
-  }), [sessionId])
+  useEffect(
+    () =>
+      subscribeHubStateSnapshot(() => {
+        const current = cache.get(sessionId)
+        if (current !== undefined && current.error !== undefined) {
+          cache.delete(sessionId)
+          setVersion((value) => value + 1)
+        }
+      }),
+    [sessionId],
+  )
   if (entry === undefined) return { info: undefined, loading: false, error: undefined }
-  return { info: entry.info, loading: entry.info === undefined && entry.error === undefined, error: entry.error }
+  return {
+    info: entry.info,
+    loading: entry.info === undefined && entry.error === undefined,
+    error: entry.error,
+  }
 }

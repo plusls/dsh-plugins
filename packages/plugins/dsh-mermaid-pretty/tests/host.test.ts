@@ -8,7 +8,9 @@ describe('Mermaid 运行时 Host 路由', () => {
     expect(name).toBe('mermaid-pretty')
     expect(inject).toEqual(['connection'])
     const bytes = new TextEncoder().encode('window.mermaid = {}')
-    const route = createRuntimeRoute(() => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+    const route = createRuntimeRoute(() =>
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    )
     expect(route.path).toBe(RUNTIME_ROUTE)
     expect(route.methods).toEqual(['GET'])
     const response = await route.fetch(new Request(`http://localhost${RUNTIME_ROUTE}`))
@@ -18,9 +20,11 @@ describe('Mermaid 运行时 Host 路由', () => {
     expect(await response.text()).toBe('window.mermaid = {}')
     const etag = response.headers.get('etag')
     expect(etag).toMatch(/^"[A-Za-z0-9_-]+"$/)
-    const revalidated = await route.fetch(new Request(`http://localhost${RUNTIME_ROUTE}`, {
-      headers: { 'if-none-match': etag ?? '' },
-    }))
+    const revalidated = await route.fetch(
+      new Request(`http://localhost${RUNTIME_ROUTE}`, {
+        headers: { 'if-none-match': etag ?? '' },
+      }),
+    )
     expect(revalidated.status).toBe(304)
     expect(revalidated.headers.get('etag')).toBe(etag)
   })

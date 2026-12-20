@@ -64,7 +64,8 @@ export class HarnessConnection {
   private opened = false
   private openedCwd: string | undefined
   private origin: HarnessLaunchOrigin
-  private disposal: { readonly session: HarnessSession; readonly promise: Promise<void> } | undefined
+  private disposal:
+    { readonly session: HarnessSession; readonly promise: Promise<void> } | undefined
   private runtimeFailure: HarnessRuntimeFailure | undefined
   private deliveryTail: Promise<void> = Promise.resolve()
 
@@ -76,10 +77,7 @@ export class HarnessConnection {
     return this.host.adapterInfo.capabilities
   }
 
-  requireCapability(
-    name: Exclude<keyof HarnessCapabilities, 'inputs'>,
-    operation: string,
-  ): void {
+  requireCapability(name: Exclude<keyof HarnessCapabilities, 'inputs'>, operation: string): void {
     if (!this.capabilities[name]) throw new Error(`harness adapter does not support ${operation}`)
   }
 
@@ -134,18 +132,23 @@ export class HarnessConnection {
     if (origin.kind === 'resume') this.requireCapability('resume', 'resuming a native session')
     if (origin.kind === 'import') this.requireCapability('resume', 'importing a native session')
     if (origin.kind === 'fork') this.requireCapability('fork', 'forking from a native session')
-    if (origin.kind === 'revert') this.requireCapability('revertConversation', 'conversation revert')
+    if (origin.kind === 'revert')
+      this.requireCapability('revertConversation', 'conversation revert')
     const launchConfig = this.host.readLaunchConfig()
     const opening = (async (): Promise<HarnessSession> => {
       const cwd = this.host.readCwd() ?? process.cwd()
       const harness = await this.host.adapter.openSession({
         sessionId: this.host.sessionId,
         cwd,
-        ...launchSelection?.model === undefined ? {} : { model: launchSelection.model },
-        ...launchSelection?.reasoningEffort === undefined ? {} : { reasoningEffort: launchSelection.reasoningEffort },
+        ...(launchSelection?.model === undefined ? {} : { model: launchSelection.model }),
+        ...(launchSelection?.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: launchSelection.reasoningEffort }),
         config: {
           mode: launchConfig.mode,
-          ...launchConfig.providerOptions === undefined ? {} : { providerOptions: launchConfig.providerOptions },
+          ...(launchConfig.providerOptions === undefined
+            ? {}
+            : { providerOptions: launchConfig.providerOptions }),
         },
         origin,
         systemPrompt,
@@ -156,7 +159,8 @@ export class HarnessConnection {
         signal: this.host.signal,
       })
       try {
-        if (this.host.isDisposed()) throw new Error(`agent ${this.host.agentId} disposed while opening harness`)
+        if (this.host.isDisposed())
+          throw new Error(`agent ${this.host.agentId} disposed while opening harness`)
         validateSession(harness, this.capabilities)
         const info = validateSessionInfo(await harness.describe(), this.capabilities)
         validateLaunchConfigAgainstCatalog(launchConfig, info.catalog, 'launch config')
@@ -210,7 +214,10 @@ export class HarnessConnection {
         try {
           event = validateEvent(raw)
         } catch (error: unknown) {
-          const failure: HarnessRuntimeFailure = { message: errorText(error), code: 'HUB_EVENT_ERROR' }
+          const failure: HarnessRuntimeFailure = {
+            message: errorText(error),
+            code: 'HUB_EVENT_ERROR',
+          }
           if (!this.host.handleEventValidationFailure(failure)) {
             this.runtimeFailure = failure
             this.disposeCurrent()
@@ -221,7 +228,9 @@ export class HarnessConnection {
       }
     } catch (error: unknown) {
       if (!this.host.isDisposed()) {
-        this.host.warn(`agent ${this.host.agentId}: harness event stream failed: ${errorText(error)}`)
+        this.host.warn(
+          `agent ${this.host.agentId}: harness event stream failed: ${errorText(error)}`,
+        )
       }
     } finally {
       const wasCurrent = this.harness === harness
@@ -268,31 +277,40 @@ export class HarnessConnection {
   deliver(input: HarnessInput, mode: HarnessInputMode, turnId: string, fatal = false): void {
     const harness = this.harness
     if (harness === undefined) return
-    this.deliveryTail = this.deliveryTail.then(async () => {
-      if (this.host.isDisposed()) return
-      await harness.send(input, mode, { turnId })
-    }).catch((error: unknown) => {
-      const message = errorText(error)
-      this.host.warn(`agent ${this.host.agentId}: harness input delivery failed: ${message}`)
-      if (!fatal) return
-      this.host.handleDeliveryFailure(turnId, message)
-    })
+    this.deliveryTail = this.deliveryTail
+      .then(async () => {
+        if (this.host.isDisposed()) return
+        await harness.send(input, mode, { turnId })
+      })
+      .catch((error: unknown) => {
+        const message = errorText(error)
+        this.host.warn(`agent ${this.host.agentId}: harness input delivery failed: ${message}`)
+        if (!fatal) return
+        this.host.handleDeliveryFailure(turnId, message)
+      })
   }
 
   /** 把 steering 刷新排进同一条投递队列，避免与已排队的输入交错。 */
   scheduleSteeringFlush(flush: () => void): void {
-    this.deliveryTail = this.deliveryTail.then(() => {
-      flush()
-    }).catch((error: unknown) => {
-      this.host.warn(`agent ${this.host.agentId}: mid-turn delivery failed: ${errorText(error)}`)
-    })
+    this.deliveryTail = this.deliveryTail
+      .then(() => {
+        flush()
+      })
+      .catch((error: unknown) => {
+        this.host.warn(`agent ${this.host.agentId}: mid-turn delivery failed: ${errorText(error)}`)
+      })
   }
 
   private async disposeSession(harness: HarnessSession): Promise<void> {
     if (this.disposal?.session === harness) return this.disposal.promise
-    const promise = Promise.resolve().then(() => harness.dispose()).then(() => undefined, (error: unknown) => {
-      this.host.warn(`agent ${this.host.agentId}: harness dispose failed: ${errorText(error)}`)
-    })
+    const promise = Promise.resolve()
+      .then(() => harness.dispose())
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          this.host.warn(`agent ${this.host.agentId}: harness dispose failed: ${errorText(error)}`)
+        },
+      )
     this.disposal = { session: harness, promise }
     return promise
   }

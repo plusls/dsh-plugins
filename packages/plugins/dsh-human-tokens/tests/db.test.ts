@@ -6,12 +6,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
-  applyMigrations, BASELINE_VERSION, openDatabase, SCHEMA_VERSION, STRUCTURE_APPLICATION_ID,
+  applyMigrations,
+  BASELINE_VERSION,
+  openDatabase,
+  SCHEMA_VERSION,
+  STRUCTURE_APPLICATION_ID,
 } from '../src/host/db.ts'
 
 function tempPath(): { path: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), 'human-tokens-'))
-  return { path: join(dir, 'human-tokens.db'), cleanup: () => { rmSync(dir, { recursive: true, force: true }) } }
+  return {
+    path: join(dir, 'human-tokens.db'),
+    cleanup: () => {
+      rmSync(dir, { recursive: true, force: true })
+    },
+  }
 }
 
 function pragmaValue(db: DatabaseSync, name: string): unknown {
@@ -19,7 +28,10 @@ function pragmaValue(db: DatabaseSync, name: string): unknown {
 }
 
 function listObjects(db: DatabaseSync): string[] {
-  return db.prepare("SELECT type || ':' || name AS item FROM sqlite_master ORDER BY name").all().map(row => String(row['item']))
+  return db
+    .prepare("SELECT type || ':' || name AS item FROM sqlite_master ORDER BY name")
+    .all()
+    .map((row) => String(row['item']))
 }
 
 function hashOf(path: string): string {
@@ -66,8 +78,17 @@ describe('openDatabase', () => {
       const db = openDatabase(file.path)
       expect(pragmaValue(db, 'application_id')).toBe(STRUCTURE_APPLICATION_ID)
       expect(pragmaValue(db, 'user_version')).toBe(SCHEMA_VERSION)
-      expect(db.prepare('PRAGMA table_info(blocks)').all().map(row => row['name'])).toContain('round_id')
-      expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_days'").get()).toBeDefined()
+      expect(
+        db
+          .prepare('PRAGMA table_info(blocks)')
+          .all()
+          .map((row) => row['name']),
+      ).toContain('round_id')
+      expect(
+        db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_days'")
+          .get(),
+      ).toBeDefined()
       db.close()
     } finally {
       file.cleanup()
@@ -125,7 +146,13 @@ describe('openDatabase', () => {
       db.exec('DROP TABLE produced_messages')
       db.close()
       const reopened = openDatabase(file.path)
-      expect(reopened.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'produced_messages'").get()).toBeUndefined()
+      expect(
+        reopened
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'produced_messages'",
+          )
+          .get(),
+      ).toBeUndefined()
       expect(pragmaValue(reopened, 'user_version')).toBe(SCHEMA_VERSION)
       expect(pragmaValue(reopened, 'journal_mode')).toBe('wal')
       reopened.close()
@@ -145,19 +172,23 @@ describe('openDatabase', () => {
         "const { DatabaseSync } = require('node:sqlite')",
         "const fs = require('node:fs')",
         'const [path, marker] = process.argv.slice(1)',
-        "const db = new DatabaseSync(path)",
+        'const db = new DatabaseSync(path)',
         "db.exec('PRAGMA journal_mode = DELETE')",
         "db.exec('BEGIN DEFERRED')",
         "db.prepare('SELECT COUNT(*) FROM days').get()",
-        'fs.writeFileSync(marker, \'\')',
-        'setTimeout(() => { db.exec(\'ROLLBACK\'); db.close() }, 300)',
+        "fs.writeFileSync(marker, '')",
+        "setTimeout(() => { db.exec('ROLLBACK'); db.close() }, 300)",
       ].join('\n')
-      const child = spawn(process.execPath, ['-e', script, file.path, markerPath], { stdio: 'inherit' })
-      const exited = new Promise(resolve => { child.once('exit', resolve) })
+      const child = spawn(process.execPath, ['-e', script, file.path, markerPath], {
+        stdio: 'inherit',
+      })
+      const exited = new Promise((resolve) => {
+        child.once('exit', resolve)
+      })
       const deadline = Date.now() + 3000
       while (!existsSync(markerPath)) {
         if (Date.now() > deadline) throw new Error('子进程没有锁住数据库')
-        await new Promise(resolve => setTimeout(resolve, 10))
+        await new Promise((resolve) => setTimeout(resolve, 10))
       }
       const reopened = openDatabase(file.path)
       expect(pragmaValue(reopened, 'journal_mode')).toBe('wal')
@@ -174,30 +205,81 @@ describe('applyMigrations', () => {
     const db = versionedMemoryDb()
     const ran: number[] = []
     const first = [
-      { version: 2, name: 'add column', up: (target: DatabaseSync) => { target.exec('ALTER TABLE sample ADD COLUMN extra INTEGER'); ran.push(2) } },
-      { version: 3, name: 'backfill', up: (target: DatabaseSync) => { target.prepare('UPDATE sample SET extra = 1').run(); ran.push(3) } },
+      {
+        version: 2,
+        name: 'add column',
+        up: (target: DatabaseSync) => {
+          target.exec('ALTER TABLE sample ADD COLUMN extra INTEGER')
+          ran.push(2)
+        },
+      },
+      {
+        version: 3,
+        name: 'backfill',
+        up: (target: DatabaseSync) => {
+          target.prepare('UPDATE sample SET extra = 1').run()
+          ran.push(3)
+        },
+      },
     ]
     applyMigrations(db, first)
     expect(ran).toEqual([2, 3])
     expect(pragmaValue(db, 'user_version')).toBe(3)
-    applyMigrations(db, first.map(migration => ({ ...migration, up: () => { throw new Error('must not rerun') } })))
+    applyMigrations(
+      db,
+      first.map((migration) => ({
+        ...migration,
+        up: () => {
+          throw new Error('must not rerun')
+        },
+      })),
+    )
     db.close()
   })
 
   it('commits successful migrations and rolls back only the failing one', () => {
     const db = versionedMemoryDb()
-    expect(() => applyMigrations(db, [
-      { version: 2, name: 'column a', up: target => { target.exec('ALTER TABLE sample ADD COLUMN a INTEGER') } },
-      { version: 3, name: 'column b', up: target => {
-        target.exec('ALTER TABLE sample ADD COLUMN b INTEGER')
-        throw new Error('boom')
-      } },
-    ])).toThrow(/迁移 3（column b）失败/)
+    expect(() =>
+      applyMigrations(db, [
+        {
+          version: 2,
+          name: 'column a',
+          up: (target) => {
+            target.exec('ALTER TABLE sample ADD COLUMN a INTEGER')
+          },
+        },
+        {
+          version: 3,
+          name: 'column b',
+          up: (target) => {
+            target.exec('ALTER TABLE sample ADD COLUMN b INTEGER')
+            throw new Error('boom')
+          },
+        },
+      ]),
+    ).toThrow(/迁移 3（column b）失败/)
     expect(pragmaValue(db, 'user_version')).toBe(2)
-    expect(db.prepare('PRAGMA table_info(sample)').all().map(row => row['name'])).toEqual(['value', 'a'])
+    expect(
+      db
+        .prepare('PRAGMA table_info(sample)')
+        .all()
+        .map((row) => row['name']),
+    ).toEqual(['value', 'a'])
     applyMigrations(db, [
-      { version: 2, name: 'column a', up: () => { throw new Error('must not rerun') } },
-      { version: 3, name: 'column b', up: target => { target.exec('ALTER TABLE sample ADD COLUMN b INTEGER') } },
+      {
+        version: 2,
+        name: 'column a',
+        up: () => {
+          throw new Error('must not rerun')
+        },
+      },
+      {
+        version: 3,
+        name: 'column b',
+        up: (target) => {
+          target.exec('ALTER TABLE sample ADD COLUMN b INTEGER')
+        },
+      },
     ])
     expect(pragmaValue(db, 'user_version')).toBe(3)
     db.close()
@@ -207,12 +289,20 @@ describe('applyMigrations', () => {
     const db = versionedMemoryDb()
     db.exec('PRAGMA foreign_keys = ON')
     db.exec('CREATE TABLE parent (id INTEGER PRIMARY KEY)')
-    db.exec('CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)')
-    expect(() => applyMigrations(db, [{
-      version: 2,
-      name: 'orphan insert',
-      up: target => { target.exec('INSERT INTO child (parent_id) VALUES (99)') },
-    }])).toThrow(/迁移 2（orphan insert）失败/)
+    db.exec(
+      'CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)',
+    )
+    expect(() =>
+      applyMigrations(db, [
+        {
+          version: 2,
+          name: 'orphan insert',
+          up: (target) => {
+            target.exec('INSERT INTO child (parent_id) VALUES (99)')
+          },
+        },
+      ]),
+    ).toThrow(/迁移 2（orphan insert）失败/)
     expect(pragmaValue(db, 'user_version')).toBe(BASELINE_VERSION)
     expect(db.prepare('SELECT COUNT(*) AS n FROM child').get()?.['n']).toBe(0)
     db.close()
@@ -220,9 +310,9 @@ describe('applyMigrations', () => {
 
   it('rejects a gap in the migration list before running anything', () => {
     const db = versionedMemoryDb()
-    expect(() => applyMigrations(db, [
-      { version: 3, name: 'gap', up: () => {} },
-    ])).toThrow(/迁移版本必须从 2 开始连续递增/)
+    expect(() => applyMigrations(db, [{ version: 3, name: 'gap', up: () => {} }])).toThrow(
+      /迁移版本必须从 2 开始连续递增/,
+    )
     expect(pragmaValue(db, 'user_version')).toBe(BASELINE_VERSION)
     db.close()
   })

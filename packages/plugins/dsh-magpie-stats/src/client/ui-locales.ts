@@ -104,13 +104,16 @@ export const uiEn: Record<UiKey, string> = {
   costLabel: 'Cost',
   cacheReadLabel: 'Cache read',
   cacheWriteLabel: 'Cache write',
-  todayDetail: 'Cache read {cacheRead} · Cache write {cacheWrite} · Reasoning {reasoning} · {calls} calls',
+  todayDetail:
+    'Cache read {cacheRead} · Cache write {cacheWrite} · Reasoning {reasoning} · {calls} calls',
   noToday: 'No usage recorded today yet',
   chartTotal: 'Total usage',
   noDailyData: 'magpie has no daily data yet',
   noPeriodUsage: 'No usage in this period',
-  chartTotalAria: 'Total daily input, output, cache read, and cache write tokens over the last {days} days',
-  providerChartAria: '{provider} daily input, output, cache read, and cache write tokens over the last {days} days',
+  chartTotalAria:
+    'Total daily input, output, cache read, and cache write tokens over the last {days} days',
+  providerChartAria:
+    '{provider} daily input, output, cache read, and cache write tokens over the last {days} days',
   providerErrorNote: 'Provider usage failed to load: {error}',
   periodNear: 'Last {days} days',
   periodTotals: 'Total {total} · Input {input} · Output {output} · Cost {cost}',
@@ -133,7 +136,8 @@ export const uiEn: Record<UiKey, string> = {
   pillToday: 'Today {value}',
   pillTodayEmpty: 'Today —',
   descFailed: 'Failed to read Magpie: {message}',
-  descToday: 'Today input {input}, output {output}, cache read {cache}, cache write {cacheWrite}, cost {cost}',
+  descToday:
+    'Today input {input}, output {output}, cache read {cache}, cache write {cacheWrite}, cost {cost}',
   descNoToday: 'No usage recorded today yet',
   descUsageUnavailable: 'Usage unavailable: {error}',
   descNoData: 'no data',

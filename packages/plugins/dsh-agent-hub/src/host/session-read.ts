@@ -1,7 +1,12 @@
 /** Hub 会话读取入口：普通读取走 live-first 的 sessionQuery，fork/revert 才打开持久化只读数据。 */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { SessionLogOffset, type SessionEvent, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
+import {
+  SessionLogOffset,
+  type SessionEvent,
+  type SessionHeader,
+  type SessionId,
+} from '@deepseek-ai/dsh-session'
 import type { ReadonlySessionData } from '@deepseek-ai/dsh-session-data'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 
@@ -20,7 +25,7 @@ export async function readHubSession(
   signal?: AbortSignal,
 ): Promise<HubSessionSnapshot> {
   const observation: SessionObservation = await ctx.sessionQuery.observeSession(id, {
-    ...signal === undefined ? {} : { signal },
+    ...(signal === undefined ? {} : { signal }),
     projectionMode: 'none',
   })
   try {
@@ -44,7 +49,7 @@ export async function readHubSessionHeader(
   signal?: AbortSignal,
 ): Promise<SessionHeader> {
   const observation: SessionObservation = await ctx.sessionQuery.observeSession(id, {
-    ...signal === undefined ? {} : { signal },
+    ...(signal === undefined ? {} : { signal }),
     projectionMode: 'none',
   })
   try {
@@ -73,7 +78,7 @@ export async function readPersistedHubSession(
   if (live !== undefined) await ctx.sessions.flush(live)
   const data = await ctx.sessionData.open(id, {
     mode: 'read',
-    ...signal === undefined ? {} : { signal },
+    ...(signal === undefined ? {} : { signal }),
   })
   return { data, header: data.header, events: await data.readEvents() }
 }

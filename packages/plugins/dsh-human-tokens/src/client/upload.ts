@@ -37,8 +37,15 @@ export interface IngestBody {
   readonly day: string
   readonly slot: number
   readonly blocks: readonly {
-    key: string; message: string; sessionId: string; chars: number; progress: number; delta: number
-    activeMs: number; firstProgress: boolean; project: string
+    key: string
+    message: string
+    sessionId: string
+    chars: number
+    progress: number
+    delta: number
+    activeMs: number
+    firstProgress: boolean
+    project: string
   }[]
   readonly produced: readonly { message: string; chars: number }[]
   readonly typedChars: number
@@ -64,7 +71,7 @@ export class UploadError extends Error {
 export function randomId(): string {
   const bytes = new Uint8Array(12)
   crypto.getRandomValues(bytes)
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 /**
@@ -74,8 +81,12 @@ export function randomId(): string {
  * @returns 是否没有任何内容需要上报。
  */
 export function isEmptyBatch(pending: PendingReading, typedChars: number): boolean {
-  return pending.blocks.length === 0 && pending.produced.length === 0
-    && pending.switches === 0 && typedChars === 0
+  return (
+    pending.blocks.length === 0 &&
+    pending.produced.length === 0 &&
+    pending.switches === 0 &&
+    typedChars === 0
+  )
 }
 
 /**
@@ -98,7 +109,7 @@ export function buildBody(
     batchId,
     day: dayKeyOf(now),
     slot: slotOf(now),
-    blocks: pending.blocks.map(block => ({
+    blocks: pending.blocks.map((block) => ({
       key: block.key,
       message: block.message,
       sessionId: block.sessionId,
@@ -109,7 +120,7 @@ export function buildBody(
       firstProgress: block.firstProgress,
       project: projectOf(block.sessionId),
     })),
-    produced: pending.produced.map(entry => ({ message: entry.message, chars: entry.chars })),
+    produced: pending.produced.map((entry) => ({ message: entry.message, chars: entry.chars })),
     typedChars,
     activeTypingMs,
 
@@ -231,7 +242,9 @@ export function createUploader(options: UploaderOptions): Uploader {
   return {
     start: () => {
       if (timer !== undefined) return
-      timer = setInterval(() => { void flush() }, intervalMs)
+      timer = setInterval(() => {
+        void flush()
+      }, intervalMs)
     },
     stop: () => {
       if (timer !== undefined) {
@@ -240,7 +253,7 @@ export function createUploader(options: UploaderOptions): Uploader {
       }
       flushSync()
     },
-    addTyped: chars => {
+    addTyped: (chars) => {
       if (chars <= 0) return
       typedChars += chars
       // 一次按键就是一次修订，不能每条修订都记一个采样间隔；按时间片去重，

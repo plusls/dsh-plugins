@@ -13,7 +13,9 @@ export interface DialogAction {
 export function useDialogAction(t: TranslateNS<'agentHub'>): DialogAction {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
-  const clearError = (): void => { setError(undefined) }
+  const clearError = (): void => {
+    setError(undefined)
+  }
   const run = async (action: () => Promise<void>): Promise<void> => {
     if (busy) return
     setBusy(true)
@@ -21,7 +23,9 @@ export function useDialogAction(t: TranslateNS<'agentHub'>): DialogAction {
     try {
       await action()
     } catch (caught: unknown) {
-      setError(t('actionFailed') + ': ' + (caught instanceof Error ? caught.message : String(caught)))
+      setError(
+        t('actionFailed') + ': ' + (caught instanceof Error ? caught.message : String(caught)),
+      )
       setBusy(false)
     }
   }

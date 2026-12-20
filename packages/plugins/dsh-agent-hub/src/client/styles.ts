@@ -17,7 +17,9 @@ export const SHARED_STYLES = `
 .ahb-panelErrorAction { padding: 0; border: none; background: transparent; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
 `
 
-export const PANEL_STYLES = SHARED_STYLES + `
+export const PANEL_STYLES =
+  SHARED_STYLES +
+  `
 .ahb-page { display: flex; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font-size: 14px; line-height: 1.6; }
 .ahb-pageScroll { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; --dsh-scrollbar-width: 9px; --dsh-scrollbar-thumb-border: 2px; }
 .ahb-pageContent { box-sizing: border-box; display: flex; flex-direction: column; max-width: calc(960px + 2 * clamp(24px, 4vw, 48px)); min-height: 100%; margin: 0 auto; padding: 0 clamp(24px, 4vw, 48px) 48px; }
@@ -55,14 +57,18 @@ export const SESSION_MARK_STYLES = `
 `
 
 /** Sidebar 树与成员行样式；颜色来自 DSH theme tokens。 */
-export const HUB_LIST_STYLES = SESSION_MARK_STYLES + `
+export const HUB_LIST_STYLES =
+  SESSION_MARK_STYLES +
+  `
 .ahb-hubNotice { padding: 8px; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 16px; }
 .ahb-hubError { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0; padding: 5px 6px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-interactive-bg-hover-danger); color: var(--dsw-alias-state-error-primary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .ahb-hubRetry { flex: none; padding: 0; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
 .ahb-hubRetry:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
 `
 
-export const SIDEBAR_STYLES = HUB_LIST_STYLES + `
+export const SIDEBAR_STYLES =
+  HUB_LIST_STYLES +
+  `
 .ahb-hubSidebar { display: flex; flex: 1; flex-direction: column; box-sizing: border-box; width: 100%; min-width: 0; min-height: 0; max-height: 100cqh; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 18px; }
 .ahb-hubSidebarHeader { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 4px; height: 36px; margin-right: -4px; padding-right: 1px; padding-left: var(--dsh-sidebar-row-padding, 8px); color: var(--dsw-alias-label-tertiary); }
 .ahb-hubSidebarTitle { min-width: 0; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
@@ -149,7 +155,10 @@ html[data-input-modality='keyboard'] .ahb-hubAttentionRow:focus-within .ahb-hubR
 `
 
 /** Session Panel Checkout section：概览行、成员行与新建按钮；行结构使用原生的 data-row-part 契约。 */
-export const CHECKOUT_SECTION_STYLES = SHARED_STYLES + SESSION_MARK_STYLES + `
+export const CHECKOUT_SECTION_STYLES =
+  SHARED_STYLES +
+  SESSION_MARK_STYLES +
+  `
 .ahb-checkoutSection { display: flex; flex-direction: column; min-width: 0; }
 .ahb-checkoutProgress { min-width: 0; overflow: hidden; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 17px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .ahb-checkoutRows { display: flex; flex-direction: column; min-width: 0; }
@@ -164,7 +173,9 @@ export const CHECKOUT_SECTION_STYLES = SHARED_STYLES + SESSION_MARK_STYLES + `
 `
 
 /** Checkout 对话框：遮罩、卡片与标题由 ui-primitives Modal 提供，这里只保留 Hub 内容布局。 */
-export const CHECKOUT_DIALOG_STYLES = SHARED_STYLES + `
+export const CHECKOUT_DIALOG_STYLES =
+  SHARED_STYLES +
+  `
 .ahb-dialogWide { width: min(520px, 100%); }
 .ahb-dialogBody { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .ahb-dialogField { display: flex; flex-direction: column; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
@@ -182,7 +193,10 @@ export const CHECKOUT_DIALOG_STYLES = SHARED_STYLES + `
 `
 
 /** Session Panel Harness section：状态行。 */
-export const SESSION_PANEL_STYLES = SHARED_STYLES + SESSION_MARK_STYLES + `
+export const SESSION_PANEL_STYLES =
+  SHARED_STYLES +
+  SESSION_MARK_STYLES +
+  `
 .ahb-harness { display: flex; flex-direction: column; min-width: 0; color: var(--dsw-alias-label-primary); }
 .ahb-harnessStatus { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 `
@@ -226,7 +240,9 @@ export const COMPOSER_STYLES = `
 `
 
 /** 新建 Checkout 的 Hero 锁定标签与待创建表单样式。 */
-export const NEW_CHECKOUT_STYLES = SHARED_STYLES + `
+export const NEW_CHECKOUT_STYLES =
+  SHARED_STYLES +
+  `
 .ahb-heroWorkspaceChip { display: inline-flex; align-items: center; gap: 4px; max-width: min(100%, 360px); min-height: 28px; padding: 0 8px; border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 20px; font-weight: 500; }
 .ahb-heroWorkspaceChip .ahb-heroWorkspaceLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ahb-heroWorkspaceFolder { flex: none; display: inline-flex; align-items: center; color: var(--dsw-alias-label-primary); }

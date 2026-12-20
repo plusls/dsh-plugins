@@ -62,8 +62,10 @@ export function createRoutes(db: DatabaseSync, now: () => number) {
       } catch (error) {
         return internal(error, '写入')
       }
-      return Response.json({ ok: true, stats: readStats(db, batch.day) },
-        { headers: { 'cache-control': 'no-store' } })
+      return Response.json(
+        { ok: true, stats: readStats(db, batch.day) },
+        { headers: { 'cache-control': 'no-store' } },
+      )
     },
 
     /**
@@ -77,8 +79,10 @@ export function createRoutes(db: DatabaseSync, now: () => number) {
       // 传入的日期不合法就明确拒绝，不要悄悄换成今天把错误藏起来。
       if (!isRealDay(day)) return fail(400, 'day 必须是一个真实存在的 YYYY-MM-DD 日期')
       try {
-        return Response.json({ ok: true, stats: readStats(db, day) },
-          { headers: { 'cache-control': 'no-store' } })
+        return Response.json(
+          { ok: true, stats: readStats(db, day) },
+          { headers: { 'cache-control': 'no-store' } },
+        )
       } catch (error) {
         return internal(error, '查询')
       }

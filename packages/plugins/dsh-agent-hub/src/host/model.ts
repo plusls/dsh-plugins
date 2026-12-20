@@ -2,10 +2,13 @@ import type { AgentOptions, Model, ModelSelection } from '@deepseek-ai/dsh-agent
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 
 function sameSelection(left: ModelSelection | null | undefined, right: ModelSelection): boolean {
-  return left !== null && left !== undefined
-    && left.provider === right.provider
-    && left.model === right.model
-    && left.reasoningEffort === right.reasoningEffort
+  return (
+    left !== null &&
+    left !== undefined &&
+    left.provider === right.provider &&
+    left.model === right.model &&
+    left.reasoningEffort === right.reasoningEffort
+  )
 }
 
 function selectionFromHeaderEvent(event: SessionEvent<'request/header'>): ModelSelection {
@@ -13,8 +16,9 @@ function selectionFromHeaderEvent(event: SessionEvent<'request/header'>): ModelS
   return {
     provider: config.provider,
     model: config.model,
-    ...config.reasoningEffort === undefined || adapterDefaults?.reasoningEffort === true
-      ? {} : { reasoningEffort: config.reasoningEffort },
+    ...(config.reasoningEffort === undefined || adapterDefaults?.reasoningEffort === true
+      ? {}
+      : { reasoningEffort: config.reasoningEffort }),
   }
 }
 
@@ -47,7 +51,9 @@ export class HubModel implements Model {
       return {
         provider: this.options.provider,
         model: this.options.model,
-        ...this.options.reasoningEffort === undefined ? {} : { reasoningEffort: this.options.reasoningEffort },
+        ...(this.options.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: this.options.reasoningEffort }),
       }
     }
     return undefined
@@ -88,7 +94,9 @@ export class HubModel implements Model {
     return {
       provider: selection.provider,
       model: selection.model,
-      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
+      ...(selection.reasoningEffort === undefined
+        ? {}
+        : { reasoningEffort: selection.reasoningEffort }),
     }
   }
 }

@@ -34,21 +34,31 @@ export function apply(ctx: Context): void {
     element.dataset.mermaidPretty = ''
     element.textContent = STYLES
     document.head.append(element)
-    return () => { element.remove() }
+    return () => {
+      element.remove()
+    }
   }, 'mermaid-pretty: styles')
 
   ctx.effect(() => ctx.locale.register(LOCALE_NS, 'zh', { ...zh }), 'mermaid-pretty: zh dictionary')
   ctx.effect(() => ctx.locale.register(LOCALE_NS, 'en', { ...en }), 'mermaid-pretty: en dictionary')
   const bound = ctx.locale.bind(LOCALE_NS)
-  const t: Translate = key => bound(key)
+  const t: Translate = (key) => bound(key)
 
   const renderer = createMermaidRenderer()
   const runtimeUrl = new URL(RUNTIME_REQUEST_PATH, document.baseURI).href
   const MermaidFenceLayer = createMermaidFenceLayer({ renderer, runtimeUrl, t })
-  ctx.effect(() => ctx.slots.inject('conversation.chat.markdown.fence', () => ctx.slots.register({
-    name: 'conversation.chat.markdown.fence',
-    key: 'mermaid',
-    id: 'mermaid-pretty',
-  }, MermaidFenceLayer)), 'mermaid-pretty: fence layer')
-
+  ctx.effect(
+    () =>
+      ctx.slots.inject('conversation.chat.markdown.fence', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.chat.markdown.fence',
+            key: 'mermaid',
+            id: 'mermaid-pretty',
+          },
+          MermaidFenceLayer,
+        ),
+      ),
+    'mermaid-pretty: fence layer',
+  )
 }
