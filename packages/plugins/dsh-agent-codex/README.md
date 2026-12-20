@@ -11,7 +11,7 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
 dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/plugins/dsh-agent-codex'
 ```
 
-从 Agent Hub 的 Workspace 行、Checkout 行、右键菜单或右侧面板新建入口先选择运行时，确认后直接创建 Codex 的真实空白 Session 并进入 composer；选择或取消不创建会话，运行时创建后固定，不支持发送首条消息前切换。首次消息由 composer 发送；也可以由对话里的 Agent 调用带初始消息的 `hub_start_agent`（runtime 为 `{ kind: 'adapter', adapterId }` 或 `{ kind: 'dsh' }` 判别联合）。模型与推理强度在 composer 的 Hub 模型 chip 中按二级菜单选择，切换调用 `selectModel({ model, reasoningEffort })`；权限模式在 composer 权限控件选择并经 `configure` 修改。Hub Session 的原生回退入口按 messageId 定位并创建子 Session；只有 adapter 声明 `revertConversation` 且消息有恢复点时显示。
+从 Agent Hub 的 Workspace 行、Checkout 行、右键菜单或右侧面板新建入口先选择运行时，确认后直接创建 Codex 的真实空白 Session 并进入 composer；选择或取消不创建会话，运行时创建后固定，不支持发送首条消息前切换。首次消息由 composer 发送；也可以由对话里的 Agent 调用带初始消息的 `hub_start_agent`（runtime 为 `{ kind: 'adapter', adapterId }` 或 `{ kind: 'dsh' }` 判别联合）。模型与推理强度在 composer 的 Hub 模型 chip 中按二级菜单选择，切换调用 `selectModel({ model, reasoningEffort })`；权限模式在 composer 权限控件选择并经 `configure` 修改。Hub Session 的原生回退入口按 messageId 定位并创建子 Session；只有 adapter 声明 `revertConversation` 且消息有恢复点时显示。当前会话 fork 与对话回退为实验性能力，语义尚未最终确定。
 
 ## 本机 Codex 发现
 
@@ -46,7 +46,7 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
 - `defaultModel` 是新会话默认使用的具体模型 id；`defaultModel: null` 会在目录查询时通过 Codex `config/read` 解析为生效的具体模型。`defaultReasoningEfforts` 是按模型 id 覆盖默认推理强度的字典；目录内模型未配置覆盖时使用 Codex `model/list` 返回的 `defaultReasoningEffort`，目录外自定义模型必须在标准档位中选择一个默认档位。
 - `defaultMode` 取值为 `default`、`read-only`、`full-access`、`plan`。
 - 实例 id 只允许以小写字母开头，并包含小写字母、数字和连字符；实例创建后 id 不可修改。所有实例都注册为 `type = 'codex'`、`id = 实例 id` 的独立 adapter，Hub 模型路由为 `agent-hub:<实例 id>`。
-- `status()` 按 Hub status 契约始终返回 `warnings` 与 `info` 数组，检查实例实际发现的可执行文件与版本，并在 `info` 中展示可执行文件路径、版本、配置目录、默认模型和默认权限模式；不可用时给出 `diagnostic` 与空 `info`；登录状态和 API 可用性在真正启动会话或首个 turn 时才暴露。
+- `status()` 按 Hub status 契约始终返回 `warnings` 与 `info` 数组，检查实例实际发现的可执行文件与版本，并在 `info` 中展示可执行文件路径、版本、配置目录、默认模型和默认权限模式；可用时在 `warnings` 中标记 fork 与对话回退为实验性能力；不可用时给出 `diagnostic` 与空 `info`；登录状态和 API 可用性在真正启动会话或首个 turn 时才暴露。
 - 插件提供 `./client` 设置页，在 DSH 设置页和插件管理页的行详情中新增、编辑、删除实例；环境变量在设置页用 JSON 对象编辑。添加或编辑实例时会按草稿的可执行文件、配置目录和环境变量调用 Host 的 `/api/agent-codex/catalog` 查询 Codex 模型列表，过滤隐藏模型，并用 `config/read` 解析出的具体模型预填默认模型；目录内模型可以留空推理强度以沿用模型默认档位，目录外模型需要从标准档位中选一个默认档位，其他模型可以按模型添加、修改或删除默认档位覆盖；执行文件、配置目录或环境变量变化会使旧的模型查询结果失效并重新查询。修改显示名会重新注册该实例 adapter，Hub 会释放该实例正在运行的会话，设置页保存前会提示确认；其余字段变更原地生效于新会话和目录查询并刷新 Hub 状态缓存，运行中的会话保持原进程。
 
 ## 能力映射
@@ -65,7 +65,7 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
 - `describeCatalog` 按请求的 cwd、mode、model、reasoningEffort 启动短命 app-server 读取 `config/read` 与 `model/list`，校验模型和推理强度，使用实例环境与默认值，返回空命令和 skill 列表、模型列表、模式列表与 `providerOptionsSchema`，在返回前关闭进程，不创建 thread 或持久化会话。设置页草稿模型查询复用同一套 `config/read` + `model/list` 查询。
 - `openSession` 为每个会话启动独立 `codex app-server --stdio` 进程；通过 `thread/start`、`thread/resume`、`thread/fork` 的 `config.mcp_servers.dsh` 注入本地 stdio MCP 桥配置，并设置 `default_tools_approval_mode: approve` 让 DSH 工具调用统一进入 Hub 工具 pipeline 而不是 Codex 侧再次审批。`thread/start`、`thread/resume`、`thread/fork` 同时传入 cwd、model、approvalPolicy、sandbox 与 config；持久化句柄保存为 `{ version: 1, data: { threadId, models? } }`。
 - 原生会话生命周期：
-  - `create` 调 `thread/start`；`resume`/`import` 用持久化句柄调 `thread/resume`；`fork` 调 `thread/fork`；`revert` 解析 `revertToken` 并用 `thread/fork lastTurnId` 创建子 thread。
+  - `create` 调 `thread/start`；`resume`/`import` 用持久化句柄调 `thread/resume`；`fork` 调 `thread/fork`；`revert` 解析 `revertToken` 并用 `thread/fork lastTurnId` 创建子 thread。`fork` 与 `revert` 目前为实验性能力。
   - `listSessions` 启动短命 app-server 调 `thread/list`（`sortKey: updated_at`、`sortDirection: desc`），跟随 `nextCursor` 分页并支持 `cwd`、`searchTerm`、`limit`，返回 Hub `HarnessSessionSummary`。
   - `readHistory` 先读 `thread/read includeTurns: false` 判断 `historyMode`：分页线程通过 `thread/items/list` 分页读取 `userMessage`/`agentMessage`；旧线程用 `thread/read includeTurns: true` 读取 turns；没有可导入文本时明确报错。
   - `archive` / `unarchive` 分别调用 `thread/archive` 与 `thread/unarchive`。

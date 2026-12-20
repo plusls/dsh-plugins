@@ -135,6 +135,7 @@ describe('Codex plugin instance registration', () => {
     const first = host.adapters.get('codex-main')!
     expect(await first.status()).toMatchObject({
       available: true,
+      warnings: ['会话 fork 与对话回退目前为实验性能力，语义尚未最终确定，后续可能调整。'],
       info: [
         { label: '可执行文件', value: '/fake/codex', description: null },
         { label: '版本', value: '0.170.0', description: null },
