@@ -2,6 +2,11 @@
   "name": "@plusls/dsh-mermaid-pretty",
   "description": "在 DSH 会话中把 Mermaid 代码块渲染成 ChatGPT 风格图表，支持复制图片、查看源码和全屏缩放。",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/plusls/dsh-plugins.git",
+    "directory": "packages/plugins/dsh-mermaid-pretty"
+  },
   "type": "module",
   "main": "lib/index.js",
   "exports": {

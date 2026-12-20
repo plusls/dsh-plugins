@@ -2,6 +2,11 @@
   "name": "@plusls/dsh-agent-hub",
   "description": "为 DSH 提供通用 harness adapter 框架，把原生 agent 接入为普通 DSH Session，并桥接模型、工具、命令、交互、持久化与生命周期。",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/plusls/dsh-plugins.git",
+    "directory": "packages/plugins/dsh-agent-hub"
+  },
   "type": "module",
   "main": "lib/index.js",
   "exports": {

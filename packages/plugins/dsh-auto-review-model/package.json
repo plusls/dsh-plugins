@@ -2,6 +2,11 @@
   "name": "@plusls/dsh-auto-review-model",
   "description": "让 Auto review 的审查请求改用单独指定的 provider、model 和可选 reasoningEffort。",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/plusls/dsh-plugins.git",
+    "directory": "packages/plugins/dsh-auto-review-model"
+  },
   "type": "module",
   "main": "lib/index.js",
   "exports": {
