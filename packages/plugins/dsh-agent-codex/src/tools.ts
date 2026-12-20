@@ -17,6 +17,7 @@ import {
   bridgeJsonObjectSchema,
   type BridgeCallToolResult,
   type BridgeChildMessage,
+  type BridgeEnv,
   type BridgeContentItem,
   type BridgeParentWireMessage,
   type BridgeToolsListResult,
@@ -51,6 +52,13 @@ export interface ToolBridgeAddress {
   readonly port: number
   readonly token: string
   readonly scriptPath: string
+}
+
+interface CodexMcpServerConfig {
+  readonly command: string
+  readonly args: readonly string[]
+  readonly env: BridgeEnv
+  readonly default_tools_approval_mode: 'approve'
 }
 
 function wireNameFor(name: string, used: Set<string>): string {
@@ -208,7 +216,7 @@ export class LaunchToolBridge {
     this.lifetimeAbortController.abort(new Error('Codex MCP bridge closed'))
   }
 
-  mcpServerConfig(): Record<string, unknown> {
+  mcpServerConfig(): CodexMcpServerConfig {
     if (this.port === undefined) throw new Error('Codex MCP bridge is not started')
     const env = bridgeEnvSchema.parse({
       DSH_CODEX_BRIDGE_HOST: this.host,
