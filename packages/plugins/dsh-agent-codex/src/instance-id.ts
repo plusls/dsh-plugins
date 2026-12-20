@@ -14,11 +14,3 @@ export function isInstanceId(value: string): boolean {
 export function isEnvKey(value: string): boolean {
   return ENV_KEY_PATTERN.test(value)
 }
-
-/** Codex 会话列表与历史通过独立 app-server 进程投递实例环境，因此每个实例都支持原生会话发现。 */
-export function supportsNativeSessionDiscovery(_instance: {
-  readonly configDir?: string | null
-  readonly env?: Readonly<Record<string, string>>
-}): boolean {
-  return true
-}
