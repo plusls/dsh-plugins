@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-agent-codex
+      name: '@plusls/dsh-agent-codex'

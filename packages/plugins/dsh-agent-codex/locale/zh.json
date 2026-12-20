@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex",
+    "description": "通过 Agent Hub 把本机配置的一个或多个 Codex 实例接入为普通 DSH Session，复用 DSH 的工具、审批、模型与生命周期管理。"
+  }
+}
