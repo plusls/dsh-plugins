@@ -1,0 +1,240 @@
+import { describe, expect, it } from 'vitest'
+import { CodexAdapter, queryCodexCatalog } from '../src/adapter.ts'
+import type { CodexInstance } from '../src/instances.ts'
+import type { CodexAppServer, CodexExitInfo, CodexRuntime, CodexStartOptions } from '../src/runtime.ts'
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function paramsOf(value: unknown): Readonly<Record<string, unknown>> {
+  return isRecord(value) ? value : {}
+}
+
+class FakeCatalogServer implements CodexAppServer {
+  readonly requests: { readonly method: string; readonly params: unknown }[] = []
+  closed = false
+  historyMode = 'paginated'
+
+  async request(method: string, params?: unknown): Promise<unknown> {
+    this.requests.push({ method, params })
+    const p = paramsOf(params)
+    switch (method) {
+      case 'initialize':
+        return { userAgent: 'codex-cli 0.170.0' }
+      case 'config/read':
+        return { config: { model: 'custom-default', model_reasoning_effort: 'high' } }
+      case 'model/list':
+        return {
+          data: [
+            {
+              id: 'sol',
+              displayName: 'Sol',
+              description: 'fast',
+              supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
+              defaultReasoningEffort: 'low',
+              isDefault: true,
+            },
+            { id: 'hidden', hidden: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
+          ],
+          nextCursor: null,
+        }
+      case 'thread/list': {
+        const cursor = p['cursor']
+        if (typeof cursor !== 'string') {
+          return {
+            data: [
+              { id: 'thread-a', cwd: '/tmp/a', name: 'First', preview: 'first prompt', updatedAt: 100 },
+              { id: 'thread-a', cwd: '/tmp/a', name: 'Duplicate', preview: 'dup', updatedAt: 100 },
+            ],
+            nextCursor: 'page-2',
+          }
+        }
+        return {
+          data: [{ id: 'thread-b', cwd: '/tmp/b', preview: 'second prompt', updatedAt: 200 }],
+          nextCursor: null,
+        }
+      }
+      case 'thread/read': {
+        if (p['includeTurns'] === true) {
+          return {
+            thread: {
+              id: 'thread-a',
+              turns: [{
+                id: 'turn-1',
+                items: [
+                  { type: 'userMessage', content: [{ type: 'text', text: 'legacy question' }] },
+                  { type: 'agentMessage', text: 'legacy answer' },
+                ],
+              }],
+            },
+          }
+        }
+        return { thread: { id: 'thread-a', historyMode: this.historyMode } }
+      }
+      case 'thread/items/list':
+        return {
+          data: [
+            { item: { type: 'userMessage', content: [{ type: 'text', text: 'hello' }] } },
+            { item: { type: 'commandExecution', id: 'c' } },
+            { item: { type: 'agentMessage', text: 'world' } },
+          ],
+          nextCursor: null,
+        }
+      default:
+        return {}
+    }
+  }
+
+  notify(): void {}
+  onNotification(): () => void { return () => undefined }
+  onServerRequest(): () => void { return () => undefined }
+  onExit(_handler: (info: CodexExitInfo) => void): () => void { return () => undefined }
+  async close(): Promise<void> { this.closed = true }
+  stderrTail(): string { return '' }
+}
+
+class FakeRuntime implements CodexRuntime {
+  readonly servers: FakeCatalogServer[] = []
+  readonly startOptions: CodexStartOptions[] = []
+  historyMode = 'paginated'
+
+  async start(options: CodexStartOptions): Promise<CodexAppServer> {
+    this.startOptions.push(options)
+    const server = new FakeCatalogServer()
+    server.historyMode = this.historyMode
+    this.servers.push(server)
+    return server
+  }
+
+  get last(): FakeCatalogServer {
+    const server = this.servers.at(-1)
+    if (server === undefined) throw new Error('no server started')
+    return server
+  }
+}
+
+function makeInstance(overrides: Partial<CodexInstance> = {}): CodexInstance {
+  return {
+    id: 'codex-main',
+    displayName: 'Codex',
+    executable: null,
+    configDir: null,
+    env: {},
+    defaultModel: 'default',
+    defaultMode: 'default',
+    defaultReasoningEfforts: {},
+    ...overrides,
+  }
+}
+
+const DISCOVER = async (): Promise<{ executable: string; version: string }> => ({ executable: '/fake/codex', version: '0.170.0' })
+
+describe('Codex adapter', () => {
+  it('queries the catalog with configured custom default model', async () => {
+    const runtime = new FakeRuntime()
+    const result = await queryCodexCatalog(
+      { executable: null, configDir: null, env: {} },
+      new AbortController().signal,
+      runtime,
+      () => undefined,
+      DISCOVER,
+    )
+    expect(result.defaultModel).toBe('custom-default')
+    expect(result.models.find(model => model.id === 'custom-default')).toMatchObject({
+      reasoningEfforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+    })
+    expect(result.models.some(model => model.id === 'hidden')).toBe(false)
+    expect(runtime.last.requests.map(request => request.method)).toEqual(['initialize', 'config/read', 'model/list'])
+    expect(runtime.last.closed).toBe(true)
+  })
+
+  it('describes the catalog for a launch request', async () => {
+    const runtime = new FakeRuntime()
+    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER })
+    const info = await adapter.describeCatalog({
+      cwd: '/tmp',
+      model: 'sol',
+      reasoningEffort: 'high',
+      config: { mode: 'read-only' },
+    }, new AbortController().signal)
+    expect(info).toMatchObject({
+      config: { model: 'sol', reasoningEffort: 'high', mode: 'read-only', providerOptions: {} },
+      commands: [],
+      skills: [],
+    })
+    expect(info.catalog.models.map(model => model.id)).toEqual(['sol', 'custom-default'])
+    expect(info.catalog.models.find(model => model.id === 'custom-default')?.defaultReasoningEffort).toBe('high')
+    expect(runtime.last.closed).toBe(true)
+    await expect(adapter.describeCatalog({
+      cwd: '/tmp',
+      model: 'sol',
+      reasoningEffort: 'ultra',
+      config: { mode: null },
+    }, new AbortController().signal)).rejects.toThrow(/unknown Codex reasoning effort/)
+    await expect(adapter.describeCatalog({
+      cwd: '/tmp',
+      config: { mode: null, providerOptions: { x: 1 } },
+    }, new AbortController().signal)).rejects.toThrow(/provider options/)
+  })
+
+  it('lists native sessions with pagination and search', async () => {
+    const runtime = new FakeRuntime()
+    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER })
+    const summaries = await adapter.listSessions({})
+    expect(summaries).toEqual([
+      {
+        persistence: { version: 1, data: { threadId: 'thread-a' } },
+        cwd: '/tmp/a',
+        title: 'First',
+        description: 'first prompt',
+        updatedAt: new Date(100_000).toISOString(),
+      },
+      {
+        persistence: { version: 1, data: { threadId: 'thread-b' } },
+        cwd: '/tmp/b',
+        title: 'second prompt',
+        description: 'second prompt',
+        updatedAt: new Date(200_000).toISOString(),
+      },
+    ])
+    const limited = await adapter.listSessions({ query: 'First', cwd: '/tmp/a', limit: 1 })
+    expect(limited).toHaveLength(1)
+    const listRequest = paramsOf(runtime.last.requests.find(request => request.method === 'thread/list')?.params)
+    expect(listRequest).toMatchObject({
+      cwd: '/tmp/a',
+      searchTerm: 'First',
+      sortKey: 'updated_at',
+      sortDirection: 'desc',
+      limit: 1,
+    })
+  })
+
+  it('reads paginated and legacy thread history, and archives threads', async () => {
+    const runtime = new FakeRuntime()
+    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER })
+    const persistence = { version: 1, data: { threadId: 'thread-a' } }
+    expect(await adapter.readHistory(persistence)).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'world' }] },
+    ])
+    expect(runtime.last.requests.map(request => request.method)).toEqual(['initialize', 'thread/read', 'thread/items/list'])
+
+    const legacyRuntime = new FakeRuntime()
+    legacyRuntime.historyMode = 'legacy'
+    const legacyAdapter = new CodexAdapter({ instance: makeInstance(), runtime: legacyRuntime, discover: DISCOVER })
+    expect(await legacyAdapter.readHistory(persistence)).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'legacy question' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'legacy answer' }] },
+    ])
+    expect(legacyRuntime.last.requests.map(request => request.method)).toEqual(['initialize', 'thread/read', 'thread/read'])
+
+    const archiveRuntime = new FakeRuntime()
+    const archiveAdapter = new CodexAdapter({ instance: makeInstance(), runtime: archiveRuntime, discover: DISCOVER })
+    await archiveAdapter.archive(persistence)
+    await archiveAdapter.unarchive(persistence)
+    expect(archiveRuntime.servers.flatMap(server => server.requests.map(request => request.method))).toEqual([
+      'initialize', 'thread/archive', 'initialize', 'thread/unarchive',
+    ])
+  })
+})
