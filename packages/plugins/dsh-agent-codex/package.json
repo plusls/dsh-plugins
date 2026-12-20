@@ -11,9 +11,7 @@
     "./icon": "./icon.svg"
   },
   "files": [
-    "lib/index.js",
-    "lib/client.js",
-    "lib/mcp-bridge.js",
+    "lib/*.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

@@ -62,7 +62,10 @@ export function toolCallFromItem(item: CodexThreadItem): ExternalToolCall | null
       }
     case 'fileChange': {
       const diffs = item.changes.map(change => change.diff).filter(diff => diff.trim().length > 0)
-      const paths = item.changes.map(change => change.path)
+      const paths = [...new Set(item.changes.flatMap(change =>
+        change.kind.type === 'update' && change.kind.move_path !== null
+          ? [change.path, change.kind.move_path]
+          : [change.path]))]
       if (diffs.length === 0) {
         return {
           id: item.id,
@@ -71,7 +74,9 @@ export function toolCallFromItem(item: CodexThreadItem): ExternalToolCall | null
           name: 'fileChange',
           data: item.changes.map(change => ({
             path: change.path,
-            kind: { type: change.kind.type },
+            kind: change.kind.type === 'update'
+              ? { type: 'update', move_path: change.kind.move_path }
+              : { type: change.kind.type },
             diff: change.diff,
           })),
         }
@@ -95,6 +100,7 @@ export function toolCallFromItem(item: CodexThreadItem): ExternalToolCall | null
       }
     }
     case 'webSearch':
+      if (item.query.length === 0) return null
       return { id: item.id, kind: 'web_search', kindVersion: 1, name: 'webSearch', data: { query: item.query } }
     case 'dynamicToolCall': {
       const namespace = item.namespace !== null && item.namespace.length > 0 ? item.namespace : null
@@ -171,7 +177,9 @@ function dynamicToolText(contentItems: readonly string[] | null): string {
 }
 
 function changesSummary(changes: readonly FileUpdateChange[]): string {
-  return changes.map(change => change.kind.type + ' ' + change.path).join('\n')
+  return changes.map(change => change.kind.type === 'update' && change.kind.move_path !== null
+    ? change.kind.type + ' ' + change.path + ' -> ' + change.kind.move_path
+    : change.kind.type + ' ' + change.path).join('\n')
 }
 
 function commandOutcome(item: CommandExecutionItem): ExternalToolOutcome | null {
@@ -301,11 +309,15 @@ export function translateTurnEnd(turn: TurnCompleted): TranslatedTurnEnd | null 
     case 'interrupted':
       return { reason: 'aborted' }
     case 'failed': {
-      const message = turn.error.message.trim().length > 0 ? turn.error.message : 'Codex turn failed'
-      return { reason: 'error', error: { message, code: turn.error.code } }
+      const error = turn.error
+      const message = error !== null && error.message.trim().length > 0 ? error.message : 'Codex turn failed'
+      return { reason: 'error', error: { message, code: error === null ? null : error.code } }
+    }
+    default: {
+      const unreachable: never = turn
+      throw new TypeError('unexpected Codex turn status ' + JSON.stringify(unreachable))
     }
   }
-  throw new TypeError('unexpected Codex turn status')
 }
 
 /** 把协议 breakdown 转成完整用量；所有字段均为非负整数。 */

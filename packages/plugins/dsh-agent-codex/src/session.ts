@@ -1,6 +1,5 @@
 /** Codex HarnessSession：app-server 进程、事件翻译与 DSH 会话契约；协议输入在边界用 zod 解析。 */
 
-import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -81,15 +80,32 @@ import {
   type TokenUsageTotals,
 } from './translate.ts'
 
-const PERSISTENCE_VERSION = 1
+const PERSISTENCE_VERSION = 2
+
+const legacyNativePersistenceSchema = z.object({
+  version: z.literal(1),
+  data: z.object({
+    threadId: z.string().min(1),
+    models: z.array(z.string().min(1)).optional(),
+  }),
+}).transform(state => ({
+  threadId: state.data.threadId,
+  /** 旧版 v1 句柄缺失 models 表示无额外模型；'default' 是旧版默认模型别名，迁移时丢弃。 */
+  explicitModels: (state.data.models ?? []).filter(model => model !== 'default'),
+}))
 
 const nativePersistenceSchema = z.object({
   version: z.literal(PERSISTENCE_VERSION),
-  data: z.object({
+  data: z.strictObject({
     threadId: z.string().min(1),
     models: z.array(z.string().min(1)),
   }),
-})
+}).transform(state => ({
+  threadId: state.data.threadId,
+  explicitModels: state.data.models,
+}))
+
+const nativePersistenceSchemaUnion = z.union([legacyNativePersistenceSchema, nativePersistenceSchema])
 
 const revertTokenSchema = z.strictObject({
   version: z.literal(1),
@@ -136,14 +152,11 @@ export function readNativeSession(state: HarnessPersistence | null): NativeSessi
   if (state === null) {
     throw new Error('Codex native session handle is missing; the Session cannot be resumed')
   }
-  const parsed = nativePersistenceSchema.safeParse(state)
+  const parsed = nativePersistenceSchemaUnion.safeParse(state)
   if (!parsed.success) {
     throw new TypeError('invalid Codex native session handle: ' + parsed.error.message, { cause: parsed.error })
   }
-  return {
-    threadId: parsed.data.data.threadId,
-    explicitModels: parsed.data.data.models,
-  }
+  return parsed.data
 }
 
 export function readNativeThreadId(state: HarnessPersistence | null): string {
@@ -187,10 +200,12 @@ export interface CodexSessionStart {
   readonly version: string
   readonly instance: CodexInstance
   readonly warn: (message: string) => void
-  /** 基础环境变量；省略时读取 process.env。 */
-  readonly baseEnv?: NodeJS.ProcessEnv
-  /** 测试可注入的 id 生成器；默认使用 randomUUID。 */
-  readonly newId?: () => string
+  /** 基础环境变量，由组合根注入。 */
+  readonly baseEnv: NodeJS.ProcessEnv
+  /** id 生成器，由组合根注入。 */
+  readonly newId: () => string
+  /** 时钟，由组合根注入。 */
+  readonly now: () => number
   /** 测试可注入的 bridge token；省略时由 LaunchToolBridge 随机生成。 */
   readonly bridgeToken?: string
 }
@@ -235,6 +250,10 @@ interface ExternalToolCallState {
   readonly call: ExternalToolCall
   finished: boolean
 }
+
+type CodexUserInput =
+  | { readonly type: 'text'; readonly text: string; readonly text_elements: readonly [] }
+  | { readonly type: 'localImage'; readonly path: string }
 
 interface EventQueue extends AsyncIterableIterator<HarnessEvent> {
   push: (event: HarnessEvent) => void
@@ -330,10 +349,12 @@ export class CodexSession implements HarnessSession {
   private reportedCwd: string
   /** null 表示当前没有活动轮次。 */
   private activeTurn: ActiveTurn | null = null
-  private pendingInject: Record<string, unknown>[] = []
+  private pendingInject: CodexUserInput[] = []
   /** null 表示尚未创建临时图片目录。 */
   private mediaDirPromise: Promise<string> | null = null
   private disposed = false
+  /** true 表示收到不可恢复的协议错误，已关闭事件流。 */
+  private protocolFailed = false
   /** null 表示尚未开始 dispose。 */
   private disposePromise: Promise<void> | null = null
 
@@ -379,10 +400,13 @@ export class CodexSession implements HarnessSession {
     const source = resolveOriginSource(launch.origin, stored)
     const writeHandle = source.kind === 'create' || source.kind === 'fork' || source.kind === 'revert'
     const preservedModels: readonly string[] = source.kind === 'create' ? [] : source.handle.explicitModels
-    if (launch.signal.aborted) throw new Error('Codex session start was aborted')
+    if (launch.signal.aborted) {
+      throw new Error('Codex session start was aborted', { cause: launch.signal.reason })
+    }
 
-    const baseEnv = init.baseEnv ?? process.env
-    const newId = init.newId ?? randomUUID
+    const baseEnv = init.baseEnv
+    const newId = init.newId
+    const now = init.now
     const toolBridge = new LaunchToolBridge(launch, warn, init.bridgeToken)
     let mountedSkill: MountedSharedSkill | null = null
     let server: CodexAppServer | null = null
@@ -410,7 +434,7 @@ export class CodexSession implements HarnessSession {
       }, launch.signal)
       server = appServer
       appServer.onServerRequest(async ({ method, params, signal }) =>
-        await handleCodexServerRequest(launch, method, params, signal))
+        await handleCodexServerRequest(launch, method, params, signal, now))
       await appServer.request('skills/extraRoots/set', { extraRoots: [skill.path] })
       launch.signal.throwIfAborted()
       const { entries, defaults: configDefaults } = await queryCodexModels(appServer, launch.cwd)
@@ -567,7 +591,7 @@ export class CodexSession implements HarnessSession {
       if (launch.signal.aborted) {
         if (createdThreadId !== null) await archiveCreatedThread(appServer, warn, createdThreadId)
         await createdSession.dispose()
-        throw new Error('Codex session start was aborted')
+        throw new Error('Codex session start was aborted', { cause: launch.signal.reason })
       }
       server = null
       createdThreadId = null
@@ -625,21 +649,16 @@ export class CodexSession implements HarnessSession {
       throw new Error('Codex inject input belongs to another turn')
     }
     const blocks = input.messages.flatMap(message => [...message.content])
-    if (blocks.length === 0) {
-      if (mode === 'inject') return
-      throw new TypeError('Codex input contains no deliverable content')
-    }
     const userInputs = await this.buildUserInputs(blocks, this.launch.signal)
     if (this.disposed) throw new Error('Codex session is disposed')
     if (mode === 'inject') {
       this.pendingInject.push(...userInputs)
       return
     }
-    const buffered = this.pendingInject.splice(0)
-    const combined = [...buffered, ...userInputs]
-    if (combined.length === 0) throw new TypeError('Codex input contains no deliverable content')
     if (mode === 'followup') {
       await this.toolBridge.refresh()
+      const buffered = this.pendingInject.splice(0)
+      const combined = [...buffered, ...userInputs]
       const turn: ActiveTurn = {
         turnId: context.turnId,
         model: this.configValue.model,
@@ -669,6 +688,8 @@ export class CodexSession implements HarnessSession {
       return
     }
     if (active === null) throw new Error('Codex steer input requires an active turn')
+    const buffered = this.pendingInject.splice(0)
+    const combined = [...buffered, ...userInputs]
     try {
       const nativeTurnId = await this.waitNativeTurnId(active)
       if (this.disposed) throw new Error('Codex session is disposed')
@@ -772,7 +793,6 @@ export class CodexSession implements HarnessSession {
   }
 
   private async disposeNow(): Promise<void> {
-    if (this.disposed) return
     this.disposed = true
     this.launch.signal.removeEventListener('abort', this.lifetimeAbort)
     const turn = this.activeTurn
@@ -805,8 +825,8 @@ export class CodexSession implements HarnessSession {
     return await this.mediaDirPromise
   }
 
-  private async buildUserInputs(blocks: readonly ContentBlock[], signal: AbortSignal): Promise<Record<string, unknown>[]> {
-    const inputs: Record<string, unknown>[] = []
+  private async buildUserInputs(blocks: readonly ContentBlock[], signal: AbortSignal): Promise<CodexUserInput[]> {
+    const inputs: CodexUserInput[] = []
     for (const block of blocks) {
       switch (block.type) {
         case 'text':
@@ -835,7 +855,7 @@ export class CodexSession implements HarnessSession {
     return inputs
   }
 
-  private turnStartParams(turn: ActiveTurn, input: readonly Record<string, unknown>[]): Record<string, unknown> {
+  private turnStartParams(turn: ActiveTurn, input: readonly CodexUserInput[]): Record<string, unknown> {
     const modeDef = modeDefinitionOf(this.configValue.mode)
     return {
       threadId: this.nativeThreadId,
@@ -844,18 +864,14 @@ export class CodexSession implements HarnessSession {
       effort: this.configValue.reasoningEffort,
       approvalPolicy: modeDef.approvalPolicy,
       sandboxPolicy: sandboxPolicyFor(modeDef),
-      ...(modeDef.collaborationMode === 'plan'
-        ? {
-          collaborationMode: {
-            mode: 'plan',
-            settings: {
-              model: turn.model,
-              reasoning_effort: this.configValue.reasoningEffort,
-              developer_instructions: null,
-            },
-          },
-        }
-        : {}),
+      collaborationMode: {
+        mode: modeDef.collaborationMode,
+        settings: {
+          model: turn.model,
+          reasoning_effort: this.configValue.reasoningEffort,
+          developer_instructions: null,
+        },
+      },
     }
   }
 
@@ -973,7 +989,15 @@ export class CodexSession implements HarnessSession {
   }
 
   private handleNotification(method: string, rawParams: unknown): void {
-    if (this.disposed) return
+    if (this.disposed || this.protocolFailed) return
+    try {
+      this.dispatchNotification(method, rawParams)
+    } catch (error: unknown) {
+      this.handleProtocolFailure(error)
+    }
+  }
+
+  private dispatchNotification(method: string, rawParams: unknown): void {
     switch (method) {
       case 'warning': {
         const params = warningNotificationSchema.parse(rawParams)
@@ -1039,6 +1063,35 @@ export class CodexSession implements HarnessSession {
       default:
         return
     }
+  }
+
+  private handleProtocolFailure(error: unknown): void {
+    if (this.protocolFailed || this.disposed) return
+    this.protocolFailed = true
+    const message = 'Codex app-server protocol error: ' + messageOfError(error)
+    this.warnOnce('protocol:' + message, 'codex: ' + message)
+    const turn = this.activeTurn
+    if (turn !== null) {
+      if (turn.cancel !== null) {
+        this.flushPendingAssistant(turn, { interrupted: true })
+        this.settleExternalToolCalls(turn, { status: 'cancelled', output: null, error: null, truncated: false })
+        this.eventQueue.push({ type: 'turn-end', turnId: turn.turnId, reason: 'aborted' })
+      } else {
+        this.flushPendingAssistant(turn)
+        this.settleExternalToolCalls(turn, { status: 'failed', output: null, error: 'Codex protocol error', truncated: false })
+        this.eventQueue.push({
+          type: 'turn-end',
+          turnId: turn.turnId,
+          reason: 'error',
+          error: { message, code: 'CODEX_PROTOCOL' },
+        })
+      }
+      this.clearActiveTurn(turn)
+    }
+    this.eventQueue.close()
+    void this.server.close().catch((closeError: unknown) => {
+      this.warn('codex: app-server close failed: ' + messageOfError(closeError))
+    })
   }
 
   private warnOnce(key: string, message: string): void {

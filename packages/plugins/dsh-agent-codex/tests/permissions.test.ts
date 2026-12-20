@@ -6,7 +6,14 @@ import type {
   HarnessToolCall,
   HarnessToolResult,
 } from '@plusls/dsh-agent-hub'
-import { handleCodexServerRequest } from '../src/permissions.ts'
+import { handleCodexServerRequest as handleRequest } from '../src/permissions.ts'
+
+const handleCodexServerRequest = (
+  launch: HarnessLaunch,
+  method: string,
+  rawParams: unknown,
+  signal: AbortSignal,
+): Promise<unknown> => handleRequest(launch, method, rawParams, signal, () => 0)
 
 type Responder = (request: HarnessInteractionRequest, signal: AbortSignal) => Promise<HarnessInteractionResponse>
 
@@ -63,7 +70,6 @@ describe('Codex server request handling', () => {
       actions: [
         { id: 'allow', label: 'Allow', behavior: 'allow' },
         { id: 'allow-session', label: 'Allow for session', behavior: 'allow' },
-        { id: 'deny', label: 'Deny', behavior: 'deny' },
       ],
     })
     expect(requests[0]?.kind === 'permission' ? requests[0].description : '').toContain('command: ls -la')
@@ -116,7 +122,6 @@ describe('Codex server request handling', () => {
       'allow-session',
       'allow-execpolicy-0',
       'allow-network-0',
-      'deny',
     ])
     expect(request.actions.find(action => action.id === 'allow-execpolicy-0')?.label).toContain('curl')
     expect(request.actions.find(action => action.id === 'allow-network-0')?.label).toContain('example.com')
@@ -133,7 +138,7 @@ describe('Codex server request handling', () => {
       .toEqual({ decision: { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action: 'allow' } } } })
     mode = 'reject'
     expect(await handleCodexServerRequest(launch, 'item/commandExecution/requestApproval', params, launch.signal))
-      .toEqual({ decision: 'decline' })
+      .toEqual({ decision: 'cancel' })
     mode = 'cancel'
     expect(await handleCodexServerRequest(launch, 'item/commandExecution/requestApproval', params, launch.signal))
       .toEqual({ decision: 'cancel' })
@@ -161,6 +166,65 @@ describe('Codex server request handling', () => {
     }, launch.signal)
     if (request?.kind !== 'permission') throw new Error('missing permission request')
     expect(request.actions.map(action => action.id)).toEqual(['allow', 'deny'])
+  })
+
+  it('uses only decisions allowed by the Codex approval request', async () => {
+    const requests: HarnessInteractionRequest[] = []
+    let allow = true
+    const launch = makeLaunch(async (request) => {
+      requests.push(request)
+      if (request.kind !== 'permission') throw new Error('expected permission')
+      const selected = request.actions.find(action => action.behavior === (allow ? 'allow' : 'deny'))
+      if (selected === undefined) throw new Error('missing action')
+      if (selected.behavior === 'deny') return { kind: 'permission', decision: 'rejected', actionId: selected.id, reason: null }
+      return { kind: 'permission', decision: 'allowed-once', actionId: selected.id, updatedInput: null }
+    })
+    const params = {
+      kind: 'command',
+      threadId: 't',
+      turnId: 'u',
+      itemId: 'i',
+      startedAtMs: 0,
+      command: 'ls',
+      cwd: '/tmp',
+      availableDecisions: ['accept', 'cancel'],
+    }
+    expect(await handleCodexServerRequest(launch, 'item/commandExecution/requestApproval', params, launch.signal))
+      .toEqual({ decision: 'accept' })
+    expect(requests[0]?.kind === 'permission' ? requests[0].actions.map(action => action.id) : []).toEqual(['allow', 'deny'])
+    expect(requests[0]?.kind === 'permission' ? requests[0].actions.find(action => action.id === 'deny')?.label : '').toBe('Cancel')
+    allow = false
+    expect(await handleCodexServerRequest(launch, 'item/commandExecution/requestApproval', params, launch.signal))
+      .toEqual({ decision: 'cancel' })
+
+    // 只有拒绝决策时不发起 Hub 交互，直接按允许的决策返回。
+    const noAllowRequests: HarnessInteractionRequest[] = []
+    const noAllowLaunch = makeLaunch(async (request) => {
+      noAllowRequests.push(request)
+      throw new Error('should not request interaction')
+    })
+    expect(await handleCodexServerRequest(noAllowLaunch, 'item/commandExecution/requestApproval', {
+      kind: 'command',
+      threadId: 't',
+      turnId: 'u',
+      itemId: 'i',
+      startedAtMs: 0,
+      command: 'ls',
+      cwd: '/tmp',
+      availableDecisions: ['decline', 'cancel'],
+    }, noAllowLaunch.signal)).toEqual({ decision: 'decline' })
+    expect(noAllowRequests).toHaveLength(0)
+
+    await expect(handleCodexServerRequest(noAllowLaunch, 'item/commandExecution/requestApproval', {
+      kind: 'command',
+      threadId: 't',
+      turnId: 'u',
+      itemId: 'i',
+      startedAtMs: 0,
+      command: 'ls',
+      cwd: '/tmp',
+      availableDecisions: [],
+    }, noAllowLaunch.signal)).rejects.toThrow(/no available decisions/)
   })
 
   it('rejects malformed exec policy amendments', async () => {
@@ -443,12 +507,125 @@ describe('Codex server request handling', () => {
     }, launch.signal)).rejects.toThrow()
   })
 
+  it('rejects malformed permissions and MCP form constraints at the boundary', async () => {
+    const launch = makeLaunch(async () => ({ kind: 'permission', decision: 'rejected', actionId: null, reason: null }))
+    const baseParams = {
+      threadId: 't',
+      turnId: 'u',
+      itemId: 'i',
+      environmentId: null,
+      startedAtMs: 0,
+      cwd: '/tmp',
+      reason: null,
+    }
+    await expect(handleCodexServerRequest(launch, 'item/permissions/requestApproval', {
+      ...baseParams,
+      permissions: { network: { enabled: 'yes' }, fileSystem: null },
+    }, launch.signal)).rejects.toThrow()
+    await expect(handleCodexServerRequest(launch, 'item/permissions/requestApproval', {
+      ...baseParams,
+      permissions: { network: null, fileSystem: 42 },
+    }, launch.signal)).rejects.toThrow()
+    await expect(handleCodexServerRequest(launch, 'item/commandExecution/requestApproval', {
+      kind: 'unknown',
+      threadId: 't',
+      turnId: 'u',
+      itemId: 'i',
+      startedAtMs: 0,
+      command: 'ls',
+      cwd: '/tmp',
+      networkApprovalContext: { host: 'example.com', protocol: 'ftp' },
+      availableDecisions: [],
+    }, launch.signal)).rejects.toThrow()
+    await expect(handleCodexServerRequest(launch, 'item/tool/requestUserInput', {
+      threadId: 't',
+      turnId: 'u',
+      itemId: 'i',
+      isBlocking: true,
+      autoResolutionMs: null,
+      questions: [],
+    }, launch.signal)).rejects.toThrow()
+    await expect(handleCodexServerRequest(launch, 'item/tool/requestUserInput', {
+      threadId: 't',
+      turnId: 'u',
+      itemId: 'i',
+      isBlocking: true,
+      autoResolutionMs: null,
+      questions: [
+        { id: 'q1', header: '', question: 'A', isOther: false, isSecret: false, options: null },
+        { id: 'q1', header: '', question: 'B', isOther: false, isSecret: false, options: null },
+      ],
+    }, launch.signal)).rejects.toThrow(/unique/)
+    await expect(handleCodexServerRequest(launch, 'mcpServer/elicitation/request', {
+      threadId: 't',
+      turnId: 'u',
+      serverName: 'other',
+      mode: 'form',
+      message: 'Fill',
+      requestedSchema: {
+        type: 'object',
+        properties: { bad: { type: 'string', enum: [] } },
+      },
+      _meta: null,
+    }, launch.signal)).rejects.toThrow()
+    await expect(handleCodexServerRequest(launch, 'mcpServer/elicitation/request', {
+      threadId: 't',
+      turnId: 'u',
+      serverName: 'other',
+      mode: 'form',
+      message: 'Fill',
+      requestedSchema: {
+        type: 'object',
+        properties: { '': { type: 'string' } },
+      },
+      _meta: null,
+    }, launch.signal)).rejects.toThrow()
+  })
+
+  it('validates MCP form constraints and maps options by label', async () => {
+    let formValues: Record<string, string | string[]> = {}
+    const launch = makeLaunch(async (request) => {
+      if (request.kind !== 'form') throw new Error('expected form')
+      return { kind: 'form', values: formValues }
+    })
+    const params = {
+      threadId: 't',
+      turnId: 'u',
+      serverName: 'other',
+      mode: 'form',
+      message: 'Fill',
+      requestedSchema: {
+        type: 'object',
+        required: ['name'],
+        properties: {
+          name: { type: 'string', minLength: 3, maxLength: 5 },
+          count: { type: 'number', minimum: 1, maximum: 10 },
+          tags: { type: 'array', minItems: 1, maxItems: 2, items: { type: 'string', enum: ['a', 'b'] } },
+          choice: { type: 'string', oneOf: [{ title: 'A', const: 'B' }, { title: 'B', const: 'C' }] },
+        },
+      },
+      _meta: null,
+    }
+    formValues = { name: 'Ada', count: '3', tags: ['a'], choice: 'B' }
+    expect(await handleCodexServerRequest(launch, 'mcpServer/elicitation/request', params, launch.signal))
+      .toEqual({ action: 'accept', content: { name: 'Ada', count: 3, tags: ['a'], choice: 'C' }, _meta: null })
+    formValues = { name: 'B', count: '3', tags: ['a'], choice: 'B' }
+    await expect(handleCodexServerRequest(launch, 'mcpServer/elicitation/request', params, launch.signal))
+      .rejects.toThrow(/at least 3 characters/)
+    formValues = { name: 'Ada', count: '0', tags: ['a'], choice: 'B' }
+    await expect(handleCodexServerRequest(launch, 'mcpServer/elicitation/request', params, launch.signal))
+      .rejects.toThrow(/at least 1/)
+    formValues = { name: 'Ada', count: '3', tags: [], choice: 'B' }
+    await expect(handleCodexServerRequest(launch, 'mcpServer/elicitation/request', params, launch.signal))
+      .rejects.toThrow(/at least 1 items/)
+  })
+
   it('answers current time, maps legacy approvals and rejects unknown requests', async () => {
     const launch = makeLaunch(async (request) => {
       if (request.kind !== 'permission') throw new Error('expected permission')
       return { kind: 'permission', decision: 'allowed-once', actionId: 'allow-session', updatedInput: null }
     })
-    const current = await handleCodexServerRequest(launch, 'currentTime/read', { threadId: 't' }, launch.signal, () => 1_700_000_000_500)
+    const current = await handleRequest(launch, 'currentTime/read', { threadId: 't' }, launch.signal, () => 1_700_000_000_500)
     expect(current).toEqual({ currentTimeAt: 1_700_000_000 })
     expect(await handleCodexServerRequest(launch, 'execCommandApproval', {
       conversationId: 't',

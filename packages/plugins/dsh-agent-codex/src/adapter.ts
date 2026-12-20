@@ -38,28 +38,36 @@ import { agentMessageText, messageOfError, userMessageText } from './translate.t
 
 const DISCOVERY_CACHE_MS = 10_000
 
+export type CodexDiscover = (options: {
+  readonly explicit?: string
+  readonly env: NodeJS.ProcessEnv
+  readonly home: string
+}) => Promise<DiscoveredCodex>
+
 export interface CatalogQueryContext {
   readonly cwd: string
+  readonly baseEnv: NodeJS.ProcessEnv
+  readonly home: string
   readonly runtime?: CodexRuntime
   readonly warn?: (message: string) => void
-  readonly discover?: (options: { readonly explicit?: string; readonly env: NodeJS.ProcessEnv; readonly home?: string }) => Promise<DiscoveredCodex>
-  readonly baseEnv?: NodeJS.ProcessEnv
-  readonly home?: string
+  readonly discover?: CodexDiscover
+}
+
+/** 副作用依赖由组合根统一创建，再逐层传给 adapter 与 session。 */
+export interface CodexRuntimeAmbient {
+  readonly now: () => number
+  readonly cwd: () => string
+  readonly baseEnv: NodeJS.ProcessEnv
+  readonly home: string
+  readonly newId: () => string
 }
 
 export interface CodexAdapterOptions {
   readonly instance: CodexInstance
+  readonly ambient: CodexRuntimeAmbient
   readonly runtime?: CodexRuntime
   readonly warn?: (message: string) => void
-  readonly discover?: (options: { readonly explicit?: string; readonly env: NodeJS.ProcessEnv; readonly home?: string }) => Promise<DiscoveredCodex>
-  /** 测试可注入时钟；默认使用系统时间。 */
-  readonly now?: () => number
-  /** 测试可注入工作目录；默认读取 process.cwd()。 */
-  readonly cwd?: () => string
-  /** 测试可注入基础环境变量；默认读取 process.env。 */
-  readonly baseEnv?: NodeJS.ProcessEnv
-  /** 透传给 Codex CLI 发现的 home 目录；省略时由 discovery 读取系统 home。 */
-  readonly home?: string
+  readonly discover?: CodexDiscover
 }
 
 function nonEmpty(value: string | null | undefined): string | undefined {
@@ -97,13 +105,12 @@ export async function queryCodexCatalog(
 ): Promise<CodexCatalogQueryResult> {
   const runtime = context.runtime ?? createCodexRuntime()
   const warn = context.warn ?? (() => undefined)
-  const baseEnv = context.baseEnv ?? process.env
-  const env = instanceEnvironment({ configDir: query.configDir, env: query.env }, baseEnv)
+  const env = instanceEnvironment({ configDir: query.configDir, env: query.env }, context.baseEnv)
   const discover = context.discover ?? discoverCodexExecutable
   const discovered = await discover({
     ...(query.executable === null ? {} : { explicit: query.executable }),
     env,
-    ...(context.home === undefined ? {} : { home: context.home }),
+    home: context.home,
   })
   signal.throwIfAborted()
   return await withAppServer(runtime, {
@@ -133,10 +140,7 @@ export class CodexAdapter implements HarnessAdapter {
   private readonly runtime: CodexRuntime
   private readonly warn: (message: string) => void
   private readonly customDiscover: CodexAdapterOptions['discover']
-  private readonly now: () => number
-  private readonly cwd: () => string
-  private readonly baseEnv: NodeJS.ProcessEnv
-  private readonly home: string | undefined
+  private readonly ambient: CodexRuntimeAmbient
   private generation = 0
   private cached: { readonly expiresAt: number; readonly generation: number; readonly promise: Promise<DiscoveredCodex> } | undefined
 
@@ -146,10 +150,7 @@ export class CodexAdapter implements HarnessAdapter {
     this.runtime = options.runtime ?? createCodexRuntime()
     this.warn = options.warn ?? (() => undefined)
     this.customDiscover = options.discover
-    this.now = options.now ?? Date.now
-    this.cwd = options.cwd ?? (() => process.cwd())
-    this.baseEnv = options.baseEnv ?? process.env
-    this.home = options.home
+    this.ambient = options.ambient
   }
 
   /** 已注册的 adapter 在配置热更新时原地替换实例配置，无需重新注册。 */
@@ -166,7 +167,7 @@ export class CodexAdapter implements HarnessAdapter {
     const instance = this.instance
     try {
       const discovered = await this.discover(instance)
-      const configuredDir = instance.configDir ?? instanceEnvironment(instance, this.baseEnv)['CODEX_HOME'] ?? 'Codex 默认'
+      const configuredDir = instance.configDir ?? instanceEnvironment(instance, this.ambient.baseEnv)['CODEX_HOME'] ?? 'Codex 默认'
       return {
         available: true,
         warnings: [CodexAdapter.EXPERIMENTAL_FEATURES_WARNING],
@@ -226,7 +227,7 @@ export class CodexAdapter implements HarnessAdapter {
     signal.throwIfAborted()
     return await withAppServer(this.runtime, {
       executable: discovered.executable,
-      env: instanceEnvironment(instance, this.baseEnv),
+      env: instanceEnvironment(instance, this.ambient.baseEnv),
       cwd: request.cwd,
       warn: this.warn,
     }, signal, async server => {
@@ -275,7 +276,9 @@ export class CodexAdapter implements HarnessAdapter {
       version: discovered.version,
       instance,
       warn: this.warn,
-      baseEnv: this.baseEnv,
+      baseEnv: this.ambient.baseEnv,
+      newId: this.ambient.newId,
+      now: this.ambient.now,
     })
   }
 
@@ -284,8 +287,8 @@ export class CodexAdapter implements HarnessAdapter {
     const discovered = await this.discover(instance)
     return await withAppServer(this.runtime, {
       executable: discovered.executable,
-      env: instanceEnvironment(instance, this.baseEnv),
-      cwd: this.cwd(),
+      env: instanceEnvironment(instance, this.ambient.baseEnv),
+      cwd: this.ambient.cwd(),
       warn: this.warn,
     }, undefined, async server => {
       const summaries: HarnessSessionSummary[] = []
@@ -335,8 +338,8 @@ export class CodexAdapter implements HarnessAdapter {
     const discovered = await this.discover(instance)
     return await withAppServer(this.runtime, {
       executable: discovered.executable,
-      env: instanceEnvironment(instance, this.baseEnv),
-      cwd: this.cwd(),
+      env: instanceEnvironment(instance, this.ambient.baseEnv),
+      cwd: this.ambient.cwd(),
       warn: this.warn,
     }, undefined, async server => {
       const rows = await readHistoryItems(server, threadId)
@@ -372,8 +375,8 @@ export class CodexAdapter implements HarnessAdapter {
     const discovered = await this.discover(instance)
     await withAppServer(this.runtime, {
       executable: discovered.executable,
-      env: instanceEnvironment(instance, this.baseEnv),
-      cwd: this.cwd(),
+      env: instanceEnvironment(instance, this.ambient.baseEnv),
+      cwd: this.ambient.cwd(),
       warn: this.warn,
     }, undefined, async server => {
       await server.request('thread/archive', { threadId })
@@ -386,8 +389,8 @@ export class CodexAdapter implements HarnessAdapter {
     const discovered = await this.discover(instance)
     await withAppServer(this.runtime, {
       executable: discovered.executable,
-      env: instanceEnvironment(instance, this.baseEnv),
-      cwd: this.cwd(),
+      env: instanceEnvironment(instance, this.ambient.baseEnv),
+      cwd: this.ambient.cwd(),
       warn: this.warn,
     }, undefined, async server => {
       await server.request('thread/unarchive', { threadId })
@@ -395,14 +398,14 @@ export class CodexAdapter implements HarnessAdapter {
   }
 
   private discover(instance: CodexInstance): Promise<DiscoveredCodex> {
-    const now = this.now()
+    const now = this.ambient.now()
     if (this.cached !== undefined && this.cached.generation === this.generation && now < this.cached.expiresAt) {
       return this.cached.promise
     }
     const options = {
       ...(instance.executable === null ? {} : { explicit: instance.executable }),
-      env: instanceEnvironment(instance, this.baseEnv),
-      ...(this.home === undefined ? {} : { home: this.home }),
+      env: instanceEnvironment(instance, this.ambient.baseEnv),
+      home: this.ambient.home,
     }
     const promise = this.customDiscover === undefined
       ? discoverCodexExecutable(options)

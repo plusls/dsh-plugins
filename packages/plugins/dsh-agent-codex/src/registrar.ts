@@ -1,7 +1,7 @@
 /** Codex 实例与 Hub 注册的同步层；与 Cordis 上下文解耦以便测试。 */
 
 import type { HarnessAdapter } from '@plusls/dsh-agent-hub'
-import { CodexAdapter } from './adapter.ts'
+import type { CodexAdapter } from './adapter.ts'
 import { resolveInstances, type CodexInstance, type InstanceConfig } from './instances.ts'
 import { messageOfError } from './translate.ts'
 
@@ -42,7 +42,8 @@ function sameInstance(left: CodexInstance, right: CodexInstance): boolean {
 export async function installInstances(
   host: InstanceHost,
   readInstances: () => Readonly<Record<string, InstanceConfig>>,
-  createAdapter: CodexAdapterFactory = (instance, warn) => new CodexAdapter({ instance, warn }),
+  createAdapter: CodexAdapterFactory,
+  home: string,
 ): Promise<void> {
   const registered = new Map<string, RegisteredInstance>()
   let disposed = false
@@ -65,7 +66,7 @@ export async function installInstances(
 
   const reconcile = async (): Promise<void> => {
     if (disposed) return
-    const desired = resolveInstances(readInstances())
+    const desired = resolveInstances(readInstances(), home)
     const desiredIds = new Set(desired.map(instance => instance.id))
     for (const [id, current] of registered) {
       if (desiredIds.has(id)) continue

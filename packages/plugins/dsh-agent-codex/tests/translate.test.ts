@@ -64,7 +64,7 @@ describe('Codex translation', () => {
     const fileStart = parseKnownItem({
       id: 'call_file',
       type: 'fileChange',
-      changes: [{ path: 'a.txt', kind: { type: 'update' }, diff }],
+      changes: [{ path: 'a.txt', kind: { type: 'update', move_path: null }, diff }],
       status: 'inProgress',
     })
     if (fileStart === null) throw new Error('missing file item')
@@ -80,7 +80,7 @@ describe('Codex translation', () => {
     const fileDone = parseKnownItem({
       id: 'call_file',
       type: 'fileChange',
-      changes: [{ path: 'a.txt', kind: { type: 'update' }, diff }],
+      changes: [{ path: 'a.txt', kind: { type: 'update', move_path: null }, diff }],
       status: 'completed',
     })
     if (fileDone === null) throw new Error('missing completed file item')
@@ -174,6 +174,23 @@ describe('Codex translation', () => {
     })
     if (searchDone === null) throw new Error('missing search done item')
     expect(toolResultFromItem(searchCall, searchDone)).toMatchObject({ outcome: { status: 'completed', output: '[{"title":"x"}]' } })
+    const emptySearch = parseKnownItem({ id: 'call_empty_search', type: 'webSearch', query: '', results: null })
+    if (emptySearch === null) throw new Error('missing empty search item')
+    expect(toolCallFromItem(emptySearch)).toBeNull()
+    const moved = parseKnownItem({
+      id: 'call_move',
+      type: 'fileChange',
+      changes: [{ path: 'a.txt', kind: { type: 'update', move_path: 'b.txt' }, diff: '' }],
+      status: 'inProgress',
+    })
+    if (moved === null) throw new Error('missing moved file item')
+    expect(toolCallFromItem(moved)).toEqual({
+      id: 'call_move',
+      kind: 'adapter_custom',
+      adapterCustomKindVersion: 1,
+      name: 'fileChange',
+      data: [{ path: 'a.txt', kind: { type: 'update', move_path: 'b.txt' }, diff: '' }],
+    })
 
     const dynamicStart = parseKnownItem({
       id: 'call_dyn',
@@ -201,6 +218,8 @@ describe('Codex translation', () => {
       .toEqual({ reason: 'error', error: { message: 'rate limited', code: 'rateLimitExceeded' } })
     expect(translateTurnEnd(parseTurnFromCompleted('failed', { message: '', codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 500 } } })))
       .toEqual({ reason: 'error', error: { message: 'Codex turn failed', code: 'httpConnectionFailed' } })
+    expect(translateTurnEnd(parseTurnFromCompleted('failed', null)))
+      .toEqual({ reason: 'error', error: { message: 'Codex turn failed', code: null } })
 
     const usage = parseTokenUsage({
       totalTokens: 100,

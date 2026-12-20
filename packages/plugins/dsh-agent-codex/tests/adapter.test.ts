@@ -150,6 +150,13 @@ function makeInstance(overrides: Partial<CodexInstance> = {}): CodexInstance {
 }
 
 const DISCOVER = async (): Promise<{ executable: string; version: string }> => ({ executable: '/fake/codex', version: '0.170.0' })
+const AMBIENT = {
+  now: () => 0,
+  cwd: () => '/tmp',
+  baseEnv: process.env,
+  home: '/home/test',
+  newId: () => 'id',
+}
 
 describe('Codex adapter', () => {
   it('queries the catalog with configured custom default model', async () => {
@@ -157,7 +164,7 @@ describe('Codex adapter', () => {
     const result = await queryCodexCatalog(
       { executable: null, configDir: null, env: {} },
       new AbortController().signal,
-      { cwd: '/tmp', runtime, warn: () => undefined, discover: DISCOVER },
+      { cwd: '/tmp', baseEnv: process.env, home: '/home/test', runtime, warn: () => undefined, discover: DISCOVER },
     )
     expect(result.defaultModel).toBe('custom-default')
     expect(result.models.find(model => model.id === 'custom-default')).toMatchObject({
@@ -170,7 +177,7 @@ describe('Codex adapter', () => {
 
   it('describes the catalog for a launch request', async () => {
     const runtime = new FakeRuntime()
-    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER })
+    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER, ambient: AMBIENT })
     const info = await adapter.describeCatalog({
       cwd: '/tmp',
       model: 'sol',
@@ -199,18 +206,18 @@ describe('Codex adapter', () => {
 
   it('lists native sessions with pagination and search', async () => {
     const runtime = new FakeRuntime()
-    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER })
+    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER, ambient: AMBIENT })
     const summaries = await adapter.listSessions({})
     expect(summaries).toEqual([
       {
-        persistence: { version: 1, data: { threadId: 'thread-a', models: [] } },
+        persistence: { version: 2, data: { threadId: 'thread-a', models: [] } },
         cwd: '/tmp/a',
         title: 'First',
         description: 'first prompt',
         updatedAt: new Date(100_000).toISOString(),
       },
       {
-        persistence: { version: 1, data: { threadId: 'thread-b', models: [] } },
+        persistence: { version: 2, data: { threadId: 'thread-b', models: [] } },
         cwd: '/tmp/b',
         title: 'second prompt',
         description: 'second prompt',
@@ -231,7 +238,7 @@ describe('Codex adapter', () => {
 
   it('reads paginated and legacy thread history, and archives threads', async () => {
     const runtime = new FakeRuntime()
-    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER })
+    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER, ambient: AMBIENT })
     const persistence = { version: 1, data: { threadId: 'thread-a', models: [] } }
     expect(await adapter.readHistory(persistence)).toEqual([
       { role: 'user', content: [{ type: 'text', text: 'hello' }] },
@@ -241,7 +248,7 @@ describe('Codex adapter', () => {
 
     const legacyRuntime = new FakeRuntime()
     legacyRuntime.historyMode = 'legacy'
-    const legacyAdapter = new CodexAdapter({ instance: makeInstance(), runtime: legacyRuntime, discover: DISCOVER })
+    const legacyAdapter = new CodexAdapter({ instance: makeInstance(), runtime: legacyRuntime, discover: DISCOVER, ambient: AMBIENT })
     expect(await legacyAdapter.readHistory(persistence)).toEqual([
       { role: 'user', content: [{ type: 'text', text: 'legacy question' }] },
       { role: 'assistant', content: [{ type: 'text', text: 'legacy answer' }] },
@@ -249,7 +256,7 @@ describe('Codex adapter', () => {
     expect(legacyRuntime.last.requests.map(request => request.method)).toEqual(['initialize', 'thread/read', 'thread/read'])
 
     const archiveRuntime = new FakeRuntime()
-    const archiveAdapter = new CodexAdapter({ instance: makeInstance(), runtime: archiveRuntime, discover: DISCOVER })
+    const archiveAdapter = new CodexAdapter({ instance: makeInstance(), runtime: archiveRuntime, discover: DISCOVER, ambient: AMBIENT })
     await archiveAdapter.archive(persistence)
     await archiveAdapter.unarchive(persistence)
     expect(archiveRuntime.servers.flatMap(server => server.requests.map(request => request.method))).toEqual([
@@ -259,7 +266,7 @@ describe('Codex adapter', () => {
 
   it('rejects malformed thread/list entries, timestamps and unsupported history shapes', async () => {
     const runtime = new FakeRuntime()
-    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER })
+    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER, ambient: AMBIENT })
     const originalStart = runtime.start.bind(runtime)
     runtime.start = async (options) => {
       const server = await originalStart(options)
@@ -281,7 +288,7 @@ describe('Codex adapter', () => {
     await expect(adapter.listSessions({})).rejects.toThrow()
     await expect(adapter.readHistory({ version: 1, data: { threadId: 'thread-a', models: [] } })).rejects.toThrow()
     const runtime2 = new FakeRuntime()
-    const adapter2 = new CodexAdapter({ instance: makeInstance(), runtime: runtime2, discover: DISCOVER })
+    const adapter2 = new CodexAdapter({ instance: makeInstance(), runtime: runtime2, discover: DISCOVER, ambient: AMBIENT })
     const originalStart2 = runtime2.start.bind(runtime2)
     runtime2.start = async (options) => {
       const server = await originalStart2(options)
@@ -299,7 +306,7 @@ describe('Codex adapter', () => {
 
   it('propagates config/read failures instead of silently using model/list defaults', async () => {
     const runtime = new FakeRuntime()
-    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER })
+    const adapter = new CodexAdapter({ instance: makeInstance(), runtime, discover: DISCOVER, ambient: AMBIENT })
     const originalStart = runtime.start.bind(runtime)
     runtime.start = async (options) => {
       const server = await originalStart(options)

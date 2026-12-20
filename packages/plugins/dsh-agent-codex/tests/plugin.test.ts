@@ -54,6 +54,14 @@ class TestHost implements InstanceHost {
   }
 }
 
+const AMBIENT = {
+  now: () => 0,
+  cwd: () => '/tmp',
+  baseEnv: process.env,
+  home: '/home/test',
+  newId: () => 'id',
+}
+
 function options(overrides: Partial<InstanceOptions> = {}): InstanceOptions {
   return {
     displayName: 'Codex',
@@ -71,6 +79,7 @@ function fakeAdapter(instance: CodexInstance, warn: (message: string) => void): 
   return new CodexAdapter({
     instance,
     warn,
+    ambient: AMBIENT,
     discover: async () => ({ executable: '/fake/codex', version: '0.170.0' }),
   })
 }
@@ -90,7 +99,7 @@ describe('Codex plugin instance registration', () => {
   it('registers no adapter until an instance is configured', async () => {
     const host = new TestHost()
     const source = mutableSource({})
-    await installInstances(host, source.read, fakeAdapter)
+    await installInstances(host, source.read, fakeAdapter, '/home/test')
     expect(host.adapters.size).toBe(0)
 
     source.set({
@@ -131,7 +140,7 @@ describe('Codex plugin instance registration', () => {
   it('updates an existing instance in place, refreshes status, and re-registers on metadata changes', async () => {
     const host = new TestHost()
     const source = mutableSource({ 'codex-main': options() })
-    await installInstances(host, source.read, fakeAdapter)
+    await installInstances(host, source.read, fakeAdapter, '/home/test')
     const first = host.adapters.get('codex-main')!
     expect(await first.status()).toMatchObject({
       available: true,

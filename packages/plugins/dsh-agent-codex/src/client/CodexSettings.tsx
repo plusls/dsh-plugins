@@ -55,7 +55,7 @@ function summaryValue(value: string | null | undefined, fallback: string): strin
 }
 
 function summaryEfforts(options: InstanceConfig, noneLabel: string): string {
-  const entries = Object.entries(options.defaultReasoningEfforts ?? {})
+  const entries = Object.entries(options.defaultReasoningEfforts)
   return entries.length === 0 ? noneLabel : entries.map(([model, effort]) => model + ': ' + effort).join(', ')
 }
 
@@ -120,12 +120,6 @@ export function CodexSettings(props: CodexSettingsProps) {
       }
       if (generation !== queryGeneration.current) return
       setCatalog({ kind: 'ready', models: parsed.models, defaultModel: parsed.defaultModel })
-      setEditor(current => {
-        if (current.kind === 'none' || current.draft.defaultModel.trim().length > 0) return current
-        const suggested = parsed.defaultModel ?? parsed.models[0]?.id
-        if (suggested === undefined) return current
-        return { ...current, draft: { ...current.draft, defaultModel: suggested } }
-      })
     } catch (cause: unknown) {
       if (generation !== queryGeneration.current) return
       setCatalog({
@@ -164,7 +158,8 @@ export function CodexSettings(props: CodexSettingsProps) {
   const writable = snapshot.writable
   const catalogModels = catalogModelsOf(catalog)
   const catalogStatus = catalog.kind
-  const builtEditor = editor.kind === 'none' ? null : buildInstanceOptions(editor.draft, catalogModels)
+  const catalogForValidation = catalog.kind === 'ready' ? catalog.models : null
+  const builtEditor = editor.kind === 'none' ? null : buildInstanceOptions(editor.draft, catalogForValidation)
   const restartPending = editor.kind === 'edit'
     && builtEditor !== null
     && builtEditor.ok
@@ -382,7 +377,7 @@ export function CodexSettings(props: CodexSettingsProps) {
                     ? t('defaultModelNotSet')
                     : options.defaultModel}</dd>
                   <dt>{t('defaultMode')}</dt>
-                  <dd>{options.defaultMode ?? 'default'}</dd>
+                  <dd>{options.defaultMode}</dd>
                   <dt>{t('effortOverrides')}</dt>
                   <dd>{summaryEfforts(options, t('none'))}</dd>
                 </dl>
@@ -516,7 +511,7 @@ export function CodexSettings(props: CodexSettingsProps) {
                         setOverrideEffort(model?.reasoningEfforts[0] ?? '')
                       }}>
                       <option value=''>{t('selectModel')}</option>
-                      {candidateModels.map(model => <option key={model.id} value={model.id}>{model.name ?? model.id}</option>)}
+                      {candidateModels.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
                     </select>
                     <select className='codex-settings-select' value={overrideEffort} disabled={!writable || busy || overrideModel.length === 0}
                       onChange={(event) => { setOverrideEffort(event.target.value) }}>

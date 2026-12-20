@@ -12,13 +12,14 @@ import {
   type HarnessToolDefinition,
 } from '@plusls/dsh-agent-hub'
 import {
-  bridgeCallToolResultSchema,
   bridgeChildMessageSchema,
   bridgeEnvSchema,
   bridgeJsonObjectSchema,
-  bridgeToolsListResultSchema,
+  type BridgeCallToolResult,
   type BridgeChildMessage,
   type BridgeContentItem,
+  type BridgeParentWireMessage,
+  type BridgeToolsListResult,
 } from './bridge-protocol.ts'
 import { jsonText } from './json.ts'
 
@@ -81,9 +82,28 @@ function buildListing(definitions: readonly HarnessToolDefinition[]): ToolListin
   }
 }
 
-function toolSchema(definition: HarnessToolDefinition): Record<string, unknown> {
-  return bridgeJsonObjectSchema.parse({ ...definition.parameters, type: 'object' })
+type BridgeToolSchema = BridgeToolsListResult['tools'][number]['inputSchema']
+
+function toolSchema(definition: HarnessToolDefinition): BridgeToolSchema {
+  const rootType = definition.parameters['type']
+  if (rootType !== undefined && rootType !== 'object') {
+    throw new TypeError('DSH tool ' + JSON.stringify(definition.name) + ' parameters.type must be object')
+  }
+  const parsed = bridgeJsonObjectSchema.safeParse({ ...definition.parameters, type: 'object' })
+  if (!parsed.success) {
+    throw new TypeError('DSH tool ' + JSON.stringify(definition.name) + ' has invalid parameters: ' + parsed.error.message, { cause: parsed.error })
+  }
+  return parsed.data
 }
+
+function errorMessage(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.length === 0 ? fallback : message
+}
+
+type BridgeResponsePayload =
+  | { readonly result: BridgeCallToolResult | BridgeToolsListResult }
+  | { readonly error: string }
 
 function base64(data: Uint8Array): string {
   return Buffer.from(data).toString('base64')
@@ -136,6 +156,7 @@ export class LaunchToolBridge {
   }
 
   async start(): Promise<ToolBridgeAddress> {
+    if (this.closed) throw new Error('Codex MCP bridge is closed')
     if (this.port !== undefined) throw new Error('Codex MCP bridge is already started')
     await new Promise<void>((resolve, reject) => {
       const onError = (error: Error): void => { this.server.off('listening', onListening); reject(error) }
@@ -165,6 +186,7 @@ export class LaunchToolBridge {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.port = undefined
     this.lifetimeAbort()
     for (const controller of this.pendingCalls.values()) controller.abort(new Error('Codex MCP bridge closed'))
     this.pendingCalls.clear()
@@ -208,7 +230,7 @@ export class LaunchToolBridge {
     if (notify) this.broadcast({ type: 'toolsChanged' })
   }
 
-  private broadcast(message: unknown): void {
+  private broadcast(message: BridgeParentWireMessage): void {
     const line = JSON.stringify(message) + '\n'
     for (const socket of this.connections) {
       if (!socket.destroyed) socket.write(line)
@@ -298,23 +320,28 @@ export class LaunchToolBridge {
     throw new TypeError('unexpected bridge message ' + JSON.stringify(value))
   }
 
-  private sendResponse(socket: Socket, payload: Record<string, unknown>): void {
-    if (!socket.destroyed) socket.write(JSON.stringify(payload) + '\n')
+  private sendResponse(socket: Socket, requestId: string, payload: BridgeResponsePayload): void {
+    if (socket.destroyed) return
+    const message: BridgeParentWireMessage = 'result' in payload
+      ? { type: 'response', requestId, result: payload.result }
+      : { type: 'response', requestId, error: payload.error }
+    socket.write(JSON.stringify(message) + '\n')
   }
 
   private async handleListTools(socket: Socket, requestId: string): Promise<void> {
     try {
       await this.reload(false)
-      const result = bridgeToolsListResultSchema.parse({
-        tools: this.listing.definitions.map(definition => ({
-          name: this.listing.wireByOriginal.get(definition.name) ?? definition.name,
-          description: definition.description,
-          inputSchema: toolSchema(definition),
-        })),
+      const tools: BridgeToolsListResult['tools'] = this.listing.definitions.map(definition => {
+        const wireName = this.listing.wireByOriginal.get(definition.name)
+        if (wireName === undefined) {
+          throw new Error('Codex MCP bridge is missing a wire name for DSH tool ' + JSON.stringify(definition.name))
+        }
+        return { name: wireName, description: definition.description, inputSchema: toolSchema(definition) }
       })
-      this.sendResponse(socket, { type: 'response', requestId, result })
+      const result: BridgeToolsListResult = { tools }
+      this.sendResponse(socket, requestId, { result })
     } catch (error: unknown) {
-      this.sendResponse(socket, { type: 'response', requestId, error: error instanceof Error ? error.message : String(error) })
+      this.sendResponse(socket, requestId, { error: errorMessage(error, 'listTools failed') })
     }
   }
 
@@ -323,8 +350,8 @@ export class LaunchToolBridge {
     message: Extract<BridgeChildMessage, { type: 'callTool' }>,
     controller: AbortController,
   ): Promise<void> {
-    const respond = (payload: Record<string, unknown>): void => {
-      this.sendResponse(socket, { requestId: message.requestId, ...payload })
+    const respond = (payload: BridgeResponsePayload): void => {
+      this.sendResponse(socket, message.requestId, payload)
     }
     const signal = AbortSignal.any([this.lifetime, controller.signal])
     try {
@@ -340,10 +367,10 @@ export class LaunchToolBridge {
         signal,
       })
       const content = await this.toMcpContent(result.content, signal)
-      const validated = bridgeCallToolResultSchema.parse({ content, isError: result.isError })
-      respond({ result: validated })
+      const toolResult: BridgeCallToolResult = { content, isError: result.isError }
+      respond({ result: toolResult })
     } catch (error: unknown) {
-      respond({ error: error instanceof Error ? error.message : String(error) })
+      respond({ error: errorMessage(error, 'DSH tool ' + message.name + ' failed') })
     }
   }
 

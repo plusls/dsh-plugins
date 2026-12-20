@@ -121,8 +121,10 @@ export async function discoverCodexExecutable(options: DiscoveryOptions = {}): P
   const env = options.env ?? process.env
   const home = options.home ?? homedir()
   const platform = options.platform ?? process.platform
-  if (options.explicit !== undefined && options.explicit.trim().length > 0) {
-    const configured = expandHomePath(options.explicit.trim(), home)
+  if (options.explicit !== undefined) {
+    const explicit = options.explicit.trim()
+    if (explicit.length === 0) throw new CodexDiscoveryError('Configured Codex executable path is empty')
+    const configured = expandHomePath(explicit, home)
     const file = isAbsolute(configured) ? configured : resolve(configured)
     if (!(await isExecutable(file, platform))) {
       throw new CodexDiscoveryError(`Configured Codex executable is not an executable file: ${file}`)

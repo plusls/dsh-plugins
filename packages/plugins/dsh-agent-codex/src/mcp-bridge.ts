@@ -3,11 +3,9 @@
 import net from 'node:net'
 import {
   bridgeCallToolResultSchema,
-  bridgeChildMessageSchema,
   bridgeEnvSchema,
   bridgeParentMessageSchema,
   bridgeToolsListResultSchema,
-  bridgeJsonObjectSchema,
   mcpCancelledNotificationSchema,
   mcpIncomingMessageSchema,
   mcpInitializeParamsSchema,
@@ -15,6 +13,7 @@ import {
   type BridgeChildMessage,
   type McpIncomingMessage,
   type McpRequestId,
+  type McpToolCallParams,
 } from './bridge-protocol.ts'
 
 interface ParentPending {
@@ -49,8 +48,7 @@ function writeMcpError(id: McpRequestId | null, code: number, message: string): 
 }
 
 function sendParent(message: BridgeChildMessage): void {
-  const validated = bridgeChildMessageSchema.parse(message)
-  const line = JSON.stringify(validated) + '\n'
+  const line = JSON.stringify(message) + '\n'
   if (socket !== undefined && ready && !socket.destroyed) socket.write(line)
   else queued.push(line)
 }
@@ -90,10 +88,9 @@ function callToolParent(payload: {
   readonly mcpRequestId: string
   readonly callId: string
   readonly name: string
-  readonly arguments: Readonly<Record<string, unknown>>
+  readonly arguments: McpToolCallParams['arguments']
 }): Promise<unknown> {
   const requestId = nextBridgeRequestId()
-  const parsedArguments = bridgeJsonObjectSchema.parse(payload.arguments)
   return new Promise((resolve, reject) => {
     pending.set(requestId, { resolve, reject })
     sendParent({
@@ -102,7 +99,7 @@ function callToolParent(payload: {
       mcpRequestId: payload.mcpRequestId,
       callId: payload.callId,
       name: payload.name,
-      arguments: parsedArguments,
+      arguments: payload.arguments,
     })
   })
 }

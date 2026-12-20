@@ -47,7 +47,7 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
 - `defaultMode` 取值为 `default`、`read-only`、`full-access`、`plan`。
 - 实例 id 只允许以小写字母开头，并包含小写字母、数字和连字符；实例创建后 id 不可修改。所有实例都注册为 `type = 'codex'`、`id = 实例 id` 的独立 adapter，Hub 模型路由为 `agent-hub:<实例 id>`。
 - `status()` 按 Hub status 契约始终返回 `warnings` 与 `info` 数组，检查实例实际发现的可执行文件与版本，并在 `info` 中展示可执行文件路径、版本、配置目录、默认模型和默认权限模式；可用时在 `warnings` 中标记 fork 与对话回退为实验性能力；不可用时给出 `diagnostic` 与空 `info`；登录状态和 API 可用性在真正启动会话或首个 turn 时才暴露。
-- 插件提供 `./client` 设置页，在 DSH 设置页和插件管理页的行详情中新增、编辑、删除实例；环境变量在设置页用 JSON 对象编辑。添加或编辑实例时会按草稿的可执行文件、配置目录和环境变量调用 Host 的 `/api/agent-codex/catalog` 查询 Codex 模型列表，过滤隐藏模型，并用 `config/read` 解析出的具体模型预填默认模型；目录内模型可以留空推理强度以沿用模型默认档位，目录外模型需要从标准档位中选一个默认档位，其他模型可以按模型添加、修改或删除默认档位覆盖；执行文件、配置目录或环境变量变化会使旧的模型查询结果失效并重新查询。修改显示名会重新注册该实例 adapter，Hub 会释放该实例正在运行的会话，设置页保存前会提示确认；其余字段变更原地生效于新会话和目录查询并刷新 Hub 状态缓存，运行中的会话保持原进程。
+- 插件提供 `./client` 设置页，在 DSH 设置页和插件管理页的行详情中新增、编辑、删除实例；环境变量在设置页用 JSON 对象编辑。添加或编辑实例时会按草稿的可执行文件、配置目录和环境变量调用 Host 的 `/api/agent-codex/catalog` 查询 Codex 模型列表并过滤隐藏模型；默认模型留空保存为 `null`，表示按 Codex 配置解析。目录内模型可以留空推理强度以沿用模型默认档位，目录外模型或没有默认档位的模型需要从标准档位中选一个默认档位，其他模型可以按模型添加、修改或删除默认档位覆盖；目录尚未查询或查询失败时保存只校验通用字段，不因缺少模型目录阻止保存；执行文件、配置目录或环境变量变化会使旧的模型查询结果失效并重新查询。修改显示名会重新注册该实例 adapter，Hub 会释放该实例正在运行的会话，设置页保存前会提示确认；其余字段变更原地生效于新会话和目录查询并刷新 Hub 状态缓存，运行中的会话保持原进程。
 
 ## 能力映射
 
@@ -55,15 +55,15 @@ dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/
 - adapter 实现类型 `type` 固定为 `codex`；插件为配置里的每个显式实例注册独立 adapter，adapter id 为实例 id，显示名来自实例 `displayName`。空配置不注册任何实例。
 - system prompt 直接使用 Codex 原生行为，不追加 Hub 组装的完整 DSH system prompt；Codex 会按自身规则加载用户/项目配置与 AGENTS.md。DSH 工具说明通过 stdio MCP server（server 名 `dsh`，工具名前缀 `mcp__dsh__<name>`）的工具 description/schema 提供。
 - Hub 拥有唯一的跨外部 harness 共享 `dsh` skill（`packages/plugins/dsh-agent-hub/skills/dsh/SKILL.md`）：adapter 在打开会话时调用 `readSharedSkill()` 写入会话专属临时目录（`<root>/<name>/SKILL.md`），通过 app-server 的 `skills/extraRoots/set` 挂载，初始化失败或 session dispose 时删除该临时目录；不写入用户 `~/.codex`。
-- 可用模型列表来自 app-server 的 `model/list`（过滤 `hidden: true` 的模型）与 `config/read` 的生效配置；`config/read` 失败会直接报错而不静默回退。配置里的自定义 provider 模型不在 `model/list` 返回时，adapter 会用标准档位补进目录，并使用 `config.model_reasoning_effort`（缺失时用 `medium`）作为默认档位；配置中的推理强度若不在标准档位中也会作为目录外档位保留。标准推理档位为 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra`；目录外显式模型按该标准档位补进目录。目录里每个模型都必须带 `reasoningEfforts` 与具体的 `defaultReasoningEffort`（没有推理档位概念的模型为 `[]` 与 `null`）。`providerOptionsSchema` 为空对象 schema（Codex adapter 不接受 providerOptions，传入非空值时明确拒绝）。
+- 可用模型列表来自 app-server 的 `model/list`（过滤 `hidden: true` 的模型）与 `config/read` 的生效配置；`config/read` 失败会直接报错而不静默回退。配置里的自定义 provider 模型不在 `model/list` 返回时，adapter 会用标准档位补进目录，并使用 `config.model_reasoning_effort` 作为默认档位；配置未给出推理强度时该模型没有默认档位，需要在 `defaultReasoningEfforts` 中显式指定后才能建目录。配置中的推理强度若不在标准档位中也会作为目录外档位保留。标准推理档位为 `minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra`；目录外显式模型按该标准档位补进目录。目录里每个模型都必须带 `reasoningEfforts` 与具体的 `defaultReasoningEffort`（没有推理档位概念的模型为 `[]` 与 `null`）。`providerOptionsSchema` 为空对象 schema（Codex adapter 不接受 providerOptions，传入非空值时明确拒绝）。
 - 权限模式映射为 Codex 的审批策略、沙箱策略与 collaboration mode：
   - `default`：`approvalPolicy: on-request`，`sandbox: workspace-write`，collaboration mode 默认；
   - `read-only`：`approvalPolicy: on-request`，`sandbox: read-only`；
   - `full-access`：`approvalPolicy: never`，`sandbox: danger-full-access`；
-  - `plan`：`approvalPolicy: on-request`，`sandbox: read-only`，并在 `turn/start` 传 `collaborationMode: { mode: 'plan', settings: { model, reasoning_effort, developer_instructions: null } }`。
+  - `plan`：`approvalPolicy: on-request`，`sandbox: read-only`；每轮 `turn/start` 都会显式传入 `collaborationMode`：`default`、`read-only`、`full-access` 传 `mode: 'default'`，`plan` 传 `mode: 'plan'`，`settings` 带当前模型、推理强度与 `developer_instructions: null`。
   - `setModel` 与 `configure` 只更新 adapter 配置并在下一轮 `turn/start` 应用；`describeCatalog()` 与 `describe()` 始终上报解析后的具体模式与模型档位。
 - `describeCatalog` 按请求的 cwd、mode、model、reasoningEffort 启动短命 app-server 读取 `config/read` 与 `model/list`，校验模型和推理强度，使用实例环境与默认值，返回空命令和 skill 列表、模型列表、模式列表与 `providerOptionsSchema`，在返回前关闭进程，不创建 thread 或持久化会话。设置页草稿模型查询复用同一套 `config/read` + `model/list` 查询。
-- `openSession` 为每个会话启动独立 `codex app-server --stdio` 进程；通过 `thread/start`、`thread/resume`、`thread/fork` 的 `config.mcp_servers.dsh` 注入本地 stdio MCP 桥配置，并设置 `default_tools_approval_mode: approve` 让 DSH 工具调用统一进入 Hub 工具 pipeline 而不是 Codex 侧再次审批。`thread/start`、`thread/resume`、`thread/fork` 同时传入 cwd、model、approvalPolicy、sandbox 与 config；持久化句柄保存为 `{ version: 1, data: { threadId, models? } }`。
+- `openSession` 为每个会话启动独立 `codex app-server --stdio` 进程；通过 `thread/start`、`thread/resume`、`thread/fork` 的 `config.mcp_servers.dsh` 注入本地 stdio MCP 桥配置，并设置 `default_tools_approval_mode: approve` 让 DSH 工具调用统一进入 Hub 工具 pipeline 而不是 Codex 侧再次审批。`thread/start`、`thread/resume`、`thread/fork` 同时传入 cwd、model、approvalPolicy、sandbox 与 config；持久化句柄保存为 `{ version: 2, data: { threadId, models } }`；读取时兼容 version 1（缺失 `models` 视为空数组，旧版 `default` 别名迁移时丢弃）。
 - 原生会话生命周期：
   - `create` 调 `thread/start`；`resume`/`import` 用持久化句柄调 `thread/resume`；`fork` 调 `thread/fork`；`revert` 解析 `revertToken` 并用 `thread/fork lastTurnId` 创建子 thread。`fork` 与 `revert` 目前为实验性能力。
   - `listSessions` 启动短命 app-server 调 `thread/list`（`sortKey: updated_at`、`sortDirection: desc`），跟随 `nextCursor` 分页并支持 `cwd`、`searchTerm`、`limit`，返回 Hub `HarnessSessionSummary`。
