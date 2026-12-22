@@ -4,10 +4,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDatabase, SCHEMA_VERSION, STRUCTURE_APPLICATION_ID } from '../src/host/db.ts'
-import { prune } from '../src/host/prune.ts'
+import { missingViewedSessionIds, prune } from '../src/host/prune.ts'
 import {
   BLOCK_RETENTION_MS,
   BUCKET_RETENTION_MS,
+  DAY_MS,
   VIEWED_SESSION_RETENTION_MS,
 } from '../src/host/retention.ts'
 
@@ -55,9 +56,16 @@ describe('openDatabase', () => {
     const db = openDatabase(':memory:')
     expect(pragma(db, 'application_id')).toBe(STRUCTURE_APPLICATION_ID)
     expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
-    expect(SCHEMA_VERSION).toBe(4)
-    expect(tables(db)).toEqual(['batches', 'blocks', 'buckets', 'viewed_sessions'])
-    expect(columns(db, 'blocks')).toEqual([
+    expect(SCHEMA_VERSION).toBe(2)
+    expect(tables(db)).toEqual([
+      'block_read_states',
+      'cache_output_huk_days',
+      'cache_output_manifest',
+      'metric_batches',
+      'reading_metric_buckets',
+      'viewed_sessions',
+    ])
+    expect(columns(db, 'block_read_states')).toEqual([
       'session_id',
       'message_key',
       'block_index',
@@ -70,7 +78,7 @@ describe('openDatabase', () => {
       'last_at',
       'last_run_id',
     ])
-    expect(columns(db, 'buckets')).toEqual([
+    expect(columns(db, 'reading_metric_buckets')).toEqual([
       'bucket_start_ms',
       'read_huks',
       'reread_huks',
@@ -80,6 +88,13 @@ describe('openDatabase', () => {
       'typing_ms',
       'revisits',
       'switches',
+    ])
+    expect(columns(db, 'cache_output_manifest')).toEqual(['session_id', 'revision', 'title'])
+    expect(columns(db, 'cache_output_huk_days')).toEqual([
+      'session_id',
+      'day_start_ms',
+      'huks',
+      'messages',
     ])
   })
 
@@ -110,15 +125,22 @@ describe('openDatabase', () => {
     tempDatabase((path) => {
       const writer = new DatabaseSync(path)
       writer.exec(`PRAGMA application_id = ${STRUCTURE_APPLICATION_ID}`)
-      writer.exec('PRAGMA user_version = 2')
+      writer.exec('PRAGMA user_version = 1')
       writer.exec('CREATE TABLE days (day TEXT PRIMARY KEY, read_chars INTEGER)')
       writer.exec('CREATE TABLE blocks (key TEXT PRIMARY KEY, read_chars INTEGER)')
       writer.exec("INSERT INTO days VALUES ('2026-12-07', 10)")
       writer.close()
       const db = openDatabase(path)
       expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
-      expect(tables(db)).toEqual(['batches', 'blocks', 'buckets', 'viewed_sessions'])
-      expect(countOf(db, 'blocks')).toBe(0)
+      expect(tables(db)).toEqual([
+        'block_read_states',
+        'cache_output_huk_days',
+        'cache_output_manifest',
+        'metric_batches',
+        'reading_metric_buckets',
+        'viewed_sessions',
+      ])
+      expect(countOf(db, 'block_read_states')).toBe(0)
       expect(() => db.prepare('SELECT read_chars FROM blocks LIMIT 1')).toThrow()
       db.close()
     })
@@ -134,7 +156,14 @@ describe('openDatabase', () => {
       const db = openDatabase(path)
       expect(pragma(db, 'application_id')).toBe(STRUCTURE_APPLICATION_ID)
       expect(pragma(db, 'user_version')).toBe(SCHEMA_VERSION)
-      expect(tables(db)).toEqual(['batches', 'blocks', 'buckets', 'viewed_sessions'])
+      expect(tables(db)).toEqual([
+        'block_read_states',
+        'cache_output_huk_days',
+        'cache_output_manifest',
+        'metric_batches',
+        'reading_metric_buckets',
+        'viewed_sessions',
+      ])
       db.close()
     })
   })
@@ -150,18 +179,21 @@ describe('openDatabase', () => {
 })
 
 describe('prune', () => {
-  it('keeps 14 days of blocks/batches and 180 days of buckets/viewed sessions', () => {
+  it('keeps 14 days of block_read_states/metric_batches and 180 days of reading_metric_buckets/viewed_sessions', () => {
     const db = openDatabase(':memory:')
     const now = 2_000_000_000_000
     db.prepare(
-      'INSERT INTO blocks (session_id, message_key, block_index, huks, min_top, max_bottom, last_at, last_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO block_read_states (session_id, message_key, block_index, huks, min_top, max_bottom, last_at, last_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     ).run('s1', 'm1', 0, 10, 0, 1, now - BLOCK_RETENTION_MS - 1, 'r1')
     db.prepare(
-      'INSERT INTO blocks (session_id, message_key, block_index, huks, min_top, max_bottom, last_at, last_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO block_read_states (session_id, message_key, block_index, huks, min_top, max_bottom, last_at, last_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     ).run('s1', 'm2', 0, 10, 0, 1, now, 'r2')
-    db.prepare('INSERT INTO batches (id, at) VALUES (?, ?)').run('old', now - 15 * 86_400_000)
-    db.prepare('INSERT INTO batches (id, at) VALUES (?, ?)').run('new', now)
-    db.prepare('INSERT INTO buckets (bucket_start_ms) VALUES (?)').run(
+    db.prepare('INSERT INTO metric_batches (id, at) VALUES (?, ?)').run(
+      'old',
+      now - 15 * 86_400_000,
+    )
+    db.prepare('INSERT INTO metric_batches (id, at) VALUES (?, ?)').run('new', now)
+    db.prepare('INSERT INTO reading_metric_buckets (bucket_start_ms) VALUES (?)').run(
       Math.floor((now - BUCKET_RETENTION_MS - 300_000) / 300_000) * 300_000,
     )
     db.prepare('INSERT INTO viewed_sessions (session_id, last_viewed_at) VALUES (?, ?)').run(
@@ -169,9 +201,51 @@ describe('prune', () => {
       now - VIEWED_SESSION_RETENTION_MS - 1,
     )
     prune(db, now)
-    expect(countOf(db, 'blocks')).toBe(1)
-    expect(countOf(db, 'batches')).toBe(1)
-    expect(countOf(db, 'buckets')).toBe(0)
+    expect(countOf(db, 'block_read_states')).toBe(1)
+    expect(countOf(db, 'metric_batches')).toBe(1)
+    expect(countOf(db, 'reading_metric_buckets')).toBe(0)
     expect(countOf(db, 'viewed_sessions')).toBe(0)
+  })
+
+  it('prunes expired output cache days and sessions removed from DSH', () => {
+    const db = openDatabase(':memory:')
+    const now = 2_000_000_000_000
+    const today = Math.floor(now / DAY_MS) * DAY_MS
+    const oldDay = today - 181 * DAY_MS
+    const insertManifest = db.prepare(
+      'INSERT INTO cache_output_manifest (session_id, revision, title) VALUES (?, ?, ?)',
+    )
+    insertManifest.run('kept', 'r1', '保留')
+    insertManifest.run('removed', 'r1', null)
+    insertManifest.run('expired-view', 'r1', null)
+    const insertDay = db.prepare(
+      'INSERT INTO cache_output_huk_days (session_id, day_start_ms, huks, messages) VALUES (?, ?, ?, ?)',
+    )
+    insertDay.run('kept', today, 5, 1)
+    insertDay.run('kept', oldDay, 5, 1)
+    insertDay.run('removed', today, 5, 1)
+    insertDay.run('expired-view', today, 5, 1)
+    const insertViewed = db.prepare(
+      'INSERT INTO viewed_sessions (session_id, last_viewed_at) VALUES (?, ?)',
+    )
+    insertViewed.run('kept', now)
+    insertViewed.run('removed', now)
+    insertViewed.run('expired-view', now - VIEWED_SESSION_RETENTION_MS - 1)
+
+    expect(missingViewedSessionIds(db, new Set(['kept', 'expired-view']))).toEqual(['removed'])
+    prune(db, now, new Set(['removed']))
+
+    const viewed = db.prepare('SELECT session_id FROM viewed_sessions ORDER BY session_id').all()
+    expect(viewed.map((row) => Reflect.get(row, 'session_id'))).toEqual(['kept'])
+    const manifests = db
+      .prepare('SELECT session_id FROM cache_output_manifest ORDER BY session_id')
+      .all()
+    expect(manifests.map((row) => Reflect.get(row, 'session_id'))).toEqual(['kept'])
+    const days = db
+      .prepare(
+        'SELECT session_id, day_start_ms FROM cache_output_huk_days ORDER BY session_id, day_start_ms',
+      )
+      .all()
+    expect(days).toEqual([{ session_id: 'kept', day_start_ms: today }])
   })
 })

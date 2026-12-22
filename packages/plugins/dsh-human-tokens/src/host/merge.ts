@@ -5,7 +5,7 @@
  * 有效覆盖 span 达到 95% 时把覆盖直接写成 0,1 并按整段 huks 补齐首读量。
  * 每个段落首次看到某个 runId 且此前已经读完时，Host 记一次重读；最近一小时内见过的
  * runId 保存在内存中，并在事务提交后登记。当前片段的时间分类由重读次数是否大于 0
- * 以及本次是否首次进入重读决定。批次幂等由 batches 表保证。
+ * 以及本次是否首次进入重读决定。批次幂等由 metric_batches 表保证。
  *
  * @module host/merge
  */
@@ -37,15 +37,18 @@ function readBlock(
   blockIndex: number,
 ): BlockRow | undefined {
   const raw = db
-    .prepare('SELECT * FROM blocks WHERE session_id = ? AND message_key = ? AND block_index = ?')
+    .prepare(
+      'SELECT * FROM block_read_states WHERE session_id = ? AND message_key = ? AND block_index = ?',
+    )
     .get(sessionId, message, blockIndex)
   if (raw === undefined) return undefined
   return blockRowSchema.parse(raw)
 }
 
 function claimBatch(db: DatabaseSync, batchId: string, now: number): boolean {
-  if (db.prepare('SELECT 1 FROM batches WHERE id = ?').get(batchId) !== undefined) return true
-  db.prepare('INSERT INTO batches (id, at) VALUES (?, ?)').run(batchId, now)
+  if (db.prepare('SELECT 1 FROM metric_batches WHERE id = ?').get(batchId) !== undefined)
+    return true
+  db.prepare('INSERT INTO metric_batches (id, at) VALUES (?, ?)').run(batchId, now)
   return false
 }
 
@@ -64,7 +67,7 @@ function addBucket(
   },
 ): void {
   db.prepare(
-    `INSERT INTO buckets (
+    `INSERT INTO reading_metric_buckets (
        bucket_start_ms, read_huks, reread_huks, typed_huks,
        first_read_ms, reread_ms, typing_ms, revisits, switches
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -186,7 +189,7 @@ export function mergeBatch(
           }
           readHuks += effectiveSpan(minTop, maxBottom) * block.huks
           db.prepare(
-            `INSERT INTO blocks (
+            `INSERT INTO block_read_states (
                session_id, message_key, block_index, huks, min_top, max_bottom,
                first_exposed_ms, reread_exposed_ms, revisits, last_at, last_run_id
              ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
@@ -226,7 +229,7 @@ export function mergeBatch(
           const firstExposedMs = reread ? 0 : block.exposedMs
           const revisitsTotal = row.revisits + revisitAdd
           db.prepare(
-            `UPDATE blocks SET
+            `UPDATE block_read_states SET
                huks = ?,
                min_top = ?,
                max_bottom = ?,

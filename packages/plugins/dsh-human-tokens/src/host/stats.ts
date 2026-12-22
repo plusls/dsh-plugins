@@ -246,7 +246,7 @@ function loadWindow(
   const upperMs = utcDayMs(day) + 2 * DAY_MS
   const rows = db
     .prepare(
-      'SELECT * FROM buckets WHERE bucket_start_ms >= ? AND bucket_start_ms <= ? ORDER BY bucket_start_ms',
+      'SELECT * FROM reading_metric_buckets WHERE bucket_start_ms >= ? AND bucket_start_ms <= ? ORDER BY bucket_start_ms',
     )
     .all(Math.max(cutoff, lowerMs), includeFuture ? upperMs : Math.min(now, upperMs))
   for (const raw of rows) {
@@ -337,7 +337,9 @@ class BucketWindow {
   load(db: DatabaseSync, now: number): void {
     const cutoff = now - BUCKET_RETENTION_MS
     const rows = db
-      .prepare('SELECT * FROM buckets WHERE bucket_start_ms >= ? ORDER BY bucket_start_ms')
+      .prepare(
+        'SELECT * FROM reading_metric_buckets WHERE bucket_start_ms >= ? ORDER BY bucket_start_ms',
+      )
       .all(cutoff)
     for (const raw of rows) {
       const record = bucketRowSchema.parse(raw)
@@ -434,7 +436,7 @@ class SessionWindow {
   load(db: DatabaseSync, now: number): void {
     const rows = db
       .prepare(
-        'SELECT session_id, message_key, block_index, huks, min_top, max_bottom, last_at FROM blocks WHERE last_at >= ?',
+        'SELECT session_id, message_key, block_index, huks, min_top, max_bottom, last_at FROM block_read_states WHERE last_at >= ?',
       )
       .all(now - BLOCK_RETENTION_MS)
     for (const raw of rows) {
@@ -587,7 +589,7 @@ function buildResponse(
 interface ReadyStatsCache {
   readonly status: 'ready'
   readonly dataVersion: number
-  readonly lastNow: number
+  lastNow: number
   readonly buckets: BucketWindow
   readonly sessions: SessionWindow
   recent: RecentWindow | null
@@ -679,6 +681,8 @@ export class StatsCache {
   apply(buckets: readonly AppliedBucket[], blocks: readonly AppliedBlock[], now: number): void {
     const state = this.state
     if (state.status === 'cold') return
+    // 记录已合并到缓存的事件时钟，较晚才到达的旧请求会按 now < lastNow 重建，避免把未来桶计入总量。
+    state.lastNow = Math.max(state.lastNow, now)
     state.buckets.advance(now)
     state.buckets.apply(buckets, now)
     state.sessions.advance(now)

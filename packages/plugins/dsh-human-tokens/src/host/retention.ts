@@ -23,3 +23,12 @@ export const BLOCK_RETENTION_MS = BLOCK_RETENTION_DAYS * DAY_MS
 export const BATCH_RETENTION_MS = BATCH_RETENTION_DAYS * DAY_MS
 export const BUCKET_RETENTION_MS = BUCKET_RETENTION_DAYS * DAY_MS
 export const VIEWED_SESSION_RETENTION_MS = VIEWED_SESSION_RETENTION_DAYS * DAY_MS
+
+/**
+ * 把 Unix 毫秒时间戳向下取整到所属 UTC 天的零点。
+ * @param timeMs - Unix 毫秒时间戳。
+ * @returns UTC 当天零点，Unix 毫秒。
+ */
+export function utcDayStartOf(timeMs: number): number {
+  return Math.floor(timeMs / DAY_MS) * DAY_MS
+}
