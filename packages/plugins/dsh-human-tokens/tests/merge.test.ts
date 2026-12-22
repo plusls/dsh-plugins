@@ -51,30 +51,34 @@ function blockRow(
   index = 0,
 ): Record<string, unknown> | undefined {
   const row = db
-    .prepare('SELECT * FROM blocks WHERE session_id = ? AND message_key = ? AND block_index = ?')
+    .prepare(
+      'SELECT * FROM block_read_states WHERE session_id = ? AND message_key = ? AND block_index = ?',
+    )
     .get(session, message, index)
   return row === undefined ? undefined : { ...row }
 }
 
 function bucketRow(db: DatabaseSync, start = 0): Record<string, unknown> | undefined {
-  const row = db.prepare('SELECT * FROM buckets WHERE bucket_start_ms = ?').get(start)
+  const row = db
+    .prepare('SELECT * FROM reading_metric_buckets WHERE bucket_start_ms = ?')
+    .get(start)
   return row === undefined ? undefined : { ...row }
 }
 
 function sumRead(db: DatabaseSync): number {
-  const row = db.prepare('SELECT SUM(read_huks) AS n FROM buckets').get()
+  const row = db.prepare('SELECT SUM(read_huks) AS n FROM reading_metric_buckets').get()
   if (row === undefined) return 0
   const value = Reflect.get(row, 'n')
   return typeof value === 'number' ? value : 0
 }
 
 function countBuckets(db: DatabaseSync): number {
-  const row = db.prepare('SELECT COUNT(*) AS n FROM buckets').get()
+  const row = db.prepare('SELECT COUNT(*) AS n FROM reading_metric_buckets').get()
   return row === undefined ? 0 : Number(Reflect.get(row, 'n'))
 }
 
 function countBlocks(db: DatabaseSync): number {
-  const row = db.prepare('SELECT COUNT(*) AS n FROM blocks').get()
+  const row = db.prepare('SELECT COUNT(*) AS n FROM block_read_states').get()
   return row === undefined ? 0 : Number(Reflect.get(row, 'n'))
 }
 

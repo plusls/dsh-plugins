@@ -56,8 +56,11 @@ async function jsonOf(response: Response): Promise<Record<string, unknown>> {
 function setup(withProduced = true) {
   const db = openDatabase(':memory:')
   const cache = new ProducedCache(
+    db,
     {
       readEvents: async () => (withProduced ? [assistantEvent(0, Date.UTC(2026, 11, 21, 9))] : []),
+      statRevision: async () => undefined,
+      isLive: () => false,
     },
     () => NOW,
   )
@@ -214,7 +217,7 @@ describe('routes', () => {
       NOW - VIEWED_SESSION_RETENTION_MS - 1,
     )
     db.prepare(
-      'INSERT INTO blocks (session_id, message_key, block_index, huks, min_top, max_bottom, last_at, last_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO block_read_states (session_id, message_key, block_index, huks, min_top, max_bottom, last_at, last_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     ).run('stale-block', 'm1', 0, 10, 0, 1, NOW - BLOCK_RETENTION_MS - 1, 'r1')
     const response = await routes.stats(request(`${STATS_PATH}?day=2026-12-21&tz=UTC`))
     const json = await jsonOf(response)

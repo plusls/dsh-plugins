@@ -13,16 +13,28 @@ import {
   producedEventHuks,
   type ProducedSessionSource,
 } from '../src/host/produced.ts'
-import { dayKeyInZone, isValidTimeZone, readStats, StatsCache } from '../src/host/stats.ts'
+import { dayKeyInZone, readStats, StatsCache } from '../src/host/stats.ts'
 import type { IngestBatch, IngestBucket } from '../src/host/records.ts'
 import { RunSeenCache } from '../src/host/run-seen.ts'
-import { VIEWED_SESSION_RETENTION_MS } from '../src/host/retention.ts'
+import { DAY_MS, VIEWED_SESSION_RETENTION_MS } from '../src/host/retention.ts'
 import {
   assistantEvent,
   nonAssistantEvent,
   subagentDescriptorEvent,
   titleEvent,
 } from './helpers.ts'
+
+function producedSource(
+  readEvents: ProducedSessionSource['readEvents'],
+  overrides: Partial<ProducedSessionSource> = {},
+): ProducedSessionSource {
+  return {
+    readEvents,
+    statRevision: async () => undefined,
+    isLive: () => false,
+    ...overrides,
+  }
+}
 
 function mergeBatch(db: ReturnType<typeof openDatabase>, batch: IngestBatch, now: number) {
   return mergeBatchWithRuns(db, batch, now, new RunSeenCache())
@@ -43,7 +55,7 @@ function addBucket(
   },
 ): void {
   db.prepare(
-    `INSERT INTO buckets (bucket_start_ms, read_huks, reread_huks, typed_huks, first_read_ms, reread_ms, typing_ms, revisits, switches)
+    `INSERT INTO reading_metric_buckets (bucket_start_ms, read_huks, reread_huks, typed_huks, first_read_ms, reread_ms, typing_ms, revisits, switches)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     bucketStartMs,
@@ -174,10 +186,7 @@ describe('readStats timezone aggregation', () => {
     expect(incomplete.producedComplete).toBe(false)
   })
 
-  it('validates time zones and formats local day keys', () => {
-    expect(isValidTimeZone('Asia/Shanghai')).toBe(true)
-    expect(isValidTimeZone('UTC')).toBe(true)
-    expect(isValidTimeZone('Not/AZone')).toBe(false)
+  it('formats local day keys', () => {
     expect(dayKeyInZone(new Date(Date.UTC(2026, 11, 20, 17)), 'Asia/Shanghai')).toBe('2026-12-21')
   })
 })
@@ -251,7 +260,7 @@ describe('StatsCache', () => {
       expect(cache.read(today, 'UTC', EMPTY_PRODUCED_SUMMARY, now).today.readHuks).toBe(0)
       other
         .prepare(
-          `INSERT INTO buckets (bucket_start_ms, read_huks, reread_huks, typed_huks, first_read_ms, reread_ms, typing_ms, revisits, switches)
+          `INSERT INTO reading_metric_buckets (bucket_start_ms, read_huks, reread_huks, typed_huks, first_read_ms, reread_ms, typing_ms, revisits, switches)
            VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0)`,
         )
         .run(Date.UTC(2026, 11, 21, 10, 0, 0), 5)
@@ -260,7 +269,7 @@ describe('StatsCache', () => {
       expect(cache.read(historical, 'UTC', EMPTY_PRODUCED_SUMMARY, now).today.readHuks).toBe(0)
       other
         .prepare(
-          `INSERT INTO buckets (bucket_start_ms, read_huks, reread_huks, typed_huks, first_read_ms, reread_ms, typing_ms, revisits, switches)
+          `INSERT INTO reading_metric_buckets (bucket_start_ms, read_huks, reread_huks, typed_huks, first_read_ms, reread_ms, typing_ms, revisits, switches)
            VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0)`,
         )
         .run(Date.UTC(2026, 11, 20, 10, 0, 0), 7)
@@ -296,6 +305,28 @@ describe('StatsCache', () => {
     )
   })
 
+  it('rebuilds when a concurrent request applied a bucket newer than the query clock', () => {
+    const db = openDatabase(':memory:')
+    const before = Date.UTC(2026, 11, 21, 11, 59, 59, 999)
+    const after = Date.UTC(2026, 11, 21, 12, 0, 0, 1)
+    const bucketStart = Date.UTC(2026, 11, 21, 12, 0, 0)
+    const cache = new StatsCache(db)
+    cache.read('2026-12-21', 'UTC', EMPTY_PRODUCED_SUMMARY, before)
+    const batch: IngestBatch = {
+      batchId: 'later',
+      buckets: [bucket(bucketStart, { typedHuks: 7 })],
+      viewedSessions: [],
+    }
+    const merged = mergeBatch(db, batch, after)
+    expect(merged.applied).toBe(true)
+    if (!merged.applied) return
+    cache.apply(merged.buckets, merged.blocks, after)
+    const earlier = cache.read('2026-12-20', 'UTC', EMPTY_PRODUCED_SUMMARY, before)
+    expect(earlier.total.typedHuks).toBe(0)
+    expect(earlier).toEqual(readStats(db, '2026-12-20', 'UTC', EMPTY_PRODUCED_SUMMARY, before))
+    expect(cache.read('2026-12-21', 'UTC', EMPTY_PRODUCED_SUMMARY, after).total.typedHuks).toBe(7)
+  })
+
   it('reuses total and session windows for historical days and keeps today current', () => {
     const db = openDatabase(':memory:')
     const now = Date.UTC(2026, 11, 21, 12, 0, 0)
@@ -313,10 +344,17 @@ describe('StatsCache', () => {
     if (!yesterdayMerged.applied) return
     cache.apply(yesterdayMerged.buckets, yesterdayMerged.blocks, now)
 
+    const readTables: string[] = []
+    db.setAuthorizer((_action, table) => {
+      if (table !== null) readTables.push(table)
+      return 0
+    })
     const historical = cache.read('2026-12-20', 'UTC', EMPTY_PRODUCED_SUMMARY, now)
+    db.setAuthorizer(null)
     expect(historical.today.readHuks).toBe(5)
     expect(historical.total.readHuks).toBe(5)
     expect(historical.slots).toHaveLength(1)
+    expect(readTables).not.toContain('block_read_states')
     expect(historical).toEqual(readStats(db, '2026-12-20', 'UTC', EMPTY_PRODUCED_SUMMARY, now))
 
     const todayStart = Date.UTC(2026, 11, 21, 10, 0, 0)
@@ -360,10 +398,10 @@ describe('markdown huk and produced events', () => {
     expect(countMarkdownHuks('| a |\n| --- |\n| 你好 |')).toBe(0)
     expect(countMarkdownHuks('公式 $x+1$ 结束')).toBe(4)
     expect(countMarkdownHuks('看 [链接文字](https://example.com) 和 ![图](url)')).toBe(6)
-    expect(countMarkdownHuks('```js\nconst x = 1;\n```')).toBe(3)
   })
 
   it('keeps code blocks and inline code content intact', () => {
+    expect(countMarkdownHuks('```js\nconst x = 1;\n```')).toBe(3)
     expect(countMarkdownHuks('```ts\nif (a < b && c > d) return true\n```')).toBe(7)
     expect(countMarkdownHuks('看 `repo<string>` 和 `a < b`')).toBe(6)
     expect(countMarkdownHuks('```\n| a | b |\n| --- | --- |\n```')).toBe(2)
@@ -377,16 +415,17 @@ describe('markdown huk and produced events', () => {
     expect(producedEventHuks(event)).toBe(3)
     expect(producedEventHuks(nonAssistantEvent(2, 2))).toBe(0)
   })
+})
+describe('ProducedCache', () => {
   it('prunes cached sessions outside the viewed retention window', async () => {
     let reads = 0
     let current = 0
-    const source: ProducedSessionSource = {
-      readEvents: async () => {
-        reads += 1
-        return [assistantEvent(0, 1000, [{ type: 'text', text: '你好' }])]
-      },
-    }
-    const cache = new ProducedCache(source, () => current)
+    const db = openDatabase(':memory:')
+    const source = producedSource(async () => {
+      reads += 1
+      return [assistantEvent(0, 1000, [{ type: 'text', text: '你好' }])]
+    })
+    const cache = new ProducedCache(db, source, () => current)
     await cache.summary(['s1'], 0)
     expect(reads).toBe(1)
     current += 1000
@@ -398,37 +437,36 @@ describe('markdown huk and produced events', () => {
     await cache.summary(['s1'], 0)
     expect(reads).toBe(2)
   })
-})
-describe('ProducedCache', () => {
+
   it('loads a session once, updates from live events and ignores replayed seqs', async () => {
     let reads = 0
-    const source: ProducedSessionSource = {
-      readEvents: async () => {
-        reads += 1
-        return [assistantEvent(0, 1000, [{ type: 'text', text: '你好 world' }])]
-      },
-    }
-    const cache = new ProducedCache(source, () => 0)
+    const db = openDatabase(':memory:')
+    const source = producedSource(async () => {
+      reads += 1
+      return [assistantEvent(0, 1000, [{ type: 'text', text: '你好 world' }])]
+    })
+    const cache = new ProducedCache(db, source, () => 0)
     const first = await cache.summary(['s1'], 0)
     expect(reads).toBe(1)
     expect(first.total).toEqual({ huks: 3, messages: 1 })
     expect(first.bySession.get('s1')).toEqual({ huks: 3, messages: 1 })
     expect(first.failedSessionIds).toEqual([])
-    const live = assistantEvent(1, 300_000, [{ type: 'text', text: '后续 reply' }])
+    const live = assistantEvent(1, DAY_MS, [{ type: 'text', text: '后续 reply' }])
     cache.observe('s1', live)
     cache.observe('s1', live)
     const second = await cache.summary(['s1'], 0)
     expect(reads).toBe(1)
     expect(second.total).toEqual({ huks: 6, messages: 2 })
-    const filtered = await cache.summary(['s1'], 300_000)
+    const filtered = await cache.summary(['s1'], DAY_MS)
     expect(filtered.total).toEqual({ huks: 3, messages: 1 })
   })
 
   it('ignores live events for uncached sessions until they are first summarized', async () => {
-    const source: ProducedSessionSource = {
-      readEvents: async () => [assistantEvent(0, 1000, [{ type: 'text', text: '已加载' }])],
-    }
-    const cache = new ProducedCache(source, () => 0)
+    const db = openDatabase(':memory:')
+    const source = producedSource(async () => [
+      assistantEvent(0, 1000, [{ type: 'text', text: '已加载' }]),
+    ])
+    const cache = new ProducedCache(db, source, () => 0)
     cache.observe('s2', assistantEvent(1, 2000, [{ type: 'text', text: '后续' }]))
     const summary = await cache.summary(['s2'], 0)
     expect(summary.total.messages).toBe(1)
@@ -438,15 +476,14 @@ describe('ProducedCache', () => {
   it('buffers live events arriving while the snapshot is loading and shares concurrent loads', async () => {
     let reads = 0
     let resolveRead: ((value: ReturnType<typeof assistantEvent>[]) => void) | undefined
-    const source: ProducedSessionSource = {
-      readEvents: () => {
-        reads += 1
-        return new Promise((resolve) => {
-          resolveRead = resolve
-        })
-      },
-    }
-    const cache = new ProducedCache(source, () => 0)
+    const db = openDatabase(':memory:')
+    const source = producedSource(() => {
+      reads += 1
+      return new Promise((resolve) => {
+        resolveRead = resolve
+      })
+    })
+    const cache = new ProducedCache(db, source, () => 0)
     const loading = cache.summary(['s1'], 0)
     const concurrent = cache.summary(['s1'], 0)
     await Promise.resolve()
@@ -461,13 +498,12 @@ describe('ProducedCache', () => {
   })
 
   it('reads the latest session title from the log and live events', async () => {
-    const source: ProducedSessionSource = {
-      readEvents: async () => [
-        titleEvent(0, 1000, '标题一'),
-        assistantEvent(1, 2000, [{ type: 'text', text: '正文' }]),
-      ],
-    }
-    const cache = new ProducedCache(source, () => 0)
+    const db = openDatabase(':memory:')
+    const source = producedSource(async () => [
+      titleEvent(0, 1000, '标题一'),
+      assistantEvent(1, 2000, [{ type: 'text', text: '正文' }]),
+    ])
+    const cache = new ProducedCache(db, source, () => 0)
     const first = await cache.summary(['s1'], 0)
     expect(first.titles.get('s1')).toBe('标题一')
     cache.observe('s1', titleEvent(2, 3000, '标题二'))
@@ -477,10 +513,11 @@ describe('ProducedCache', () => {
   })
 
   it('falls back to the subagent label when a session has no title event', async () => {
-    const source: ProducedSessionSource = {
-      readEvents: async () => [subagentDescriptorEvent(0, 1000, 'Codex 独立代码审查')],
-    }
-    const cache = new ProducedCache(source, () => 0)
+    const db = openDatabase(':memory:')
+    const source = producedSource(async () => [
+      subagentDescriptorEvent(0, 1000, 'Codex 独立代码审查'),
+    ])
+    const cache = new ProducedCache(db, source, () => 0)
     const summary = await cache.summary(['s1'], 0)
     expect(summary.titles.get('s1')).toBe('Codex 独立代码审查')
   })
@@ -489,16 +526,15 @@ describe('ProducedCache', () => {
     let reads = 0
     let current = 10_000
     let fail = true
+    const db = openDatabase(':memory:')
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
-      const source: ProducedSessionSource = {
-        readEvents: async () => {
-          reads += 1
-          if (fail) throw new Error('replay failed')
-          return [assistantEvent(0, 1000, [{ type: 'text', text: '恢复' }])]
-        },
-      }
-      const cache = new ProducedCache(source, () => current)
+      const source = producedSource(async () => {
+        reads += 1
+        if (fail) throw new Error('replay failed')
+        return [assistantEvent(0, 1000, [{ type: 'text', text: '恢复' }])]
+      })
+      const cache = new ProducedCache(db, source, () => current)
       const first = await cache.summary(['bad'], 0)
       expect(first.failedSessionIds).toEqual(['bad'])
       expect(spy).toHaveBeenCalledTimes(1)

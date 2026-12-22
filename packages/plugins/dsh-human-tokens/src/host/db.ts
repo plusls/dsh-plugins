@@ -20,11 +20,11 @@ import { z } from 'zod'
 export const STRUCTURE_APPLICATION_ID = 0x48544b31
 
 /** 当前表结构版本；结构变化时递增，旧版本数据库会重置。 */
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 2
 
 /** 当前表结构。 */
 export const SCHEMA = `
-CREATE TABLE IF NOT EXISTS blocks (
+CREATE TABLE IF NOT EXISTS block_read_states (
   session_id TEXT NOT NULL,
   message_key TEXT NOT NULL,
   block_index INTEGER NOT NULL CHECK (block_index >= 0),
@@ -38,9 +38,9 @@ CREATE TABLE IF NOT EXISTS blocks (
   last_run_id TEXT NOT NULL,
   PRIMARY KEY (session_id, message_key, block_index)
 );
-CREATE INDEX IF NOT EXISTS blocks_last_at ON blocks(last_at);
+CREATE INDEX IF NOT EXISTS block_read_states_last_at ON block_read_states(last_at);
 
-CREATE TABLE IF NOT EXISTS buckets (
+CREATE TABLE IF NOT EXISTS reading_metric_buckets (
   bucket_start_ms INTEGER PRIMARY KEY CHECK (bucket_start_ms >= 0 AND bucket_start_ms % 300000 = 0),
   read_huks REAL NOT NULL DEFAULT 0,
   reread_huks REAL NOT NULL DEFAULT 0,
@@ -58,11 +58,26 @@ CREATE TABLE IF NOT EXISTS viewed_sessions (
 );
 CREATE INDEX IF NOT EXISTS viewed_sessions_last_viewed_at ON viewed_sessions(last_viewed_at);
 
-CREATE TABLE IF NOT EXISTS batches (
+CREATE TABLE IF NOT EXISTS cache_output_manifest (
+  session_id TEXT PRIMARY KEY,
+  revision TEXT NOT NULL,
+  title TEXT
+);
+
+CREATE TABLE IF NOT EXISTS cache_output_huk_days (
+  session_id TEXT NOT NULL,
+  day_start_ms INTEGER NOT NULL CHECK (day_start_ms >= 0 AND day_start_ms % 86400000 = 0),
+  huks INTEGER NOT NULL CHECK (huks > 0),
+  messages INTEGER NOT NULL CHECK (messages > 0),
+  PRIMARY KEY (session_id, day_start_ms)
+);
+CREATE INDEX IF NOT EXISTS cache_output_huk_days_day_start_ms ON cache_output_huk_days(day_start_ms);
+
+CREATE TABLE IF NOT EXISTS metric_batches (
   id TEXT PRIMARY KEY,
   at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS batches_at ON batches(at);
+CREATE INDEX IF NOT EXISTS metric_batches_at ON metric_batches(at);
 `
 
 /** 丢弃这个统计库里所有用户表，也兼容更早的未知表名。 */

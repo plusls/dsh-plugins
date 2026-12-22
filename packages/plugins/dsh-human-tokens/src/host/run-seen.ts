@@ -2,7 +2,7 @@
  * 连续可见片段的 runId 去重缓存。
  *
  * 只记住最近一小时内见过的 runId，避免多端或延迟批次交替上报同一段落时反复计重读。
- * 缓存不持久化；Host 重启后以 blocks.last_run_id 作为已知片段恢复当前读数。
+ * 缓存不持久化；Host 重启后以 block_read_states.last_run_id 作为已知片段恢复当前读数。
  * 查询与登记分开，调用方在数据库事务提交后才登记，避免回滚污染缓存。
  *
  * @module host/run-seen
