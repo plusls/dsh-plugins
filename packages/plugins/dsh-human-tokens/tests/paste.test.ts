@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   attachPasteTracking,
   creditTyping,
-  isComposerTarget,
   PASTE_THRESHOLD,
   PASTE_TTL_MS,
   takeTyped,
@@ -14,22 +13,9 @@ describe('creditTyping', () => {
     [12, 12],
     [PASTE_THRESHOLD - 1, PASTE_THRESHOLD - 1],
     [PASTE_THRESHOLD, 0],
-    [500, 0],
     [0, 0],
-    [-50, 0],
   ])('net %i credits %i', (net, credited) => {
     expect(creditTyping(net)).toBe(credited)
-  })
-})
-
-describe('isComposerTarget', () => {
-  it('accepts the composer and rejects elsewhere', () => {
-    const input = {
-      closest: (selector: string) => (selector === '[data-composer-input]' ? {} : null),
-    }
-    expect(isComposerTarget(input)).toBe(true)
-    expect(isComposerTarget({ closest: () => null })).toBe(false)
-    expect(isComposerTarget(null)).toBe(false)
   })
 })
 

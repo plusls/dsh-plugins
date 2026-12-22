@@ -91,6 +91,16 @@ describe('routes', () => {
     expect(recordOf(stats['total'])['readHuks']).toBe(5)
     expect(recordOf(stats['today'])['readHuks']).toBe(5)
     expect(recordList(stats['slots'])[0]?.['slot']).toBe(216)
+    const replay = await routes.ingest(
+      request(`${INGEST_PATH}?day=2026-12-21&tz=Asia/Shanghai`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body()),
+      }),
+    )
+    expect(replay.status).toBe(200)
+    const replayJson = await jsonOf(replay)
+    expect(recordOf(recordOf(replayJson['stats'])['total'])['readHuks']).toBe(5)
   })
 
   it('updates an already-built stats cache on ingest', async () => {
@@ -109,20 +119,6 @@ describe('routes', () => {
     expect(recordOf(stats['today'])['readHuks']).toBe(5)
     expect(recordList(stats['slots'])[0]?.['slot']).toBe(120)
   })
-  it('deduplicates a replayed batch', async () => {
-    const { routes } = setup(false)
-    const init = {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body()),
-    }
-    const url = `${INGEST_PATH}?day=2026-12-21&tz=UTC`
-    await routes.ingest(request(url, init))
-    const second = await routes.ingest(request(url, init))
-    const json = await jsonOf(second)
-    expect(recordOf(recordOf(json['stats'])['total'])['readHuks']).toBe(5)
-  })
-
   it('serves stats and validates day/tz query parameters', async () => {
     const { routes } = setup()
     const ok = await routes.stats(request(`${STATS_PATH}?day=2026-12-21&tz=UTC`))

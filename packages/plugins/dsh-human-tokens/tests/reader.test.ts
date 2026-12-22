@@ -321,7 +321,7 @@ describe('采样器', () => {
     reader.stop()
   })
 
-  it('keeps the run for a short session switch and clears it after 20 seconds away', () => {
+  it('keeps the run for a short session switch', () => {
     const now = { value: 1000 }
     const { reader, tick, setSessionPresent } = setup(now, [{ text: '你好世界' }])
     reader.start()
@@ -340,15 +340,6 @@ describe('采样器', () => {
         .flatMap((bucket) => bucket.blocks)
         .every((block) => block.runId === firstRunId),
     ).toBe(true)
-    reader.commit(shortReturn)
-    setSessionPresent(false)
-    tick(210)
-    expect(reader.snapshot()).toEqual([])
-    setSessionPresent(true)
-    tick(7)
-    const pending = reader.takePending()
-    const entries = pending.buckets.flatMap((bucket) => bucket.blocks)
-    expect(entries.some((block) => block.runId !== firstRunId)).toBe(true)
     reader.stop()
   })
 

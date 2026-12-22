@@ -2,11 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { compact, duration, shortId, speedText, typingSpeedText } from '../src/client/format.ts'
 
 describe('shortId', () => {
-  it('drops the fixed session prefix before truncating', () => {
+  it('drops the fixed session prefix and keeps short bodies whole', () => {
     expect(shortId('session-01234567-89ab-cdef')).toBe('01234567')
-  })
-
-  it('keeps a short body whole', () => {
     expect(shortId('session-abc')).toBe('abc')
   })
 })
