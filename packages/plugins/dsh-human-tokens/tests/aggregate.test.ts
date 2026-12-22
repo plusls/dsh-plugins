@@ -1,440 +1,518 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { openDatabase } from '../src/host/db.ts'
-import { mergeBatch } from '../src/host/merge.ts'
-import { readStats } from '../src/host/stats.ts'
-import type { IngestBatch } from '../src/host/records.ts'
+import { mergeBatch as mergeBatchWithRuns } from '../src/host/merge.ts'
+import {
+  countMarkdownHuks,
+  EMPTY_PRODUCED_SUMMARY,
+  PRODUCED_FAILURE_RETRY_MS,
+  ProducedCache,
+  producedEventHuks,
+  type ProducedSessionSource,
+} from '../src/host/produced.ts'
+import { dayKeyInZone, isValidTimeZone, readStats, StatsCache } from '../src/host/stats.ts'
+import type { IngestBatch, IngestBucket } from '../src/host/records.ts'
+import { RunSeenCache } from '../src/host/run-seen.ts'
+import { VIEWED_SESSION_RETENTION_MS } from '../src/host/retention.ts'
+import {
+  assistantEvent,
+  nonAssistantEvent,
+  subagentDescriptorEvent,
+  titleEvent,
+} from './helpers.ts'
 
-const DAY = '2026-12-06'
+function mergeBatch(db: ReturnType<typeof openDatabase>, batch: IngestBatch, now: number) {
+  return mergeBatchWithRuns(db, batch, now, new RunSeenCache())
+}
 
-function batch(over: Partial<IngestBatch> = {}): IngestBatch {
+function addBucket(
+  db: ReturnType<typeof openDatabase>,
+  bucketStartMs: number,
+  values: {
+    read?: number
+    reread?: number
+    typed?: number
+    firstRead?: number
+    rereadMs?: number
+    typing?: number
+    revisits?: number
+    switches?: number
+  },
+): void {
+  db.prepare(
+    `INSERT INTO buckets (bucket_start_ms, read_huks, reread_huks, typed_huks, first_read_ms, reread_ms, typing_ms, revisits, switches)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    bucketStartMs,
+    values.read ?? 0,
+    values.reread ?? 0,
+    values.typed ?? 0,
+    values.firstRead ?? 0,
+    values.rereadMs ?? 0,
+    values.typing ?? 0,
+    values.revisits ?? 0,
+    values.switches ?? 0,
+  )
+}
+
+describe('readStats timezone aggregation', () => {
+  it('groups UTC buckets into the requested local day and slot', () => {
+    const db = openDatabase(':memory:')
+    const start = Date.UTC(2026, 11, 20, 17, 0, 0)
+    addBucket(db, start, {
+      read: 12,
+      reread: 2,
+      typed: 3,
+      firstRead: 500,
+      rereadMs: 100,
+      typing: 500,
+      revisits: 1,
+      switches: 1,
+    })
+    addBucket(db, start + 300_000, { read: 4, firstRead: 100 })
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0)
+    const shanghai = readStats(db, '2026-12-21', 'Asia/Shanghai', EMPTY_PRODUCED_SUMMARY, now)
+    expect(shanghai.today.readHuks).toBe(16)
+    expect(shanghai.today.firstReadMs).toBe(600)
+    expect(shanghai.today.revisits).toBe(1)
+    expect(shanghai.slots).toHaveLength(2)
+    expect(shanghai.slots[0]).toMatchObject({ slot: 12, readHuks: 12 })
+    expect(shanghai.days.find((day) => day.day === '2026-12-21')?.readHuks).toBe(16)
+    const utc = readStats(db, '2026-12-20', 'UTC', EMPTY_PRODUCED_SUMMARY, now)
+    expect(utc.today.readHuks).toBe(16)
+    expect(readStats(db, '2026-12-21', 'UTC', EMPTY_PRODUCED_SUMMARY, now).today.readHuks).toBe(0)
+  })
+
+  it('drops buckets outside the 180 day window and limits daily rows to the requested range', () => {
+    const db = openDatabase(':memory:')
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0)
+    const recent = Date.UTC(2026, 11, 20, 0, 0, 0)
+    addBucket(db, recent, { read: 5 })
+    addBucket(db, now - 181 * 86_400_000, { read: 99 })
+    const stats = readStats(db, '2026-12-21', 'UTC', EMPTY_PRODUCED_SUMMARY, now, 2)
+    expect(stats.total.readHuks).toBe(5)
+    expect(stats.days.map((day) => day.day)).toEqual(['2026-12-20'])
+  })
+
+  it('ignores buckets after now when computing totals and today', () => {
+    const db = openDatabase(':memory:')
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0)
+    addBucket(db, Date.UTC(2026, 11, 20, 0, 0, 0), { read: 5 })
+    addBucket(db, now + 300_000, { read: 7 })
+    const stats = readStats(db, '2026-12-21', 'UTC', EMPTY_PRODUCED_SUMMARY, now)
+    expect(stats.total.readHuks).toBe(5)
+    expect(stats.today.readHuks).toBe(0)
+  })
+
+  it('computes session read amounts from blocks and merges produced stats', () => {
+    const db = openDatabase(':memory:')
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0)
+    const batch: IngestBatch = {
+      batchId: 'b1',
+      buckets: [
+        {
+          bucketStartMs: 0,
+          blocks: [
+            {
+              message: 'm1',
+              blockIndex: 0,
+              sessionId: 's1',
+              runId: 'r1',
+              huks: 100,
+              minTop: 0,
+              maxBottom: 0.5,
+              exposedMs: 0,
+              weightedActiveMs: 0,
+            },
+            {
+              message: 'm2',
+              blockIndex: 0,
+              sessionId: 's2',
+              runId: 'r1',
+              huks: 40,
+              minTop: 0,
+              maxBottom: 1,
+              exposedMs: 0,
+              weightedActiveMs: 0,
+            },
+          ],
+          typedHuks: 0,
+          typingMs: 0,
+          switches: 0,
+        },
+      ],
+      viewedSessions: [{ sessionId: 's1', lastViewedAt: now }],
+    }
+    mergeBatch(db, batch, now)
+    const produced = {
+      total: { huks: 80, messages: 2 },
+      bySession: new Map([['s1', { huks: 80, messages: 2 }]]),
+      titles: new Map([['s1', '会话标题']]),
+      failedSessionIds: [],
+    }
+    const stats = readStats(db, '2026-12-21', 'UTC', produced, now)
+    const byId = new Map(stats.sessions.map((session) => [session.sessionId, session]))
+    expect(byId.get('s1')).toMatchObject({
+      title: '会话标题',
+      readHuks: 50,
+      producedHuks: 80,
+      producedMessages: 2,
+    })
+    expect(byId.get('s2')?.readHuks).toBe(40)
+    expect(stats.producedHuks).toBe(80)
+    expect(stats.producedComplete).toBe(true)
+    const incomplete = readStats(
+      db,
+      '2026-12-21',
+      'UTC',
+      { ...produced, failedSessionIds: ['s1'] },
+      now,
+    )
+    expect(incomplete.producedComplete).toBe(false)
+  })
+
+  it('validates time zones and formats local day keys', () => {
+    expect(isValidTimeZone('Asia/Shanghai')).toBe(true)
+    expect(isValidTimeZone('UTC')).toBe(true)
+    expect(isValidTimeZone('Not/AZone')).toBe(false)
+    expect(dayKeyInZone(new Date(Date.UTC(2026, 11, 20, 17)), 'Asia/Shanghai')).toBe('2026-12-21')
+  })
+})
+
+function bucket(bucketStartMs: number, over: Partial<IngestBucket> = {}): IngestBucket {
   return {
-    batchId: 'b1',
-    day: DAY,
-    slot: 0,
+    bucketStartMs,
     blocks: [
       {
-        key: 's1:n1:0',
-        message: 's1:n1',
+        message: 'm1',
+        blockIndex: 0,
         sessionId: 's1',
-        chars: 100,
-        progress: 100,
-        delta: 100,
-        activeMs: 0,
-        firstProgress: false,
-        project: '/home/plusls/work/a',
+        runId: 'r1',
+        huks: 10,
+        minTop: 0,
+        maxBottom: 0.5,
+        exposedMs: 500,
+        weightedActiveMs: 500,
       },
     ],
-    produced: [],
-    typedChars: 0,
-    activeTypingMs: 0,
+    typedHuks: 2,
+    typingMs: 500,
     switches: 0,
     ...over,
   }
 }
 
-describe('按会话与项目聚合', () => {
-  it('groups read characters by session', () => {
+describe('StatsCache', () => {
+  it('applies merge deltas incrementally and matches a fresh database read', () => {
     const db = openDatabase(':memory:')
-    mergeBatch(db, batch(), 1000)
-    mergeBatch(
-      db,
-      batch({
-        batchId: 'b2',
-        blocks: [
-          {
-            key: 's2:n1:0',
-            message: 's2:n1',
-            sessionId: 's2',
-            chars: 50,
-            progress: 50,
-            delta: 50,
-            activeMs: 0,
-            firstProgress: false,
-            project: '/home/plusls/work/b',
-          },
-        ],
-      }),
-      2000,
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0)
+    const day = '2026-12-21'
+    const cache = new StatsCache(db)
+    expect(cache.read(day, 'UTC', EMPTY_PRODUCED_SUMMARY, now).today.readHuks).toBe(0)
+    const start = Date.UTC(2026, 11, 21, 10, 0, 0)
+    const batch: IngestBatch = {
+      batchId: 'b1',
+      buckets: [bucket(start)],
+      viewedSessions: [],
+    }
+    const merged = mergeBatch(db, batch, now)
+    expect(merged.applied).toBe(true)
+    if (!merged.applied) return
+    cache.apply(merged.buckets, merged.blocks, now)
+    const after = cache.read(day, 'UTC', EMPTY_PRODUCED_SUMMARY, now)
+    expect(after.today).toMatchObject({ readHuks: 5, typedHuks: 2, firstReadMs: 500 })
+    expect(after.slots).toEqual([
+      expect.objectContaining({ slot: 120, readHuks: 5, typedHuks: 2, firstReadMs: 500 }),
+    ])
+    expect(after).toEqual(readStats(db, day, 'UTC', EMPTY_PRODUCED_SUMMARY, now))
+
+    const replay = mergeBatch(db, batch, now)
+    expect(replay.applied).toBe(false)
+    expect(cache.read(day, 'UTC', EMPTY_PRODUCED_SUMMARY, now)).toEqual(
+      readStats(db, day, 'UTC', EMPTY_PRODUCED_SUMMARY, now),
     )
-    const sessions = readStats(db, DAY).sessions
-    expect(sessions.map((row) => row.sessionId).toSorted()).toEqual(['s1', 's2'])
-    expect(sessions.find((row) => row.sessionId === 's1')?.readChars).toBe(100)
-    expect(sessions.find((row) => row.sessionId === 's2')?.readChars).toBe(50)
+    expect(cache.read(day, 'Asia/Shanghai', EMPTY_PRODUCED_SUMMARY, now)).toEqual(
+      readStats(db, day, 'Asia/Shanghai', EMPTY_PRODUCED_SUMMARY, now),
+    )
   })
 
-  it('sums every paragraph of one session into that session', () => {
-    const db = openDatabase(':memory:')
-    mergeBatch(
-      db,
-      batch({
-        blocks: [
-          {
-            key: 's1:n1:0',
-            message: 's1:n1',
-            sessionId: 's1',
-            chars: 100,
-            progress: 100,
-            delta: 100,
-            activeMs: 0,
-            firstProgress: false,
-            project: '/p',
-          },
-          {
-            key: 's1:n1:1',
-            message: 's1:n1',
-            sessionId: 's1',
-            chars: 40,
-            progress: 40,
-            delta: 40,
-            activeMs: 0,
-            firstProgress: false,
-            project: '/p',
-          },
-        ],
-      }),
-      1000,
-    )
-    const session = readStats(db, DAY).sessions[0]
-    expect(session?.readChars).toBe(140)
-    // 一条消息有多个段落，消息数按消息去重。
-    expect(session?.messages).toBe(1)
+  it('invalidates on external commits and reads historical days from fresh windows', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'human-tokens-'))
+    try {
+      const path = join(dir, 'stats-cache.db')
+      const db = openDatabase(path)
+      const other = new DatabaseSync(path)
+      const now = Date.UTC(2026, 11, 21, 12, 0, 0)
+      const cache = new StatsCache(db)
+      const today = '2026-12-21'
+      expect(cache.read(today, 'UTC', EMPTY_PRODUCED_SUMMARY, now).today.readHuks).toBe(0)
+      other
+        .prepare(
+          `INSERT INTO buckets (bucket_start_ms, read_huks, reread_huks, typed_huks, first_read_ms, reread_ms, typing_ms, revisits, switches)
+           VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0)`,
+        )
+        .run(Date.UTC(2026, 11, 21, 10, 0, 0), 5)
+      expect(cache.read(today, 'UTC', EMPTY_PRODUCED_SUMMARY, now).today.readHuks).toBe(5)
+      const historical = '2026-12-20'
+      expect(cache.read(historical, 'UTC', EMPTY_PRODUCED_SUMMARY, now).today.readHuks).toBe(0)
+      other
+        .prepare(
+          `INSERT INTO buckets (bucket_start_ms, read_huks, reread_huks, typed_huks, first_read_ms, reread_ms, typing_ms, revisits, switches)
+           VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0)`,
+        )
+        .run(Date.UTC(2026, 11, 20, 10, 0, 0), 7)
+      expect(cache.read(historical, 'UTC', EMPTY_PRODUCED_SUMMARY, now).today.readHuks).toBe(7)
+      other.close()
+      db.close()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
-  it('groups by project across sessions', () => {
+  it('holds future buckets until their start time passes', () => {
     const db = openDatabase(':memory:')
-    mergeBatch(db, batch(), 1000)
-    mergeBatch(
-      db,
-      batch({
-        batchId: 'b2',
-        blocks: [
-          {
-            key: 's2:n1:0',
-            message: 's2:n1',
-            sessionId: 's2',
-            chars: 100,
-            progress: 100,
-            delta: 100,
-            activeMs: 0,
-            firstProgress: false,
-            project: '/home/plusls/work/a',
-          },
-          {
-            key: 's3:n1:0',
-            message: 's3:n1',
-            sessionId: 's3',
-            chars: 30,
-            progress: 30,
-            delta: 30,
-            activeMs: 0,
-            firstProgress: false,
-            project: '/home/plusls/work/b',
-          },
-        ],
-      }),
-      2000,
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0)
+    const day = '2026-12-21'
+    const cache = new StatsCache(db)
+    cache.read(day, 'UTC', EMPTY_PRODUCED_SUMMARY, now)
+    const futureStart = now + 300_000
+    const batch: IngestBatch = {
+      batchId: 'future',
+      buckets: [bucket(futureStart)],
+      viewedSessions: [],
+    }
+    const merged = mergeBatch(db, batch, now)
+    expect(merged.applied).toBe(true)
+    if (!merged.applied) return
+    cache.apply(merged.buckets, merged.blocks, now)
+    expect(cache.read(day, 'UTC', EMPTY_PRODUCED_SUMMARY, now).today.readHuks).toBe(0)
+    const later = now + 300_000
+    expect(cache.read(day, 'UTC', EMPTY_PRODUCED_SUMMARY, later).today.readHuks).toBe(5)
+    expect(cache.read(day, 'UTC', EMPTY_PRODUCED_SUMMARY, later)).toEqual(
+      readStats(db, day, 'UTC', EMPTY_PRODUCED_SUMMARY, later),
     )
-    const projects = readStats(db, DAY).projects
-    const a = projects.find((row) => row.project === '/home/plusls/work/a')
-    expect(a?.readChars).toBe(200)
-    expect(a?.sessions).toBe(2)
-    expect(a?.messages).toBe(2)
   })
 
-  it('orders sessions by most recent activity', () => {
+  it('reuses total and session windows for historical days and keeps today current', () => {
     const db = openDatabase(':memory:')
-    mergeBatch(
-      db,
-      batch({
-        blocks: [
-          {
-            key: 's1:n1:0',
-            message: 's1:n1',
-            sessionId: 's1',
-            chars: 100,
-            progress: 100,
-            delta: 100,
-            activeMs: 0,
-            firstProgress: false,
-            project: '/p',
-          },
-        ],
-      }),
-      1000,
-    )
-    mergeBatch(
-      db,
-      batch({
-        batchId: 'b2',
-        blocks: [
-          {
-            key: 's2:n1:0',
-            message: 's2:n1',
-            sessionId: 's2',
-            chars: 100,
-            progress: 100,
-            delta: 100,
-            activeMs: 0,
-            firstProgress: false,
-            project: '/p',
-          },
-        ],
-      }),
-      5000,
-    )
-    // 面板只显示前五个，顺序就是「最近碰过」的顺序。
-    expect(readStats(db, DAY).sessions.map((row) => row.sessionId)).toEqual(['s2', 's1'])
-  })
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0)
+    const cache = new StatsCache(db)
+    cache.read('2026-12-21', 'UTC', EMPTY_PRODUCED_SUMMARY, now)
 
-  it('backfills the project onto earlier paragraphs of the same session', () => {
-    const db = openDatabase(':memory:')
-    // 界面还没加载出会话目录时，这个段落已经读完并滚出了屏幕，不会再产生增量。
-    mergeBatch(
-      db,
-      batch({
-        blocks: [
-          {
-            key: 's1:n1:0',
-            message: 's1:n1',
-            sessionId: 's1',
-            chars: 100,
-            progress: 100,
-            delta: 100,
-            activeMs: 0,
-            firstProgress: false,
-            project: '',
-          },
-        ],
-      }),
-      1000,
-    )
-    // 之后同一会话的另一个段落拿到了目录。
-    mergeBatch(
-      db,
-      batch({
-        batchId: 'b2',
-        blocks: [
-          {
-            key: 's1:n2:0',
-            message: 's1:n2',
-            sessionId: 's1',
-            chars: 50,
-            progress: 50,
-            delta: 50,
-            activeMs: 0,
-            firstProgress: false,
-            project: '/home/plusls/work/a',
-          },
-        ],
-      }),
-      2000,
-    )
-    const projects = readStats(db, DAY).projects
-    expect(projects.map((row) => row.project)).toEqual(['/home/plusls/work/a'])
-    // 两个段落都归到了这个项目。
-    expect(projects[0]?.messages).toBe(2)
-  })
+    const yesterdayStart = Date.UTC(2026, 11, 20, 10, 0, 0)
+    const yesterday: IngestBatch = {
+      batchId: 'yesterday',
+      buckets: [bucket(yesterdayStart)],
+      viewedSessions: [],
+    }
+    const yesterdayMerged = mergeBatch(db, yesterday, now)
+    expect(yesterdayMerged.applied).toBe(true)
+    if (!yesterdayMerged.applied) return
+    cache.apply(yesterdayMerged.buckets, yesterdayMerged.blocks, now)
 
-  it('reports read characters rather than completed characters', () => {
-    const db = openDatabase(':memory:')
-    // 只读了一部分：读入是 40，读完量是 0，两者不能混用。
-    mergeBatch(
-      db,
-      batch({
-        blocks: [
-          {
-            key: 's1:n1:0',
-            message: 's1:n1',
-            sessionId: 's1',
-            chars: 100,
-            progress: 40,
-            delta: 40,
-            activeMs: 0,
-            firstProgress: false,
-            project: '/p',
-          },
-        ],
-      }),
-      1000,
-    )
-    const session = readStats(db, DAY).sessions[0]
-    expect(session?.readChars).toBe(40)
-    expect(session?.completedChars).toBe(0)
-    expect(readStats(db, DAY).projects[0]?.readChars).toBe(40)
-  })
+    const historical = cache.read('2026-12-20', 'UTC', EMPTY_PRODUCED_SUMMARY, now)
+    expect(historical.today.readHuks).toBe(5)
+    expect(historical.total.readHuks).toBe(5)
+    expect(historical.slots).toHaveLength(1)
+    expect(historical).toEqual(readStats(db, '2026-12-20', 'UTC', EMPTY_PRODUCED_SUMMARY, now))
 
-  it('keeps sessions apart even when their identifiers share a prefix', () => {
-    const db = openDatabase(':memory:')
-    // DSH 允许自定义会话标识，冒号是合法字符，所以不能按冒号截断。
-    mergeBatch(
-      db,
-      batch({
-        blocks: [
-          {
-            key: 'team:a:n1:0',
-            message: 'team:a:n1',
-            sessionId: 'team:a',
-            chars: 100,
-            progress: 100,
-            delta: 100,
-            activeMs: 0,
-            firstProgress: false,
-            project: '/p',
-          },
-        ],
-      }),
-      1000,
-    )
-    mergeBatch(
-      db,
-      batch({
-        batchId: 'b2',
-        blocks: [
-          {
-            key: 'team:b:n1:0',
-            message: 'team:b:n1',
-            sessionId: 'team:b',
-            chars: 50,
-            progress: 50,
-            delta: 50,
-            activeMs: 0,
-            firstProgress: false,
-            project: '/p',
-          },
-        ],
-      }),
-      2000,
-    )
-    expect(
-      readStats(db, DAY)
-        .sessions.map((row) => row.sessionId)
-        .toSorted(),
-    ).toEqual(['team:a', 'team:b'])
-  })
-
-  it('orders many sessions by most recent activity, newest first', () => {
-    const db = openDatabase(':memory:')
-    for (let index = 0; index < 7; index += 1) {
-      mergeBatch(
-        db,
-        batch({
-          batchId: `b${index}`,
+    const todayStart = Date.UTC(2026, 11, 21, 10, 0, 0)
+    const today: IngestBatch = {
+      batchId: 'today',
+      buckets: [
+        bucket(todayStart, {
           blocks: [
             {
-              key: `s${index}:n1:0`,
-              message: `s${index}:n1`,
-              sessionId: `s${index}`,
-              chars: 100,
-              progress: 100,
-              delta: 100,
-              activeMs: 0,
-              firstProgress: false,
-              project: '/p',
+              message: 'm2',
+              blockIndex: 0,
+              sessionId: 's1',
+              runId: 'r1',
+              huks: 10,
+              minTop: 0,
+              maxBottom: 0.5,
+              exposedMs: 500,
+              weightedActiveMs: 500,
             },
           ],
         }),
-        1000 + index * 1000,
-      )
+      ],
+      viewedSessions: [],
     }
-    const sessions = readStats(db, DAY).sessions
-    // 面板只显示前五个，顺序必须是最新在前，而不是按读入量。
-    expect(sessions.map((row) => row.sessionId)).toEqual(['s6', 's5', 's4', 's3', 's2', 's1', 's0'])
+    const todayMerged = mergeBatch(db, today, now)
+    expect(todayMerged.applied).toBe(true)
+    if (!todayMerged.applied) return
+    cache.apply(todayMerged.buckets, todayMerged.blocks, now)
+
+    const updated = cache.read('2026-12-21', 'UTC', EMPTY_PRODUCED_SUMMARY, now)
+    expect(updated.today.readHuks).toBe(5)
+    expect(updated.total.readHuks).toBe(10)
+    expect(updated).toEqual(readStats(db, '2026-12-21', 'UTC', EMPTY_PRODUCED_SUMMARY, now))
+  })
+})
+
+describe('markdown huk and produced events', () => {
+  it('strips tables, formulas, images and link urls while keeping visible text', () => {
+    expect(countMarkdownHuks('| a | b |\n| --- | --- |\n| x | y |')).toBe(0)
+    expect(countMarkdownHuks('| `x` | `y` |\n| --- | --- |')).toBe(0)
+    expect(countMarkdownHuks('| a |\n| --- |\n| 你好 |')).toBe(0)
+    expect(countMarkdownHuks('公式 $x+1$ 结束')).toBe(4)
+    expect(countMarkdownHuks('看 [链接文字](https://example.com) 和 ![图](url)')).toBe(6)
+    expect(countMarkdownHuks('```js\nconst x = 1;\n```')).toBe(3)
   })
 
-  it('leaves a paragraph without a project out of the project rows', () => {
-    const db = openDatabase(':memory:')
-    mergeBatch(
-      db,
-      batch({
-        blocks: [
-          {
-            key: 's1:n1:0',
-            message: 's1:n1',
-            sessionId: 's1',
-            chars: 100,
-            progress: 100,
-            delta: 100,
-            activeMs: 0,
-            firstProgress: false,
-            project: '',
-          },
-        ],
-      }),
-      1000,
-    )
-    expect(readStats(db, DAY).projects).toEqual([])
-    expect(readStats(db, DAY).sessions).toHaveLength(1)
+  it('keeps code blocks and inline code content intact', () => {
+    expect(countMarkdownHuks('```ts\nif (a < b && c > d) return true\n```')).toBe(7)
+    expect(countMarkdownHuks('看 `repo<string>` 和 `a < b`')).toBe(6)
+    expect(countMarkdownHuks('```\n| a | b |\n| --- | --- |\n```')).toBe(2)
   })
 
-  it('keeps the project that arrives later', () => {
-    const db = openDatabase(':memory:')
-    // 界面刚加载时会话目录还没拿到，此时上报的项目是空的。
-    mergeBatch(
-      db,
-      batch({
-        blocks: [
-          {
-            key: 's1:n1:0',
-            message: 's1:n1',
-            sessionId: 's1',
-            chars: 100,
-            progress: 40,
-            delta: 40,
-            activeMs: 0,
-            firstProgress: false,
-            project: '',
-          },
-        ],
-      }),
-      1000,
-    )
-    mergeBatch(
-      db,
-      batch({
-        batchId: 'b2',
-        blocks: [
-          {
-            key: 's1:n1:0',
-            message: 's1:n1',
-            sessionId: 's1',
-            chars: 100,
-            progress: 60,
-            delta: 60,
-            activeMs: 0,
-            firstProgress: false,
-            project: '/home/plusls/work/a',
-          },
-        ],
-      }),
-      2000,
-    )
-    const projects = readStats(db, DAY).projects
-    expect(projects.map((row) => row.project)).toEqual(['/home/plusls/work/a'])
+  it('counts only text blocks from assistant messages', () => {
+    const event = assistantEvent(1, 1000, [
+      { type: 'text', text: '你好 world' },
+      { type: 'reasoning', text: '不该计入' },
+    ])
+    expect(producedEventHuks(event)).toBe(3)
+    expect(producedEventHuks(nonAssistantEvent(2, 2))).toBe(0)
+  })
+  it('prunes cached sessions outside the viewed retention window', async () => {
+    let reads = 0
+    let current = 0
+    const source: ProducedSessionSource = {
+      readEvents: async () => {
+        reads += 1
+        return [assistantEvent(0, 1000, [{ type: 'text', text: '你好' }])]
+      },
+    }
+    const cache = new ProducedCache(source, () => current)
+    await cache.summary(['s1'], 0)
+    expect(reads).toBe(1)
+    current += 1000
+    cache.prune(current)
+    await cache.summary(['s1'], 0)
+    expect(reads).toBe(1)
+    current += VIEWED_SESSION_RETENTION_MS + 1
+    cache.prune(current)
+    await cache.summary(['s1'], 0)
+    expect(reads).toBe(2)
+  })
+})
+describe('ProducedCache', () => {
+  it('loads a session once, updates from live events and ignores replayed seqs', async () => {
+    let reads = 0
+    const source: ProducedSessionSource = {
+      readEvents: async () => {
+        reads += 1
+        return [assistantEvent(0, 1000, [{ type: 'text', text: '你好 world' }])]
+      },
+    }
+    const cache = new ProducedCache(source, () => 0)
+    const first = await cache.summary(['s1'], 0)
+    expect(reads).toBe(1)
+    expect(first.total).toEqual({ huks: 3, messages: 1 })
+    expect(first.bySession.get('s1')).toEqual({ huks: 3, messages: 1 })
+    expect(first.failedSessionIds).toEqual([])
+    const live = assistantEvent(1, 300_000, [{ type: 'text', text: '后续 reply' }])
+    cache.observe('s1', live)
+    cache.observe('s1', live)
+    const second = await cache.summary(['s1'], 0)
+    expect(reads).toBe(1)
+    expect(second.total).toEqual({ huks: 6, messages: 2 })
+    const filtered = await cache.summary(['s1'], 300_000)
+    expect(filtered.total).toEqual({ huks: 3, messages: 1 })
   })
 
-  it('does not overwrite a known project with an empty one', () => {
-    const db = openDatabase(':memory:')
-    mergeBatch(db, batch(), 1000)
-    mergeBatch(
-      db,
-      batch({
-        batchId: 'b2',
-        blocks: [
-          {
-            key: 's1:n1:0',
-            message: 's1:n1',
-            sessionId: 's1',
-            chars: 100,
-            progress: 10,
-            delta: 10,
-            activeMs: 0,
-            firstProgress: false,
-            project: '',
-          },
-        ],
-      }),
-      2000,
-    )
-    expect(readStats(db, DAY).projects[0]?.project).toBe('/home/plusls/work/a')
+  it('ignores live events for uncached sessions until they are first summarized', async () => {
+    const source: ProducedSessionSource = {
+      readEvents: async () => [assistantEvent(0, 1000, [{ type: 'text', text: '已加载' }])],
+    }
+    const cache = new ProducedCache(source, () => 0)
+    cache.observe('s2', assistantEvent(1, 2000, [{ type: 'text', text: '后续' }]))
+    const summary = await cache.summary(['s2'], 0)
+    expect(summary.total.messages).toBe(1)
+    expect(summary.total.huks).toBe(3)
+  })
+
+  it('buffers live events arriving while the snapshot is loading and shares concurrent loads', async () => {
+    let reads = 0
+    let resolveRead: ((value: ReturnType<typeof assistantEvent>[]) => void) | undefined
+    const source: ProducedSessionSource = {
+      readEvents: () => {
+        reads += 1
+        return new Promise((resolve) => {
+          resolveRead = resolve
+        })
+      },
+    }
+    const cache = new ProducedCache(source, () => 0)
+    const loading = cache.summary(['s1'], 0)
+    const concurrent = cache.summary(['s1'], 0)
+    await Promise.resolve()
+    cache.observe('s1', assistantEvent(1, 400_000, [{ type: 'text', text: '中间' }]))
+    resolveRead?.([assistantEvent(0, 1000, [{ type: 'text', text: '首条' }])])
+    await Promise.all([loading, concurrent])
+    expect(reads).toBe(1)
+    cache.observe('s1', assistantEvent(2, 500_000, [{ type: 'text', text: '最后' }]))
+    const summary = await cache.summary(['s1'], 0)
+    expect(summary.total.messages).toBe(3)
+    expect(summary.total.huks).toBe(6)
+  })
+
+  it('reads the latest session title from the log and live events', async () => {
+    const source: ProducedSessionSource = {
+      readEvents: async () => [
+        titleEvent(0, 1000, '标题一'),
+        assistantEvent(1, 2000, [{ type: 'text', text: '正文' }]),
+      ],
+    }
+    const cache = new ProducedCache(source, () => 0)
+    const first = await cache.summary(['s1'], 0)
+    expect(first.titles.get('s1')).toBe('标题一')
+    cache.observe('s1', titleEvent(2, 3000, '标题二'))
+    const second = await cache.summary(['s1'], 0)
+    expect(second.titles.get('s1')).toBe('标题二')
+    expect(second.total).toEqual({ huks: 2, messages: 1 })
+  })
+
+  it('falls back to the subagent label when a session has no title event', async () => {
+    const source: ProducedSessionSource = {
+      readEvents: async () => [subagentDescriptorEvent(0, 1000, 'Codex 独立代码审查')],
+    }
+    const cache = new ProducedCache(source, () => 0)
+    const summary = await cache.summary(['s1'], 0)
+    expect(summary.titles.get('s1')).toBe('Codex 独立代码审查')
+  })
+
+  it('logs a failed session read once, reports incomplete denominator and retries later', async () => {
+    let reads = 0
+    let current = 10_000
+    let fail = true
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const source: ProducedSessionSource = {
+        readEvents: async () => {
+          reads += 1
+          if (fail) throw new Error('replay failed')
+          return [assistantEvent(0, 1000, [{ type: 'text', text: '恢复' }])]
+        },
+      }
+      const cache = new ProducedCache(source, () => current)
+      const first = await cache.summary(['bad'], 0)
+      expect(first.failedSessionIds).toEqual(['bad'])
+      expect(spy).toHaveBeenCalledTimes(1)
+      const second = await cache.summary(['bad'], 0)
+      expect(second.failedSessionIds).toEqual(['bad'])
+      expect(reads).toBe(1)
+      current += PRODUCED_FAILURE_RETRY_MS + 1
+      fail = false
+      const third = await cache.summary(['bad'], 0)
+      expect(third.failedSessionIds).toEqual([])
+      expect(third.total).toEqual({ huks: 2, messages: 1 })
+      expect(reads).toBe(2)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

@@ -1,434 +1,419 @@
 import { describe, expect, it } from 'vitest'
-import {
-  advanceBlock,
-  attentionOf,
-  poolWeightOf,
-  READ_SPEED,
-  type BlockProgress,
-} from '../src/client/measure.ts'
-import { quantizeReading, type PendingBlock, type PendingReading } from '../src/client/reader.ts'
+import type { PendingReading } from '../src/client/reader.ts'
 import {
   buildBody,
   createUploader,
-  randomId,
+  isEmptyReading,
   TYPED_EVENT_MS,
   UploadError,
   type IngestBody,
 } from '../src/client/upload.ts'
-import { rememberProject } from '../src/client/projects.ts'
+import { MAX_BLOCKS_PER_BUCKET, MAX_BUCKETS_PER_BATCH } from '../src/limits.ts'
 import { parseIngest } from '../src/host/records.ts'
+import type { StatsResponse } from '../src/host/stats.ts'
 
-function pendingBlock(
-  progress: number,
-  delta: number,
-  activeMs: number,
-  over: Partial<PendingBlock> = {},
-): PendingBlock {
+const BUCKET = 300_000
+const NOW = Date.UTC(2026, 11, 21, 10, 0, 0)
+
+const EMPTY_DAY = {
+  readHuks: 0,
+  rereadHuks: 0,
+  typedHuks: 0,
+  firstReadMs: 0,
+  rereadMs: 0,
+  typingMs: 0,
+  revisits: 0,
+  switches: 0,
+}
+
+function emptyStats(): StatsResponse {
   return {
-    key: 'k',
-    stateId: 'st1',
-    message: 'm',
-    sessionId: 's1',
-    chars: 100,
-    progress,
-    delta,
-    activeMs,
-    firstProgress: false,
-    ...over,
+    day: '2026-12-21',
+    timeZone: 'UTC',
+    today: EMPTY_DAY,
+    total: EMPTY_DAY,
+    producedHuks: 0,
+    producedMessages: 0,
+    producedComplete: true,
+    days: [],
+    slots: [],
+    sessions: [],
   }
 }
 
 function reading(over: Partial<PendingReading> = {}): PendingReading {
   return {
-    blocks: [pendingBlock(10, 10, 0)],
-    produced: [],
-    switches: 0,
+    buckets: [
+      {
+        bucketStartMs: BUCKET,
+        blocks: [
+          {
+            key: 'internal-key',
+            message: 'm1',
+            blockIndex: 0,
+            sessionId: 's1',
+            runId: 'r1',
+            huks: 4,
+            minTop: 0,
+            maxBottom: 1,
+            exposedMs: 500,
+            weightedActiveMs: 500,
+          },
+        ],
+        switches: 0,
+      },
+    ],
+    viewedSessions: [{ sessionId: 's1', lastViewedAt: 1000 }],
     ...over,
   }
 }
 
-function harness(send: (body: IngestBody) => Promise<unknown>) {
-  let pending = reading()
-  let typed = 0
-  const committed: PendingReading[] = []
-  const stats: unknown[] = []
-  const failures: number[] = []
-  let clock = new Date(2026, 11, 6, 10, 0, 0)
-  const uploader = createUploader({
-    takePending: () => pending,
-    commit: (taken) => {
-      committed.push(taken)
-      pending = { blocks: [], produced: [], switches: 0 }
-    },
-    onStats: (value) => {
-      stats.push(value)
-    },
-    onFailure: () => {
-      failures.push(1)
-    },
-    send,
-    intervalMs: 60_000,
-    now: () => clock,
-  })
-  return {
-    uploader,
-    committed,
-    stats,
-    failures,
-    addTyped: (chars: number) => {
-      typed += chars
-      uploader.addTyped(chars)
-    },
-    advance: (ms: number) => {
-      clock = new Date(clock.getTime() + ms)
-    },
-  }
-}
-
-describe('randomId', () => {
-  it('does not rely on the secure-context-only randomUUID', () => {
-    expect(typeof crypto.randomUUID).toBe('function')
-    expect(randomId()).toMatch(/^[0-9a-f]{24}$/)
-    expect(randomId()).not.toBe(randomId())
-  })
-})
-
-describe('quantizeReading', () => {
-  it('floors absolute progress, delta and attention time', () => {
-    const quantized = quantizeReading(
-      reading({
-        blocks: [pendingBlock(5.4, 5.01, 501.9)],
-      }),
-    )
-    expect(quantized.blocks[0]?.progress).toBe(5)
-    expect(quantized.blocks[0]?.delta).toBe(5)
-    expect(quantized.blocks[0]?.activeMs).toBe(501)
-  })
-
-  it('drops a block with neither whole progress nor whole attention', () => {
-    expect(
-      quantizeReading(
-        reading({
-          blocks: [pendingBlock(0.4, 0.4, 0.2)],
-        }),
-      ).blocks,
-    ).toHaveLength(0)
-  })
-
-  it('only sends the first-progress marker together with a whole increment', () => {
-    const quantized = quantizeReading(
-      reading({
-        blocks: [pendingBlock(1, 0.4, 50, { firstProgress: true })],
-      }),
-    )
-    expect(quantized.blocks[0]?.firstProgress).toBe(false)
-    const later = quantizeReading(
-      reading({
-        blocks: [pendingBlock(2, 1.4, 0, { firstProgress: true })],
-      }),
-    )
-    expect(later.blocks[0]?.firstProgress).toBe(true)
-  })
-
-  it('caps produced entries per batch, leaving the rest for later', () => {
-    const produced = Array.from({ length: 2001 }, (_, index) => ({
-      message: `m${index}`,
-      chars: 10,
-    }))
-    expect(quantizeReading(reading({ produced })).produced).toHaveLength(2000)
-  })
-})
-
 describe('buildBody', () => {
-  it('carries absolute progress and the marker into an accepted body', () => {
-    const body = buildBody(
-      'batch',
-      reading({
-        blocks: [pendingBlock(30, 3, 300, { firstProgress: true })],
-        produced: [{ message: 'm', chars: 40 }],
-      }),
-      5,
-      TYPED_EVENT_MS,
-      new Date(2026, 11, 6, 10, 0, 0),
-    )
-    expect(body.produced).toEqual([{ message: 'm', chars: 40 }])
-    expect(body.blocks[0]?.activeMs).toBe(300)
-    expect(body.blocks[0]?.progress).toBe(30)
-    expect(body.blocks[0]?.firstProgress).toBe(true)
-    expect(body.activeTypingMs).toBe(TYPED_EVENT_MS)
-    expect(() => parseIngest(body)).not.toThrow()
+  it('merges reader buckets and typed increments and strips internal keys', () => {
+    const body = buildBody('b1', reading(), [
+      { bucketStartMs: BUCKET, typedHuks: 3, typingMs: 500 },
+    ])
+    expect(body.batchId).toBe('b1')
+    expect(body.buckets).toHaveLength(1)
+    expect(body.buckets[0]).toMatchObject({
+      bucketStartMs: BUCKET,
+      typedHuks: 3,
+      typingMs: 500,
+    })
+    expect(body.buckets[0]?.blocks[0]).toMatchObject({
+      runId: 'r1',
+      exposedMs: 500,
+      weightedActiveMs: 500,
+    })
+    expect(body.buckets[0]?.blocks[0]).not.toHaveProperty('key')
+    expect(body.buckets[0]?.blocks[0]?.message).toBe('m1')
+    expect(body.viewedSessions).toEqual([{ sessionId: 's1', lastViewedAt: 1000 }])
   })
-})
 
-function sample(key: string, chars: number) {
-  return {
-    key,
-    message: 'm',
-    sessionId: 's1',
-    chars,
-    span: { start: 0, end: 1 },
-    visiblePx: 400,
-    visible: true,
-  }
-}
-
-describe('采样到入库的链路', () => {
-  it('turns real sampler output into an accepted batch', () => {
-    let a: BlockProgress | undefined
-    let b: BlockProgress | undefined
-    for (let index = 0; index < 3; index += 1) {
-      const total = poolWeightOf(sample('a', 100)) + poolWeightOf(sample('b', 37))
-      a = advanceBlock(a, sample('a', 100), index * 500, {
-        elapsedMs: 500,
-        attentionMs: attentionOf(sample('a', 100), 500, total),
-        active: true,
-      })
-      b = advanceBlock(b, sample('b', 37), index * 500, {
-        elapsedMs: 500,
-        attentionMs: attentionOf(sample('b', 37), 500, total),
-        active: true,
-      })
+  it('sorts buckets by start time, detects empty readings and round-trips through Host validation', () => {
+    const second = {
+      bucketStartMs: NOW,
+      blocks: [],
+      switches: 0,
     }
-    const raw = a?.readChars ?? 0
-    expect(Number.isInteger(raw)).toBe(false)
-
-    const pending = reading({
-      blocks: [pendingBlock(raw, raw, raw * 100, { key: 'a', chars: 100 })],
-    })
-    const body = buildBody('batch', quantizeReading(pending), 0, 0, new Date(2026, 11, 6, 10, 0, 0))
-    expect(() => parseIngest(body)).not.toThrow()
-  })
-
-  it('keeps the whole read speed shared between blocks', () => {
-    expect(READ_SPEED).toBe(10)
-  })
-
-  it('carries the project recorded for the message session', () => {
-    rememberProject('proj-session', '/home/plusls/work/a')
-    const body = buildBody(
-      'batch',
-      {
-        blocks: [
-          pendingBlock(10, 10, 0, {
-            key: 'k',
-            message: 'proj-session:n1',
-            sessionId: 'proj-session',
-          }),
-        ],
-        produced: [],
-        switches: 0,
-      },
-      0,
-      0,
-      new Date(2026, 11, 6, 10, 0, 0),
-    )
-    expect(body.blocks[0]?.project).toBe('/home/plusls/work/a')
-  })
-
-  it('counts one sampled interval of active typing per positive increment', async () => {
-    const seen: IngestBody[] = []
-    const h = harness(async (body) => {
-      seen.push(body)
-      return {}
-    })
-    h.addTyped(3)
-    await h.uploader.flush()
-    expect(seen[0]?.typedChars).toBe(3)
-    expect(seen[0]?.activeTypingMs).toBe(TYPED_EVENT_MS)
-  })
-
-  it('counts one sampled interval for edits within the same 500ms tick', async () => {
-    const seen: IngestBody[] = []
-    const h = harness(async (body) => {
-      seen.push(body)
-      return {}
-    })
-    h.addTyped(1)
-    h.addTyped(2)
-    await h.uploader.flush()
-    expect(seen[0]?.typedChars).toBe(3)
-    expect(seen[0]?.activeTypingMs).toBe(TYPED_EVENT_MS)
-  })
-
-  it('freezes active typing time with the retried batch', async () => {
-    const seen: IngestBody[] = []
-    let attempts = 0
-    const h = harness(async (body) => {
-      seen.push(body)
-      attempts += 1
-      if (attempts === 1) throw new Error('network')
-      return {}
-    })
-    h.addTyped(3)
-    await h.uploader.flush()
-    h.advance(1000)
-    h.addTyped(2)
-    await h.uploader.flush()
-    expect(seen).toHaveLength(2)
-    expect(seen[1]?.blocks).toEqual(seen[0]?.blocks)
-    expect(seen[1]?.typedChars).toBe(3)
-    expect(seen[1]?.activeTypingMs).toBe(TYPED_EVENT_MS)
-    await h.uploader.flush()
-    expect(seen[2]?.typedChars).toBe(2)
-    expect(seen[2]?.activeTypingMs).toBe(TYPED_EVENT_MS)
-  })
-
-  it('leaves the project empty when the session was never recorded', () => {
-    const body = buildBody(
-      'batch',
-      {
-        blocks: [
-          pendingBlock(10, 10, 0, {
-            key: 'k',
-            message: 'unknown-session:n1',
-            sessionId: 'unknown-session',
-          }),
-        ],
-        produced: [],
-        switches: 0,
-      },
-      0,
-      0,
-      new Date(2026, 11, 6, 10, 0, 0),
-    )
-    expect(body.blocks[0]?.project).toBe('')
+    const first = { ...second, bucketStartMs: NOW - BUCKET }
+    const body = buildBody('b2', { buckets: [second, first], viewedSessions: [] }, [])
+    expect(body.buckets.map((bucket) => bucket.bucketStartMs)).toEqual([NOW - BUCKET, NOW])
+    expect(parseIngest(body, NOW + 60_000).buckets).toHaveLength(2)
+    expect(isEmptyReading({ buckets: [], viewedSessions: [] }, [])).toBe(true)
+    expect(
+      isEmptyReading({ buckets: [], viewedSessions: [{ sessionId: 's', lastViewedAt: 1 }] }, []),
+    ).toBe(false)
   })
 })
+
 describe('createUploader', () => {
-  it('commits only after the Host accepts the batch', async () => {
-    const seen: IngestBody[] = []
-    const h = harness(async (body) => {
-      seen.push(body)
-      return { total: 1 }
-    })
-    await h.uploader.flush()
-    expect(seen).toHaveLength(1)
-    expect(h.committed).toHaveLength(1)
-    expect(h.stats).toHaveLength(1)
-  })
-
-  it('resends the very same batch, id included, after a transient failure', async () => {
-    const seen: IngestBody[] = []
+  it('sends, commits and retries the same batch on failure', async () => {
+    let pending = reading()
+    const sent: IngestBody[] = []
     let fail = true
-    const h = harness(async (body) => {
-      seen.push(body)
-      if (fail) throw new Error('network')
-      return {}
-    })
-    await h.uploader.flush()
-    fail = false
-    await h.uploader.flush()
-    expect(seen[0]?.batchId).toBe(seen[1]?.batchId)
-    expect(seen[0]?.blocks).toEqual(seen[1]?.blocks)
-    expect(h.committed).toHaveLength(1)
-  })
-
-  it('does not clear typing typed while a request is in flight', async () => {
-    let release: (() => void) | undefined
-    const h = harness(
-      async () =>
-        new Promise((resolve) => {
-          release = () => {
-            resolve({})
-          }
-        }),
-    )
-    const first = h.uploader.flush()
-    await Promise.resolve()
-    h.addTyped(3)
-    release?.()
-    await first
-    // 在途期间敲的字必须留在待上报里，不能跟着成功响应一起清零。
-    expect(h.committed[0]?.blocks).toBeDefined()
-  })
-
-  it('drops a rejected batch instead of retrying it forever', async () => {
-    const h = harness(async () => {
-      throw new UploadError(400)
-    })
-    await h.uploader.flush()
-    expect(h.committed).toHaveLength(1)
-    expect(h.failures).toHaveLength(1)
-  })
-
-  it('sends through the beacon on unload and keeps the batch when the browser refuses', () => {
-    const bodies: IngestBody[] = []
     const committed: PendingReading[] = []
-    let pending: PendingReading = reading()
-    let accepted = false
+    const statsSeen: StatsResponse[] = []
+    const failures: number[] = []
     const uploader = createUploader({
       takePending: () => pending,
       commit: (taken) => {
         committed.push(taken)
-        pending = { blocks: [], produced: [], switches: 0 }
+        pending = { buckets: [], viewedSessions: [] }
+      },
+      onStats: (stats) => statsSeen.push(stats),
+      onFailure: () => failures.push(1),
+      send: async (body) => {
+        sent.push(body)
+        if (fail) {
+          fail = false
+          throw new Error('network')
+        }
+        return emptyStats()
+      },
+    })
+    await uploader.flush()
+    expect(committed).toHaveLength(0)
+    expect(failures).toHaveLength(1)
+    await uploader.flush()
+    expect(sent).toHaveLength(2)
+    expect(sent[0]?.batchId).toBe(sent[1]?.batchId)
+    expect(committed).toHaveLength(1)
+    expect(statsSeen).toEqual([emptyStats()])
+  })
+
+  it('drops a rejected batch and does not retry it', async () => {
+    let pending = reading()
+    const committed: PendingReading[] = []
+    const uploader = createUploader({
+      takePending: () => pending,
+      commit: (taken) => {
+        committed.push(taken)
+        pending = { buckets: [], viewedSessions: [] }
       },
       onStats: () => {},
       onFailure: () => {},
-      send: async () => ({}),
-      beacon: (body) => {
-        bodies.push(body)
-        return accepted
+      send: async () => {
+        throw new UploadError(400)
       },
-      now: () => new Date(2026, 11, 6, 10, 0, 0),
     })
-    // 浏览器拒绝接收（队列满等）时必须保留批次，不能静默丢掉。
-    uploader.flushSync()
-    expect(bodies).toHaveLength(1)
-    expect(committed).toHaveLength(0)
-    accepted = true
-    uploader.flushSync()
+    await uploader.flush()
     expect(committed).toHaveLength(1)
-    expect(bodies).toHaveLength(2)
+    await uploader.flush()
+    expect(committed).toHaveLength(1)
   })
 
-  it('reuses the batch id and sends all pending data once on unload', async () => {
+  it('aggregates typed huks and counts each 500ms typing slice once', async () => {
+    let current = new Date(1000)
     const bodies: IngestBody[] = []
-    const requests: IngestBody[] = []
+    const uploader = createUploader({
+      takePending: () => ({ buckets: [], viewedSessions: [] }),
+      commit: () => {},
+      onStats: () => {},
+      onFailure: () => {},
+      now: () => current,
+      send: async (body) => {
+        bodies.push(body)
+        return emptyStats()
+      },
+    })
+    uploader.addTyped(2)
+    current = new Date(1000 + TYPED_EVENT_MS - 1)
+    uploader.addTyped(1)
+    await uploader.flush()
+    expect(bodies[0]?.buckets).toHaveLength(1)
+    expect(bodies[0]?.buckets[0]?.typedHuks).toBe(3)
+    expect(bodies[0]?.buckets[0]?.typingMs).toBe(TYPED_EVENT_MS)
+  })
+
+  it('resends the frozen in-flight body on beacon and leaves newer data for a new batch', async () => {
+    const first = reading()
+    const newer = reading({
+      buckets: [
+        {
+          ...first.buckets[0]!,
+          blocks: [{ ...first.buckets[0]!.blocks[0]!, key: 'k2', huks: 5, runId: 'r2' }],
+        },
+      ],
+    })
+    let pending = first
+    const sent: IngestBody[] = []
+    const beacons: IngestBody[] = []
     const committed: PendingReading[] = []
-    let pending: PendingReading = reading({ blocks: [pendingBlock(10, 10, 0)] })
-    let release: (() => void) | undefined
+    const statsSeen: StatsResponse[] = []
+    const failures: number[] = []
+    let release: ((value: StatsResponse) => void) | undefined
+    let sends = 0
     const uploader = createUploader({
       takePending: () => pending,
       commit: (taken) => {
         committed.push(taken)
-        const sent = new Map(taken.blocks.map((block) => [block.key, block]))
-        pending = {
-          ...pending,
-          blocks: pending.blocks.flatMap((block) => {
-            const part = sent.get(block.key)
-            const delta = block.delta - (part?.delta ?? 0)
-            const activeMs = block.activeMs - (part?.activeMs ?? 0)
-            return delta > 0 || activeMs > 0 ? [{ ...block, delta, activeMs }] : []
-          }),
+        pending = committed.length === 1 ? newer : { buckets: [], viewedSessions: [] }
+      },
+      onStats: (stats) => statsSeen.push(stats),
+      onFailure: () => failures.push(1),
+      send: (body) => {
+        sent.push(body)
+        sends += 1
+        if (sends === 1) {
+          return new Promise((resolve) => {
+            release = resolve
+          })
+        }
+        return Promise.resolve(emptyStats())
+      },
+      beacon: (body) => {
+        beacons.push(body)
+        return true
+      },
+    })
+    const flight = uploader.flush()
+    pending = newer
+    uploader.flushSync()
+    expect(beacons).toHaveLength(1)
+    expect(beacons[0]).toEqual(sent[0])
+    expect(beacons[0]?.batchId).toBe(sent[0]?.batchId)
+    expect(beacons[0]?.buckets[0]?.blocks[0]?.huks).toBe(4)
+    expect(committed).toHaveLength(1)
+    expect(committed[0]).toEqual(first)
+    release?.(emptyStats())
+    await flight
+    expect(committed).toHaveLength(1)
+    expect(statsSeen).toEqual([])
+    expect(failures).toEqual([])
+    // 新数据保留在待上报里，用新的 batchId 发送。
+    await uploader.flush()
+    expect(sent).toHaveLength(2)
+    expect(sent[1]?.batchId).not.toBe(sent[0]?.batchId)
+    expect(sent[1]?.buckets[0]?.blocks[0]?.huks).toBe(5)
+  })
+
+  it('ignores a failed in-flight request after the batch was settled by beacon', async () => {
+    let pending = reading()
+    let reject: ((error: unknown) => void) | undefined
+    const committed: PendingReading[] = []
+    const failures: number[] = []
+    const uploader = createUploader({
+      takePending: () => pending,
+      commit: (taken) => {
+        committed.push(taken)
+        pending = { buckets: [], viewedSessions: [] }
+      },
+      onStats: () => {},
+      onFailure: () => failures.push(1),
+      send: () =>
+        new Promise((_resolve, rejectPromise) => {
+          reject = rejectPromise
+        }),
+      beacon: () => true,
+    })
+    const flight = uploader.flush()
+    uploader.flushSync()
+    expect(committed).toHaveLength(1)
+    reject?.(new Error('network'))
+    await flight
+    expect(failures).toEqual([])
+    expect(committed).toHaveLength(1)
+  })
+
+  it('keeps pending data when the beacon is refused', () => {
+    let pending = reading()
+    const committed: PendingReading[] = []
+    const uploader = createUploader({
+      takePending: () => pending,
+      commit: (taken) => {
+        committed.push(taken)
+        pending = { buckets: [], viewedSessions: [] }
+      },
+      onStats: () => {},
+      onFailure: () => {},
+      send: async () => emptyStats(),
+      beacon: () => false,
+    })
+    uploader.flushSync()
+    expect(committed).toHaveLength(0)
+    expect(pending.buckets).toHaveLength(1)
+    expect(pending.viewedSessions).toHaveLength(1)
+  })
+
+  it('splits more than the protocol bucket limit across batches and commits only what was sent', async () => {
+    let remaining: PendingReading = {
+      buckets: Array.from({ length: MAX_BUCKETS_PER_BATCH + 1 }, (_, index) => ({
+        bucketStartMs: (index + 1) * BUCKET,
+        blocks: [],
+        switches: 0,
+      })),
+      viewedSessions: [],
+    }
+    const bodies: IngestBody[] = []
+    const uploader = createUploader({
+      takePending: () => remaining,
+      commit: (taken) => {
+        const sentStarts = new Set(taken.buckets.map((bucket) => bucket.bucketStartMs))
+        remaining = {
+          buckets: remaining.buckets.filter((bucket) => !sentStarts.has(bucket.bucketStartMs)),
+          viewedSessions: [],
         }
       },
       onStats: () => {},
       onFailure: () => {},
-      send: (body) => {
-        requests.push(body)
-        return new Promise((resolve) => {
-          release = () => {
-            resolve({})
-          }
-        })
-      },
-      beacon: (body) => {
+      send: async (body) => {
         bodies.push(body)
+        return emptyStats()
+      },
+    })
+    await uploader.flush()
+    expect(bodies[0]?.buckets).toHaveLength(MAX_BUCKETS_PER_BATCH)
+    expect(remaining.buckets).toHaveLength(1)
+    await uploader.flush()
+    expect(bodies[1]?.buckets).toHaveLength(1)
+    expect(bodies[1]?.batchId).not.toBe(bodies[0]?.batchId)
+  })
+
+  it('splits blocks above the per-bucket limit and commits only sent blocks', async () => {
+    const blocks = Array.from({ length: MAX_BLOCKS_PER_BUCKET + 1 }, (_, index) => ({
+      key: `k${index}`,
+      message: 'm1',
+      blockIndex: index,
+      sessionId: 's1',
+      runId: 'r1',
+      huks: 1,
+      minTop: 0,
+      maxBottom: 1,
+      exposedMs: 500,
+      weightedActiveMs: 500,
+    }))
+    let pending: PendingReading = {
+      buckets: [
+        {
+          bucketStartMs: BUCKET,
+          blocks,
+          switches: 0,
+        },
+      ],
+      viewedSessions: [],
+    }
+    const bodies: IngestBody[] = []
+    const committed: number[] = []
+    const uploader = createUploader({
+      takePending: () => pending,
+      commit: (taken) => {
+        const sentBucket = taken.buckets[0]
+        committed.push(sentBucket?.blocks.length ?? 0)
+        const sentKeys = new Set(sentBucket?.blocks.map((block) => block.key) ?? [])
+        const bucket = pending.buckets[0]
+        const rest = bucket?.blocks.filter((block) => !sentKeys.has(block.key)) ?? []
+        pending =
+          bucket === undefined || rest.length === 0
+            ? { buckets: [], viewedSessions: [] }
+            : { buckets: [{ ...bucket, blocks: rest }], viewedSessions: [] }
+      },
+      onStats: () => {},
+      onFailure: () => {},
+      send: async (body) => {
+        bodies.push(body)
+        return emptyStats()
+      },
+    })
+    await uploader.flush()
+    expect(bodies[0]?.buckets[0]?.blocks).toHaveLength(MAX_BLOCKS_PER_BUCKET)
+    expect(committed[0]).toBe(MAX_BLOCKS_PER_BUCKET)
+    expect(pending.buckets[0]?.blocks).toHaveLength(1)
+    await uploader.flush()
+    expect(bodies[1]?.buckets[0]?.blocks).toHaveLength(1)
+    expect(committed[1]).toBe(1)
+  })
+
+  it('reuses the in-flight batch on retry and clears typed increments after settlement', async () => {
+    let pending = reading()
+    const beacons: IngestBody[] = []
+    let release: ((value: StatsResponse) => void) | undefined
+    const uploader = createUploader({
+      takePending: () => pending,
+      commit: () => {
+        pending = { buckets: [], viewedSessions: [] }
+      },
+      onStats: () => {},
+      onFailure: () => {},
+      send: () =>
+        new Promise((resolve) => {
+          release = resolve
+        }),
+      beacon: (body) => {
+        beacons.push(body)
         return true
       },
-      now: () => new Date(2026, 11, 6, 10, 0, 0),
     })
-    const inflightFlush = uploader.flush()
-    // 读取器的待上报在确认前不清零：冻结批与新进度累积在同一条目上。
-    pending = reading({ blocks: [pendingBlock(20, 20, 0)] })
+    const flight = uploader.flush()
+    uploader.addTyped(2)
     uploader.flushSync()
-    expect(bodies).toHaveLength(1)
-    expect(bodies[0]?.batchId).toBe(requests[0]?.batchId)
-    expect(bodies[0]?.blocks[0]?.progress).toBe(20)
-    expect(bodies[0]?.blocks[0]?.delta).toBe(20)
-    expect(committed).toHaveLength(1)
-    release?.()
-    await inflightFlush
-    expect(committed).toHaveLength(1)
+    expect(beacons).toHaveLength(1)
+    expect(beacons[0]?.buckets[0]?.typedHuks).toBe(0)
+    release?.(emptyStats())
+    await flight
+    // stop 时会用 beacon 补发尚未结算的输入增量。
+    uploader.stop()
+    expect(beacons).toHaveLength(2)
+    expect(beacons[1]?.buckets[0]?.typedHuks).toBe(2)
   })
 })

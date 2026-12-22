@@ -1,6 +1,6 @@
 {
   "name": "@plusls/dsh-human-tokens",
-  "description": "统计人类实际读入的 AI 文字、自己输入的字数、阅读活跃时间与重复阅读，显示在侧边栏。",
+  "description": "统计人类实际看过的 AI 文字 huk、自己输入的 huk、阅读活跃时间与重复阅读，显示在侧边栏。",
   "version": "0.1.1",
   "repository": {
     "type": "git",
@@ -48,6 +48,15 @@
     "build": "tsdown --config-loader unrun",
     "typecheck": "tsc --noEmit",
     "prepare": "tsdown --config-loader unrun"
+  },
+  "dependencies": {
+    "zod": "^4.6.6"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-session": "^0.3.0-0",
+    "@deepseek-ai/dsh-session-query": "^0.3.0-0",
+    "@deepseek-ai/dsh-session-title": "^0.3.0-0",
+    "@deepseek-ai/dsh-subagent": "^0.3.0-0"
   },
   "devDependencies": {
     "tsdown": "catalog:",

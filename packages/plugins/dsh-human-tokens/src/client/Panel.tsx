@@ -2,21 +2,11 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Charts } from './charts.tsx'
-import {
-  basenameOf,
-  compact,
-  duration,
-  percent,
-  shortId,
-  speedText,
-  tailPathOf,
-  typingSpeedText,
-} from './format.ts'
+import { compact, duration, percent, shortId, speedText, typingSpeedText } from './format.ts'
 import { ArrowDownIcon, ArrowUpIcon, ChartIcon } from './icons.tsx'
 import { getSnapshot, store, subscribe } from './instance.ts'
-import { IDLE_MS, READ_SPEED } from './measure.ts'
+import { DWELL_MS, IDLE_MS, MIN_VISIBLE_PX } from './measure.ts'
 import {
-  completionRateOf,
   readShareOf,
   readSpeedOf,
   readingTimeOf,
@@ -24,7 +14,7 @@ import {
   rereadSpeedOf,
   typingSpeedOf,
 } from './state.ts'
-import type { DayStats, ProjectStats, SessionStats } from '../host/stats.ts'
+import type { DayStats, SessionStats } from '../stats-contract.ts'
 
 /** 一格指标。 */
 function cell(label: string, value: string, title?: string) {
@@ -39,39 +29,26 @@ function cell(label: string, value: string, title?: string) {
 /**
  * 指定统计周期的指标格。读写量放在顶部的大数字卡里，这里不重复。
  * @param stats - 某个周期或累计的读数。
- * @param withMessages - 是否显示消息数，累计视图不展示以保持矮一些。
  * @param extras - 追加在网格末尾的额外格子。
  */
-function metrics(stats: DayStats, withMessages: boolean, extras?: ReactNode) {
+function metrics(stats: DayStats, extras?: ReactNode) {
   return (
     <div className="ht-grid">
-      {cell('读完', compact(stats.completedChars))}
-      {cell(
-        '读完率',
-        percent(completionRateOf(stats)),
-        '被判断为读完的字符量占读入的比例，受段落长度与可见范围影响，没有通用健康区间',
-      )}
-      {cell('回读', compact(stats.rereadChars))}
-      {cell('回读占比', percent(rereadRateOf(stats)), '回读量占已读完内容的比例')}
-      {cell('重读次数', `${stats.revisits} 次`)}
+      {cell('回读', compact(stats.rereadHuks))}
+      {cell('回读占比', percent(rereadRateOf(stats)), '回读量占总阅读量的比例')}
       {cell(
         '阅读时间',
         duration(readingTimeOf(stats)),
-        `页面前台且有操作迹象、还有可读内容时的时长；没有操作超过 ${IDLE_MS / 1000} 秒或可见内容全部读满时暂停`,
+        `页面前台且最近有操作，并且有达到门槛的可见正文时的时长；没有操作超过 ${IDLE_MS / 1000} 秒或输入期间不计入`,
       )}
-      {cell(
-        '读速',
-        speedText(readSpeedOf(stats)),
-        `有效推进速度：读入除以首次阅读时间，按可见字符分摊活跃时间；最多 ${READ_SPEED} huk/秒，不是真实阅读速度`,
-      )}
-      {cell('回读速度', speedText(rereadSpeedOf(stats)), '回读除以回读时间，含义与读速相同')}
+      {cell('首读速度', speedText(readSpeedOf(stats)), '首读 huk 数除以首读时间')}
+      {cell('重读速度', speedText(rereadSpeedOf(stats)), '回读 huk 数除以重读时间')}
       {cell(
         '输入速度',
         typingSpeedText(typingSpeedOf(stats)),
-        `人类输入除以活跃输入时间 ${duration(stats.activeTypingMs)}`,
+        `人类输入 huk 数除以活跃输入时间 ${duration(stats.typingMs)}`,
       )}
       {cell('会话切换', `${stats.switches} 次`)}
-      {withMessages ? cell('消息数', String(stats.messages)) : null}
       {extras}
     </div>
   )
@@ -91,10 +68,10 @@ function ranking(
     readonly meta: string
     readonly value: number
     readonly title: string
+    readonly ratio: number | null
   }[],
   empty: string,
 ) {
-  const max = Math.max(...rows.map((row) => row.value), 1)
   return (
     <section className="ht-section">
       <div className="ht-sectionTitle">{title}</div>
@@ -112,9 +89,11 @@ function ranking(
               </div>
               <div className="ht-listSide">
                 <span className="ht-listValue">{compact(row.value)}</span>
-                <span className="ht-meter">
-                  <span style={{ width: `${(row.value / max) * 100}%` }} />
-                </span>
+                {row.ratio === null ? null : (
+                  <span className="ht-meter" title="读入占产出的比例">
+                    <span style={{ width: `${row.ratio * 100}%` }} />
+                  </span>
+                )}
               </div>
             </li>
           ))}
@@ -124,27 +103,18 @@ function ranking(
   )
 }
 
-function projectRows(projects: readonly ProjectStats[]) {
-  return projects.slice(0, 5).map((project) => ({
-    key: project.project,
-    name: tailPathOf(project.project),
-    meta: `${project.messages} 条消息 · ${project.sessions} 个会话`,
-    value: project.readChars,
-    title: project.project,
-  }))
-}
-
 function sessionRows(sessions: readonly SessionStats[]) {
-  return sessions.slice(0, 5).map((session) => ({
-    key: session.sessionId,
-    name:
-      session.project === ''
-        ? shortId(session.sessionId)
-        : `${basenameOf(session.project)} ${shortId(session.sessionId)}`,
-    meta: session.project === '' ? '项目未记录' : session.project,
-    value: session.readChars,
-    title: `${session.project} ${session.sessionId}`.trim(),
-  }))
+  return sessions
+    .filter((session) => session.readHuks > 0)
+    .slice(0, 5)
+    .map((session) => ({
+      key: session.sessionId,
+      name: session.title ?? shortId(session.sessionId),
+      meta: `产出 ${compact(session.producedHuks)} huk · ${session.producedMessages} 条`,
+      value: session.readHuks,
+      title: session.title === null ? session.sessionId : `${session.title} · ${session.sessionId}`,
+      ratio: session.producedHuks > 0 ? Math.min(1, session.readHuks / session.producedHuks) : null,
+    }))
 }
 
 /**
@@ -231,50 +201,54 @@ export function Panel() {
                     <ArrowDownIcon />
                     今日读入
                   </span>
-                  <span className="ht-heroValue">{compact(today.readChars)}</span>
-                  <span className="ht-heroSub">累计 {compact(total.readChars)}</span>
+                  <span className="ht-heroValue">{compact(today.readHuks)}</span>
+                  <span className="ht-heroSub">累计 {compact(total.readHuks)} huk</span>
                 </div>
                 <div className="ht-heroCell">
                   <span className="ht-heroLabel">
                     <ArrowUpIcon />
                     今日输入
                   </span>
-                  <span className="ht-heroValue">{compact(today.typedChars)}</span>
-                  <span className="ht-heroSub">累计 {compact(total.typedChars)}</span>
+                  <span className="ht-heroValue">{compact(today.typedHuks)}</span>
+                  <span className="ht-heroSub">累计 {compact(total.typedHuks)} huk</span>
                 </div>
               </div>
               <section className="ht-section">
                 <div className="ht-sectionTitle">今日</div>
-                {metrics(today, true)}
+                {metrics(today)}
               </section>
               <section className="ht-section">
                 <div className="ht-sectionTitle">累计</div>
                 {metrics(
                   total,
-                  false,
                   <>
                     {cell(
                       'AI 产出',
-                      compact(state.stats.producedChars),
-                      '插件见过的已完成 AI 回复的字符总数',
+                      compact(state.stats.producedHuks),
+                      '最近 180 天看过的会话里已完成 AI 回复的 huk 总数',
                     )}
                     {cell(
-                      '已读占比',
-                      percent(readShareOf(total, state.stats.producedChars)),
-                      '累计读入除以 AI 产出',
+                      '阅读比例',
+                      state.stats.producedComplete
+                        ? percent(readShareOf(total, state.stats.producedHuks))
+                        : '—',
+                      state.stats.producedComplete
+                        ? '最近 180 天读入除以看过的会话 AI 产出'
+                        : '有会话的产出暂时无法读取，分母不完整，暂不展示比例',
                     )}
                   </>,
                 )}
               </section>
-              {ranking('近两周按项目', projectRows(state.stats.projects), '近两周还没有按项目记录')}
               {ranking('近两周按会话', sessionRows(state.stats.sessions), '近两周还没有按会话记录')}
             </>
           )}
         </div>
         <div className="ht-dialogFoot">
-          统计按可见字符与活跃时间估算：无操作超过 {IDLE_MS / 1000}{' '}
-          秒或可见内容全部读满时暂停计时，每段读入上限是它露出过的部分；同一内容跨 fork
-          与设备只计一次，不计推理、表格、公式与图片，读速最多 {READ_SPEED} huk/秒。
+          统计按可见 huk 与活跃时间估算：中文按字、英文按词；段落停留达到 {DWELL_MS / 1000}{' '}
+          秒且露出至少 {MIN_VISIBLE_PX}px 后才开始计入覆盖与时间；无操作超过 {IDLE_MS / 1000}{' '}
+          秒暂停阅读计时，输入期间不计入阅读时间。同一会话内相同内容只计一次，fork
+          等不同会话各自累计；不计推理、表格与公式；buckets 与会话标记保留 180 天，段落与批次保留 14
+          天。
         </div>
       </div>
     </div>,

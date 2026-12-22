@@ -22,8 +22,8 @@ export function attachUploader(uploader: Uploader): void {
 
 /**
  * 记一次输入净增长。上报器还没登记时静默忽略。
- * @param chars - 本次新增的字符数。
+ * @param huks - 本次新增的 huk 数。
  */
-export function addTyped(chars: number): void {
-  uploaderRef?.addTyped(chars)
+export function addTyped(huks: number): void {
+  uploaderRef?.addTyped(huks)
 }

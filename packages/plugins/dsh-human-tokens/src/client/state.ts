@@ -1,39 +1,26 @@
 /**
  * 界面状态：Host 返回的最新汇总，加上面板的开关与连接情况。
  *
- * 所有读数都来自 Host，浏览器只做展示。这样多窗口、多标签页看到的是同一份数据。
+ * 所有读数都来自 Host，浏览器只做展示。
  *
  * @module client/state
  */
 
-import { READ_SPEED } from './measure.ts'
-import type { DayStats, StatsResponse } from '../host/stats.ts'
-import { dayKeyOf } from './time.ts'
-
-/** 空的一天，Host 还没返回数据时使用。 */
-const EMPTY_DAY: DayStats = {
-  readChars: 0,
-  completedChars: 0,
-  rereadChars: 0,
-  typedChars: 0,
-  activeReadMs: 0,
-  activeRereadMs: 0,
-  activeTypingMs: 0,
-  messages: 0,
-  revisits: 0,
-  switches: 0,
-}
+import { EMPTY_DAY, type DayStats, type StatsResponse } from '../stats-contract.ts'
+import { dayKeyOf, timeZoneOf } from './time.ts'
 
 /** 空汇总。 */
 export const EMPTY_STATS: StatsResponse = {
   day: dayKeyOf(new Date()),
+  timeZone: timeZoneOf(),
   today: EMPTY_DAY,
   total: EMPTY_DAY,
-  producedChars: 0,
+  producedHuks: 0,
+  producedMessages: 0,
+  producedComplete: true,
   days: [],
   slots: [],
   sessions: [],
-  projects: [],
 }
 
 /** 界面读到的完整状态。 */
@@ -48,10 +35,8 @@ export interface HumanTokensState {
 export interface HumanTokensStore {
   getSnapshot: () => HumanTokensState
   subscribe: (listener: () => void) => () => void
-  /** 用 Host 返回的汇总替换当前读数。 */
   setStats: (stats: StatsResponse) => void
   setConnected: (connected: boolean) => void
-  /** 切换明细面板。 */
   toggle: (open?: boolean) => void
 }
 
@@ -90,72 +75,62 @@ export function createHumanTokensStore(): HumanTokensStore {
 }
 
 /**
- * 回读占比：回读量除以读完量。分母为零时没有意义，返回 undefined。
+ * 回读占比：回读量除以总阅读量（首次读入量加回读量），范围 0 到 1。
  * @param stats - 一天或累计的读数。
- * @returns 0 以上的比率，或 undefined。
+ * @returns 0 到 1 的比率，或 undefined。
  */
 export function rereadRateOf(stats: DayStats): number | undefined {
-  if (stats.completedChars <= 0) return undefined
-  return Math.min(1, stats.rereadChars / stats.completedChars)
+  const total = stats.readHuks + stats.rereadHuks
+  if (total <= 0) return undefined
+  return stats.rereadHuks / total
 }
 
 /**
- * 读完率：读完量除以读入量。读完按整段字符数计入，比例上限 100%，只适合看趋势。
+ * 首读速度：读入 huk 除以首次阅读时间，huk/s。
  * @param stats - 一天或累计的读数。
- * @returns 0 到 1 之间的比率，或 undefined。
- */
-export function completionRateOf(stats: DayStats): number | undefined {
-  if (stats.readChars <= 0) return undefined
-  return Math.min(1, stats.completedChars / stats.readChars)
-}
-
-/**
- * 读速：读入字符数除以首次阅读时间，huk 每秒。这是有效推进速度，上限是 READ_SPEED（取整和跨日批次会带来小幅越界，这里封顶），
- * 视口里读满或不够门槛的段落越多读数越低，不代表真实阅读速度。
- * @param stats - 一天或累计的读数。
- * @returns 每秒字符数，或没有首次阅读时间时的 undefined。
+ * @returns 每秒读入的 huk 数，或没有首次阅读时间时的 undefined。
  */
 export function readSpeedOf(stats: DayStats): number | undefined {
-  if (stats.activeReadMs <= 0) return undefined
-  return Math.min(READ_SPEED, stats.readChars / (stats.activeReadMs / 1000))
+  if (stats.firstReadMs <= 0) return undefined
+  return stats.readHuks / (stats.firstReadMs / 1000)
 }
 
 /**
- * 回读速度：回读字符数除以回读时间，huk 每秒，同样封顶在 READ_SPEED。
+ * 重读速度：回读 huk 除以重读时间，huk/s。
  * @param stats - 一天或累计的读数。
- * @returns 每秒字符数，或没有回读时间时的 undefined。
+ * @returns 每秒回读的 huk 数，或没有重读时间时的 undefined。
  */
 export function rereadSpeedOf(stats: DayStats): number | undefined {
-  if (stats.activeRereadMs <= 0) return undefined
-  return Math.min(READ_SPEED, stats.rereadChars / (stats.activeRereadMs / 1000))
+  if (stats.rereadMs <= 0) return undefined
+  return stats.rereadHuks / (stats.rereadMs / 1000)
 }
 
 /**
- * 输入速度：人类输入字符数除以活跃输入时间，字符每秒。
+ * 输入速度：输入 huk 数除以活跃输入时间，huk/s。
  * @param stats - 一天或累计的读数。
- * @returns 每秒字符数，或没有活跃输入时的 undefined。
+ * @returns 每秒输入的 huk 数，或没有活跃输入时的 undefined。
  */
 export function typingSpeedOf(stats: DayStats): number | undefined {
-  if (stats.activeTypingMs <= 0) return undefined
-  return stats.typedChars / (stats.activeTypingMs / 1000)
+  if (stats.typingMs <= 0) return undefined
+  return stats.typedHuks / (stats.typingMs / 1000)
 }
 
 /**
- * 已读占比：累计读入除以 AI 产出。
+ * 阅读比例：读入 huk 除以看过的会话的 AI 产出 huk。
  * @param stats - 累计读数。
- * @param producedChars - 见过的 AI 产出字符数。
- * @returns 0 到 1 之间的比率，或没有产出时的 undefined。
+ * @param producedHuks - 看过的会话在 180 天内的产出 huk。
+ * @returns 0 到 1 的比例，或没有产出时的 undefined。
  */
-export function readShareOf(stats: DayStats, producedChars: number): number | undefined {
-  if (producedChars <= 0) return undefined
-  return Math.min(1, stats.readChars / producedChars)
+export function readShareOf(stats: DayStats, producedHuks: number): number | undefined {
+  if (producedHuks <= 0) return undefined
+  return Math.min(1, stats.readHuks / producedHuks)
 }
 
 /**
- * 阅读时间：首次阅读时间与回读时间之和。
+ * 阅读时间：首读时间与重读时间之和。
  * @param stats - 一天或累计的读数。
  * @returns 毫秒。
  */
 export function readingTimeOf(stats: DayStats): number {
-  return stats.activeReadMs + stats.activeRereadMs
+  return stats.firstReadMs + stats.rereadMs
 }

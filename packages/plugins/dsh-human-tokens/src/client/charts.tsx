@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
-import type { DatedStats, SlotStats } from '../host/stats.ts'
+import type { DatedStats, SlotStats } from '../stats-contract.ts'
+import { SLOTS_PER_DAY } from '../buckets.ts'
 import { compact } from './format.ts'
 import { slotOf } from './time.ts'
 
-/** 一天有多少个 5 分钟桶，与 Host 端一致。 */
-const SLOTS_PER_DAY = 288
 /** 每个小时的桶数。 */
 const SLOTS_PER_HOUR = 12
 /** 平滑窗口，3 个 5 分钟桶 = 15 分钟。 */
@@ -44,17 +43,17 @@ function slotSeries(slots: readonly SlotStats[], pick: (slot: SlotStats) => numb
 
 /** 5 分钟读入序列。 */
 export function slotReadValues(slots: readonly SlotStats[]): number[] {
-  return slotSeries(slots, (slot) => slot.readChars)
+  return slotSeries(slots, (slot) => slot.readHuks)
 }
 
 /** 5 分钟回读序列。 */
 export function slotRereadValues(slots: readonly SlotStats[]): number[] {
-  return slotSeries(slots, (slot) => slot.rereadChars)
+  return slotSeries(slots, (slot) => slot.rereadHuks)
 }
 
 /** 5 分钟输入序列。 */
 export function slotTypedValues(slots: readonly SlotStats[]): number[] {
-  return slotSeries(slots, (slot) => slot.typedChars)
+  return slotSeries(slots, (slot) => slot.typedHuks)
 }
 
 /**
@@ -86,9 +85,9 @@ export function dayKeysEndingAt(today: string, count = 7): string[] {
 /** 日趋势里的一天。 */
 export interface DailyBucket {
   readonly day: string
-  readonly readChars: number
-  readonly rereadChars: number
-  readonly typedChars: number
+  readonly readHuks: number
+  readonly rereadHuks: number
+  readonly typedHuks: number
 }
 
 /**
@@ -108,9 +107,9 @@ export function dailyBuckets(
     const row = byDay.get(day)
     return {
       day,
-      readChars: row?.readChars ?? 0,
-      rereadChars: row?.rereadChars ?? 0,
-      typedChars: row?.typedChars ?? 0,
+      readHuks: row?.readHuks ?? 0,
+      rereadHuks: row?.rereadHuks ?? 0,
+      typedHuks: row?.typedHuks ?? 0,
     }
   })
 }
@@ -709,7 +708,7 @@ export function Charts(props: {
       <LineChart
         {...chartProps}
         title="今日输入"
-        unit="字"
+        unit="huk"
         series={[{ label: '人类输入', color: COLORS.typed, values: typed }]}
       />
       <DailyChart
@@ -717,8 +716,8 @@ export function Charts(props: {
         buckets={buckets}
         today={props.today}
         series={[
-          { label: '首次阅读', color: COLORS.read, value: (bucket) => bucket.readChars },
-          { label: '回读', color: COLORS.reread, value: (bucket) => bucket.rereadChars },
+          { label: '首次阅读', color: COLORS.read, value: (bucket) => bucket.readHuks },
+          { label: '回读', color: COLORS.reread, value: (bucket) => bucket.rereadHuks },
         ]}
         periodControl={{ period, setPeriod }}
       />
@@ -726,7 +725,7 @@ export function Charts(props: {
         title="每日输入"
         buckets={buckets}
         today={props.today}
-        series={[{ label: '人类输入', color: COLORS.typed, value: (bucket) => bucket.typedChars }]}
+        series={[{ label: '人类输入', color: COLORS.typed, value: (bucket) => bucket.typedHuks }]}
       />
     </div>
   )
