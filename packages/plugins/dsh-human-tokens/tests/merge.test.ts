@@ -1,517 +1,593 @@
 import { describe, expect, it } from 'vitest'
 import type { DatabaseSync } from 'node:sqlite'
 import { openDatabase } from '../src/host/db.ts'
-import { COMPLETE_RATIO, mergeBatch } from '../src/host/merge.ts'
-import { parseIngest, type IngestBatch } from '../src/host/records.ts'
-import { prune } from '../src/host/prune.ts'
-import { readStats } from '../src/host/stats.ts'
+import { mergeBatch as mergeBatchWithRuns } from '../src/host/merge.ts'
+import type { IngestBatch, IngestBlock, IngestBucket } from '../src/host/records.ts'
+import { RunSeenCache } from '../src/host/run-seen.ts'
 
-const DAY = '2026-12-06'
-
-function db(): DatabaseSync {
-  return openDatabase(':memory:')
+function mergeBatch(
+  db: DatabaseSync,
+  payload: IngestBatch,
+  now: number,
+  seenRuns: RunSeenCache = new RunSeenCache(),
+) {
+  return mergeBatchWithRuns(db, payload, now, seenRuns)
 }
 
-function block(over: Partial<IngestBatch['blocks'][number]> = {}) {
+function block(over: Partial<IngestBlock> = {}): IngestBlock {
   return {
-    key: 'm1:0',
     message: 'm1',
+    blockIndex: 0,
     sessionId: 's1',
-    chars: 100,
-    progress: 100,
-    delta: 100,
-    activeMs: 0,
-    firstProgress: false,
-    project: '',
+    runId: 'r1',
+    huks: 100,
+    minTop: 0,
+    maxBottom: 0.5,
+    exposedMs: 0,
+    weightedActiveMs: 0,
     ...over,
   }
 }
 
-function batch(over: Partial<IngestBatch> = {}): IngestBatch {
+function bucket(over: Partial<IngestBucket> = {}): IngestBucket {
   return {
-    batchId: 'b1',
-    day: DAY,
-    slot: 42,
-    blocks: [block()],
-    produced: [],
-    typedChars: 0,
-    activeTypingMs: 0,
+    bucketStartMs: 0,
+    blocks: [],
+    typedHuks: 0,
+    typingMs: 0,
     switches: 0,
     ...over,
   }
 }
 
-describe('parseIngest', () => {
-  it('accepts a well formed batch', () => {
-    expect(parseIngest(JSON.parse(JSON.stringify(batch())))).toEqual(batch())
-  })
+function batch(over: Partial<IngestBatch> = {}): IngestBatch {
+  return { batchId: 'b1', buckets: [], viewedSessions: [], ...over }
+}
 
-  it('rejects a block with neither progress nor active time', () => {
-    expect(() => parseIngest({ ...batch(), blocks: [block({ delta: 0, activeMs: 0 })] })).toThrow()
-  })
+function blockRow(
+  db: DatabaseSync,
+  session = 's1',
+  message = 'm1',
+  index = 0,
+): Record<string, unknown> | undefined {
+  const row = db
+    .prepare('SELECT * FROM blocks WHERE session_id = ? AND message_key = ? AND block_index = ?')
+    .get(session, message, index)
+  return row === undefined ? undefined : { ...row }
+}
 
-  it('rejects missing or malformed fields', () => {
-    expect(() =>
-      parseIngest({ ...batch(), blocks: [block({ delta: 0, activeMs: 100 })] }),
-    ).not.toThrow()
-    expect(() => parseIngest({ ...batch(), blocks: [{ ...block(), firstProgress: 1 }] })).toThrow()
-    expect(() => parseIngest({ ...batch(), blocks: [{ ...block(), progress: -1 }] })).toThrow()
-  })
+function bucketRow(db: DatabaseSync, start = 0): Record<string, unknown> | undefined {
+  const row = db.prepare('SELECT * FROM buckets WHERE bucket_start_ms = ?').get(start)
+  return row === undefined ? undefined : { ...row }
+}
 
-  it('rejects a malformed or impossible day', () => {
-    expect(() => parseIngest({ ...batch(), day: '2026-12' })).toThrow()
-    expect(() => parseIngest({ ...batch(), day: '2026-02-30' })).toThrow()
-  })
+function sumRead(db: DatabaseSync): number {
+  const row = db.prepare('SELECT SUM(read_huks) AS n FROM buckets').get()
+  if (row === undefined) return 0
+  const value = Reflect.get(row, 'n')
+  return typeof value === 'number' ? value : 0
+}
 
-  it('rejects a slot outside the day', () => {
-    expect(() => parseIngest({ ...batch(), slot: 288 })).toThrow()
-  })
-})
+function countBuckets(db: DatabaseSync): number {
+  const row = db.prepare('SELECT COUNT(*) AS n FROM buckets').get()
+  return row === undefined ? 0 : Number(Reflect.get(row, 'n'))
+}
 
-describe('mergeBatch 首读与完成', () => {
-  it('records absolute progress and counts the message once', () => {
-    const database = db()
-    const result = mergeBatch(database, batch(), 1000)
-    expect(result.readChars).toBe(100)
-    expect(result.completedChars).toBe(100)
-    expect(result.messages).toBe(1)
-    expect(readStats(database, DAY).today.readChars).toBe(100)
-  })
+function countBlocks(db: DatabaseSync): number {
+  const row = db.prepare('SELECT COUNT(*) AS n FROM blocks').get()
+  return row === undefined ? 0 : Number(Reflect.get(row, 'n'))
+}
 
-  it('takes the maximum of absolute progress instead of adding duplicates', () => {
-    const database = db()
-    mergeBatch(database, batch({ blocks: [block({ progress: 60, delta: 60 })] }), 1000)
-    // 另一台设备或另一个会话重报同样的进度，不增加读入。
-    const duplicate = mergeBatch(
-      database,
+describe('mergeBatch', () => {
+  it('inserts coverage, times and bucket totals and updates viewed sessions', () => {
+    const db = openDatabase(':memory:')
+    const applied = mergeBatch(
+      db,
       batch({
-        batchId: 'b2',
-        blocks: [block({ sessionId: 's2', progress: 60, delta: 60 })],
-      }),
-      2000,
-    )
-    expect(duplicate.readChars).toBe(0)
-    const extended = mergeBatch(
-      database,
-      batch({
-        batchId: 'b3',
-        blocks: [block({ sessionId: 's1', progress: 80, delta: 20 })],
-      }),
-      3000,
-    )
-    expect(extended.readChars).toBe(20)
-    expect(readStats(database, DAY).today.readChars).toBe(80)
-  })
-
-  it('completes once at the ratio and keeps the same-state tail as read', () => {
-    const database = db()
-    const first = mergeBatch(
-      database,
-      batch({ blocks: [block({ progress: 90, delta: 90 })] }),
-      1000,
-    )
-    expect(first.completedChars).toBe(0)
-    const complete = mergeBatch(
-      database,
-      batch({
-        batchId: 'b2',
-        blocks: [block({ progress: Math.floor(COMPLETE_RATIO * 100) + 1, delta: 6 })],
-      }),
-      2000,
-    )
-    expect(complete.completedChars).toBe(100)
-    const tail = mergeBatch(
-      database,
-      batch({
-        batchId: 'b3',
-        blocks: [block({ progress: 100, delta: 4, activeMs: 300 })],
-      }),
-      3000,
-    )
-    expect(tail.readChars).toBe(4)
-    expect(tail.rereadChars).toBe(0)
-    expect(tail.revisits).toBe(0)
-    expect(tail.activeReadMs).toBe(300)
-    expect(tail.activeRereadMs).toBe(0)
-  })
-
-  it('counts a message with several paragraphs once', () => {
-    const database = db()
-    const result = mergeBatch(
-      database,
-      batch({
-        blocks: [
-          block({ key: 'm1:0' }),
-          block({ key: 'm1:1', chars: 50, progress: 50, delta: 50 }),
+        buckets: [
+          bucket({
+            blocks: [block({ exposedMs: 500, weightedActiveMs: 500 })],
+            typedHuks: 3,
+            typingMs: 500,
+            switches: 1,
+          }),
         ],
+        viewedSessions: [{ sessionId: 's1', lastViewedAt: 2000 }],
       }),
       1000,
     )
-    expect(result.messages).toBe(1)
-  })
-})
-
-describe('mergeBatch 回读与重读', () => {
-  it('classifies completed content increments after completion as rereads', () => {
-    const database = db()
-    mergeBatch(
-      database,
-      batch({ blocks: [block({ progress: 100, delta: 100, activeMs: 5000 })] }),
-      1000,
-    )
-    // 新状态从零开始重看：绝对进度低于全局最大值，全部算回读。
-    const reread = mergeBatch(
-      database,
-      batch({
-        batchId: 'b2',
-        blocks: [
-          block({ sessionId: 's2', progress: 30, delta: 30, activeMs: 900, firstProgress: true }),
-        ],
+    expect(applied.applied).toBe(true)
+    if (!applied.applied) return
+    expect(applied.buckets).toEqual([
+      expect.objectContaining({
+        bucketStartMs: 0,
+        readHuks: 50,
+        firstReadMs: 500,
+        typedHuks: 3,
+        switches: 1,
       }),
-      2000,
-    )
-    expect(reread.readChars).toBe(0)
-    expect(reread.rereadChars).toBe(30)
-    expect(reread.revisits).toBe(1)
-    expect(reread.activeReadMs).toBe(0)
-    expect(reread.activeRereadMs).toBe(900)
-    const again = mergeBatch(
-      database,
-      batch({
-        batchId: 'b3',
-        blocks: [block({ sessionId: 's2', progress: 40, delta: 10, activeMs: 300 })],
-      }),
-      3000,
-    )
-    expect(again.rereadChars).toBe(10)
-    expect(again.revisits).toBe(0)
-    const today = readStats(database, DAY).today
-    expect(today.readChars).toBe(100)
-    expect(today.rereadChars).toBe(40)
-    expect(today.revisits).toBe(1)
-    expect(today.activeRereadMs).toBe(1200)
-  })
-
-  it('does not count a revisit without the first-progress marker', () => {
-    const database = db()
-    mergeBatch(database, batch(), 1000)
-    const result = mergeBatch(
-      database,
-      batch({
-        batchId: 'b2',
-        blocks: [block({ progress: 20, delta: 20, firstProgress: false })],
-      }),
-      2000,
-    )
-    expect(result.rereadChars).toBe(20)
-    expect(result.revisits).toBe(0)
-  })
-
-  it('keeps pre-completion duplicate progress out of rereads', () => {
-    const database = db()
-    mergeBatch(database, batch({ blocks: [block({ progress: 40, delta: 40 })] }), 1000)
-    const other = mergeBatch(
-      database,
-      batch({
-        batchId: 'b2',
-        blocks: [block({ sessionId: 's2', progress: 20, delta: 20, firstProgress: true })],
-      }),
-      2000,
-    )
-    expect(other.readChars).toBe(0)
-    expect(other.rereadChars).toBe(0)
-    expect(other.revisits).toBe(0)
-  })
-
-  it('classifies time by the stored completion state', () => {
-    const database = db()
-    mergeBatch(
-      database,
-      batch({ blocks: [block({ progress: 40, delta: 40, activeMs: 1000 })] }),
-      1000,
-    )
-    const partial = mergeBatch(
-      database,
-      batch({
-        batchId: 'b2',
-        blocks: [block({ progress: 40, delta: 0, activeMs: 200 })],
-      }),
-      2000,
-    )
-    expect(partial.activeReadMs).toBe(200)
-    mergeBatch(
-      database,
-      batch({
-        batchId: 'b3',
-        blocks: [block({ progress: 100, delta: 60, activeMs: 1000 })],
-      }),
-      3000,
-    )
-    const completedTail = mergeBatch(
-      database,
-      batch({
-        batchId: 'b4',
-        blocks: [block({ progress: 100, delta: 0, activeMs: 150 })],
-      }),
-      4000,
-    )
-    expect(completedTail.activeRereadMs).toBe(150)
-    expect(completedTail.activeReadMs).toBe(0)
-  })
-})
-
-describe('mergeBatch 去重与其它字段', () => {
-  it('ignores repeated batch ids', () => {
-    const database = db()
-    mergeBatch(database, batch(), 1000)
-    const again = mergeBatch(database, batch(), 2000)
-    expect(again.readChars).toBe(0)
-    expect(readStats(database, DAY).today.readChars).toBe(100)
-  })
-
-  it('does not create a row or message for attention-only content', () => {
-    const database = db()
-    mergeBatch(database, batch({ blocks: [block({ progress: 0, delta: 0, activeMs: 60 })] }), 1000)
-    const today = readStats(database, DAY).today
-    expect(today.readChars).toBe(0)
-    expect(today.messages).toBe(0)
-    expect(today.activeReadMs).toBe(60)
-    expect(database.prepare('SELECT COUNT(*) AS n FROM blocks').get()?.['n']).toBe(0)
-  })
-
-  it('refreshes last activity of existing paragraphs on attention-only batches', () => {
-    const database = db()
-    mergeBatch(database, batch({ blocks: [block({ progress: 40, delta: 40 })] }), 1000)
-    mergeBatch(
-      database,
-      batch({
-        batchId: 'b2',
-        blocks: [block({ progress: 40, delta: 0, activeMs: 500 })],
-      }),
-      9000,
-    )
-    const row = database.prepare('SELECT last_at, read_chars FROM blocks').get()
-    expect(row?.['last_at']).toBe(9000)
-    expect(row?.['read_chars']).toBe(40)
-  })
-
-  it('never creates a row from an attention-only batch even with stale progress', () => {
-    const database = db()
-    const result = mergeBatch(
-      database,
-      batch({
-        blocks: [block({ progress: 99, delta: 0, activeMs: 500 })],
-      }),
-      1000,
-    )
-    expect(result.readChars).toBe(0)
-    expect(result.messages).toBe(0)
-    expect(result.activeReadMs).toBe(500)
-    expect(readStats(database, DAY).today.messages).toBe(0)
-    expect(database.prepare('SELECT COUNT(*) AS n FROM blocks').get()?.['n']).toBe(0)
-  })
-
-  it('applies progress that arrived without an increment in the same batch', () => {
-    const database = db()
-    mergeBatch(database, batch({ blocks: [block({ progress: 96, delta: 96 })] }), 1000)
-    const tail = mergeBatch(
-      database,
-      batch({
-        batchId: 'b2',
-        blocks: [block({ progress: 97, delta: 0, activeMs: 500 })],
-      }),
-      2000,
-    )
-    expect(tail.readChars).toBe(1)
-    expect(tail.rereadChars).toBe(0)
-    expect(tail.activeReadMs).toBe(500)
-    expect(tail.activeRereadMs).toBe(0)
-  })
-
-  it('accumulates typing and switches and writes the slot', () => {
-    const database = db()
-    mergeBatch(database, batch({ slot: 7, blocks: [block({ progress: 100 })] }), 1000)
-    const result = mergeBatch(
-      database,
-      batch({
-        batchId: 'b2',
-        slot: 7,
-        blocks: [],
-        typedChars: 12,
-        activeTypingMs: 1500,
-        switches: 2,
-      }),
-      2000,
-    )
-    expect(result.messages).toBe(0)
-    const today = readStats(database, DAY).today
-    expect(today.typedChars).toBe(12)
-    expect(today.activeTypingMs).toBe(1500)
-    expect(today.switches).toBe(2)
-    const slots = readStats(database, DAY).slots
-    expect(slots[0]).toEqual({
-      slot: 7,
-      readChars: 100,
-      rereadChars: 0,
-      typedChars: 12,
-      activeReadMs: 0,
-      activeRereadMs: 0,
-      activeTypingMs: 1500,
-      switches: 2,
+    ])
+    expect(applied.blocks).toEqual([
+      expect.objectContaining({ sessionId: 's1', message: 'm1', blockIndex: 0, huks: 100 }),
+    ])
+    expect(blockRow(db)).toMatchObject({
+      session_id: 's1',
+      huks: 100,
+      min_top: 0,
+      max_bottom: 0.5,
+      first_exposed_ms: 500,
+      reread_exposed_ms: 0,
+      revisits: 0,
+    })
+    expect(bucketRow(db)).toMatchObject({
+      read_huks: 50,
+      reread_huks: 0,
+      typed_huks: 3,
+      first_read_ms: 500,
+      reread_ms: 0,
+      typing_ms: 500,
+      switches: 1,
+      revisits: 0,
+    })
+    expect(db.prepare('SELECT * FROM viewed_sessions').get()).toMatchObject({
+      session_id: 's1',
+      last_viewed_at: 2000,
     })
   })
 
-  it('keeps separate days apart', () => {
-    const database = db()
-    mergeBatch(database, batch(), 1000)
+  it('takes the union of coverage across observations within one session', () => {
+    const db = openDatabase(':memory:')
+    mergeBatch(db, batch({ buckets: [bucket({ blocks: [block()] })] }), 1000)
     mergeBatch(
-      database,
+      db,
       batch({
         batchId: 'b2',
-        day: '2026-12-07',
-        blocks: [block({ key: 'm2:0', message: 'm2' })],
-      }),
-      2000,
-    )
-    const stats = readStats(database, DAY)
-    expect(stats.today.readChars).toBe(100)
-    expect(stats.total.readChars).toBe(200)
-    expect(stats.days.map((row) => row.day)).toEqual([DAY])
-  })
-})
-
-describe('mergeBatch 会话贡献与 AI 产出', () => {
-  it('credits session and project updates where the read grew', () => {
-    const database = db()
-    mergeBatch(database, batch({ blocks: [block({ sessionId: 's1', project: '/a' })] }), 1000)
-    const stats = readStats(database, DAY)
-    expect(stats.sessions[0]).toMatchObject({
-      sessionId: 's1',
-      project: '/a',
-      readChars: 100,
-      messages: 1,
-    })
-    expect(stats.projects[0]).toMatchObject({
-      project: '/a',
-      readChars: 100,
-      messages: 1,
-      sessions: 1,
-    })
-    // 会话目录晚到后补齐项目。
-    mergeBatch(
-      database,
-      batch({
-        batchId: 'b2',
-        blocks: [block({ sessionId: 's1', project: '/b', progress: 100, delta: 0, activeMs: 100 })],
-      }),
-      2000,
-    )
-    expect(readStats(database, DAY).sessions[0]?.project).toBe('/b')
-  })
-
-  it('does not create a session row for duplicate progress on another session', () => {
-    const database = db()
-    mergeBatch(database, batch({ blocks: [block({ sessionId: 's1' })] }), 1000)
-    mergeBatch(
-      database,
-      batch({
-        batchId: 'b2',
-        blocks: [block({ sessionId: 'fork', progress: 50, delta: 50, firstProgress: true })],
-      }),
-      2000,
-    )
-    expect(readStats(database, DAY).sessions.map((row) => row.sessionId)).toEqual(['s1'])
-  })
-
-  it('records produced characters per message without counting messages', () => {
-    const database = db()
-    mergeBatch(database, batch({ blocks: [], produced: [{ message: 'm1', chars: 100 }] }), 1000)
-    expect(readStats(database, DAY).producedChars).toBe(100)
-    expect(readStats(database, DAY).total.messages).toBe(0)
-    mergeBatch(
-      database,
-      batch({
-        batchId: 'b2',
-        blocks: [],
-        produced: [
-          { message: 'm1', chars: 60 },
-          { message: 'm2', chars: 50 },
-        ],
-      }),
-      2000,
-    )
-    expect(readStats(database, DAY).producedChars).toBe(150)
-  })
-})
-
-describe('prune', () => {
-  it('drops paragraph and session state but keeps the day totals', () => {
-    const database = db()
-    mergeBatch(database, batch(), 1000)
-    prune(database, 1000 + 30 * 24 * 60 * 60 * 1000, DAY)
-    expect(database.prepare('SELECT COUNT(*) AS n FROM blocks').get()?.['n']).toBe(0)
-    expect(database.prepare('SELECT COUNT(*) AS n FROM sessions').get()?.['n']).toBe(0)
-    expect(readStats(database, DAY).today.readChars).toBe(100)
-  })
-
-  it('limits session and project rankings to the recent window', () => {
-    const database = db()
-    const base = Date.UTC(2026, 11, 6)
-    mergeBatch(
-      database,
-      batch({
-        day: '2026-12-06',
-        blocks: [block({ key: 'm1:0', sessionId: 's1', project: '/p', progress: 100, delta: 100 })],
-      }),
-      base,
-    )
-    const later = Date.UTC(2026, 11, 21)
-    mergeBatch(
-      database,
-      batch({
-        batchId: 'b2',
-        day: '2026-12-21',
-        blocks: [
-          block({
-            key: 'm2:0',
-            message: 'm2',
-            sessionId: 's1',
-            project: '/p',
-            chars: 100,
-            progress: 5,
-            delta: 5,
+        buckets: [
+          bucket({
+            blocks: [block({ minTop: 0.5, maxBottom: 1, exposedMs: 400 })],
           }),
         ],
       }),
-      later,
+      2000,
     )
-    prune(database, later + 1, '2026-12-21')
-    const stats = readStats(database, '2026-12-21')
-    expect(stats.sessions.map((row) => row.sessionId)).toEqual(['s1'])
-    expect(stats.sessions[0]?.readChars).toBe(5)
-    expect(stats.sessions[0]?.messages).toBe(1)
-    expect(stats.projects[0]).toMatchObject({
-      project: '/p',
-      readChars: 5,
-      messages: 1,
-      sessions: 1,
+    expect(blockRow(db)).toMatchObject({
+      session_id: 's1',
+      min_top: 0,
+      max_bottom: 1,
+      first_exposed_ms: 400,
+    })
+    expect(sumRead(db)).toBeCloseTo(100)
+  })
+
+  it('keeps sessions separate so inherited fork content counts as unread', () => {
+    const db = openDatabase(':memory:')
+    mergeBatch(db, batch({ buckets: [bucket({ blocks: [block()] })] }), 1000)
+    mergeBatch(
+      db,
+      batch({
+        batchId: 'b2',
+        buckets: [
+          bucket({
+            blocks: [block({ sessionId: 's2', minTop: 0, maxBottom: 1, exposedMs: 400 })],
+          }),
+        ],
+      }),
+      2000,
+    )
+    expect(blockRow(db, 's1')).toMatchObject({ min_top: 0, max_bottom: 0.5 })
+    expect(blockRow(db, 's2')).toMatchObject({
+      session_id: 's2',
+      min_top: 0,
+      max_bottom: 1,
+      first_exposed_ms: 400,
+    })
+    expect(countBlocks(db)).toBe(2)
+    expect(sumRead(db)).toBeCloseTo(150)
+  })
+
+  it('jumps coverage to 0,1 when span reaches 95% and does not add read huks again', () => {
+    const db = openDatabase(':memory:')
+    mergeBatch(
+      db,
+      batch({ buckets: [bucket({ blocks: [block({ minTop: 0, maxBottom: 0.9 })] })] }),
+      1000,
+    )
+    expect(blockRow(db)).toMatchObject({ min_top: 0, max_bottom: 0.9, revisits: 0 })
+    mergeBatch(
+      db,
+      batch({
+        batchId: 'b2',
+        buckets: [bucket({ blocks: [block({ minTop: 0, maxBottom: 0.95 })] })],
+      }),
+      2000,
+    )
+    expect(blockRow(db)).toMatchObject({ min_top: 0, max_bottom: 1, revisits: 0 })
+    expect(sumRead(db)).toBeCloseTo(100)
+    mergeBatch(
+      db,
+      batch({
+        batchId: 'b3',
+        buckets: [bucket({ blocks: [block({ minTop: 0, maxBottom: 1 })] })],
+      }),
+      3000,
+    )
+    expect(sumRead(db)).toBeCloseTo(100)
+  })
+
+  it('keeps the same run in the first-read bucket after its coverage crosses 95%', () => {
+    const db = openDatabase(':memory:')
+    mergeBatch(
+      db,
+      batch({
+        buckets: [
+          bucket({
+            blocks: [block({ minTop: 0, maxBottom: 0.95, exposedMs: 200, weightedActiveMs: 200 })],
+          }),
+        ],
+      }),
+      1000,
+    )
+    mergeBatch(
+      db,
+      batch({
+        batchId: 'b2',
+        buckets: [
+          bucket({
+            bucketStartMs: 300_000,
+            blocks: [block({ minTop: 0, maxBottom: 1, exposedMs: 300, weightedActiveMs: 300 })],
+          }),
+        ],
+      }),
+      301_000,
+    )
+    expect(blockRow(db)).toMatchObject({
+      min_top: 0,
+      max_bottom: 1,
+      revisits: 0,
+      first_exposed_ms: 500,
+      reread_exposed_ms: 0,
+    })
+    expect(bucketRow(db, 300_000)).toMatchObject({
+      first_read_ms: 300,
+      reread_ms: 0,
+      reread_huks: 0,
+      revisits: 0,
     })
   })
 
-  it('keeps a message from being counted again after its paragraphs are pruned', () => {
-    const database = db()
-    mergeBatch(database, batch(), 1000)
-    const later = 1000 + 30 * 24 * 60 * 60 * 1000
-    prune(database, later, DAY)
-    const again = mergeBatch(
-      database,
+  it('counts a revisit once on a new run after completion and keeps that run reread', () => {
+    const db = openDatabase(':memory:')
+    mergeBatch(
+      db,
+      batch({ buckets: [bucket({ blocks: [block({ minTop: 0, maxBottom: 1 })] })] }),
+      1000,
+    )
+    const second = mergeBatch(
+      db,
       batch({
         batchId: 'b2',
-        blocks: [block({ progress: 100, delta: 100, firstProgress: true })],
+        buckets: [
+          bucket({
+            bucketStartMs: 300_000,
+            blocks: [
+              block({
+                runId: 'r2',
+                minTop: 0,
+                maxBottom: 1,
+                exposedMs: 300,
+                weightedActiveMs: 300,
+              }),
+            ],
+          }),
+        ],
       }),
-      later,
+      22_000,
     )
-    expect(again.messages).toBe(0)
-    expect(readStats(database, DAY).today.messages).toBe(1)
+    expect(second.applied).toBe(true)
+    expect(blockRow(db)).toMatchObject({
+      revisits: 1,
+      reread_exposed_ms: 300,
+    })
+    expect(bucketRow(db, 300_000)).toMatchObject({
+      revisits: 1,
+      reread_huks: 100,
+      reread_ms: 300,
+      first_read_ms: 0,
+    })
+    mergeBatch(
+      db,
+      batch({
+        batchId: 'b3',
+        buckets: [
+          bucket({
+            bucketStartMs: 600_000,
+            blocks: [
+              block({
+                runId: 'r2',
+                minTop: 0,
+                maxBottom: 1,
+                exposedMs: 200,
+                weightedActiveMs: 200,
+              }),
+            ],
+          }),
+        ],
+      }),
+      600_000,
+    )
+    expect(blockRow(db)).toMatchObject({
+      revisits: 1,
+      first_exposed_ms: 0,
+      reread_exposed_ms: 500,
+    })
+    expect(bucketRow(db, 600_000)).toMatchObject({
+      revisits: 0,
+      reread_huks: 0,
+      first_read_ms: 0,
+      reread_ms: 200,
+    })
+  })
+
+  it('ignores a new run before the block is completed', () => {
+    const db = openDatabase(':memory:')
+    mergeBatch(
+      db,
+      batch({ buckets: [bucket({ blocks: [block({ minTop: 0, maxBottom: 0.4 })] })] }),
+      1000,
+    )
+    mergeBatch(
+      db,
+      batch({
+        batchId: 'b2',
+        buckets: [
+          bucket({
+            blocks: [
+              block({
+                runId: 'r2',
+                minTop: 0,
+                maxBottom: 0.4,
+                exposedMs: 200,
+                weightedActiveMs: 200,
+              }),
+            ],
+          }),
+        ],
+      }),
+      25_000,
+    )
+    expect(blockRow(db)).toMatchObject({
+      revisits: 0,
+      first_exposed_ms: 200,
+      reread_exposed_ms: 0,
+    })
+    expect(bucketRow(db)?.['reread_huks']).toBe(0)
+    expect(bucketRow(db)?.['first_read_ms']).toBe(200)
+  })
+
+  it('does not count a revisit when the first completion and a new run land in one batch', () => {
+    const db = openDatabase(':memory:')
+    mergeBatch(
+      db,
+      batch({ buckets: [bucket({ blocks: [block({ minTop: 0, maxBottom: 0.4 })] })] }),
+      1000,
+    )
+    mergeBatch(
+      db,
+      batch({
+        batchId: 'b2',
+        buckets: [
+          bucket({
+            blocks: [
+              block({
+                runId: 'r2',
+                minTop: 0,
+                maxBottom: 1,
+                exposedMs: 200,
+                weightedActiveMs: 200,
+              }),
+            ],
+          }),
+        ],
+      }),
+      25_000,
+    )
+    expect(blockRow(db)).toMatchObject({
+      min_top: 0,
+      max_bottom: 1,
+      revisits: 0,
+      reread_exposed_ms: 0,
+      first_exposed_ms: 200,
+    })
+    expect(bucketRow(db)?.['revisits']).toBe(0)
+    expect(bucketRow(db)?.['reread_huks']).toBe(0)
+  })
+
+  it('counts each run id at most once when different runs interleave', () => {
+    const db = openDatabase(':memory:')
+    const runs = new RunSeenCache()
+    mergeBatch(
+      db,
+      batch({
+        buckets: [
+          bucket({
+            blocks: [
+              block({
+                runId: 'r1',
+                minTop: 0,
+                maxBottom: 1,
+                exposedMs: 100,
+                weightedActiveMs: 100,
+              }),
+            ],
+          }),
+        ],
+      }),
+      1000,
+      runs,
+    )
+    mergeBatch(
+      db,
+      batch({
+        batchId: 'b2',
+        buckets: [
+          bucket({
+            bucketStartMs: 300_000,
+            blocks: [
+              block({
+                runId: 'r2',
+                minTop: 0,
+                maxBottom: 1,
+                exposedMs: 100,
+                weightedActiveMs: 100,
+              }),
+            ],
+          }),
+        ],
+      }),
+      301_000,
+      runs,
+    )
+    mergeBatch(
+      db,
+      batch({
+        batchId: 'b3',
+        buckets: [
+          bucket({
+            bucketStartMs: 600_000,
+            blocks: [
+              block({
+                runId: 'r1',
+                minTop: 0,
+                maxBottom: 1,
+                exposedMs: 100,
+                weightedActiveMs: 100,
+              }),
+            ],
+          }),
+        ],
+      }),
+      601_000,
+      runs,
+    )
+    mergeBatch(
+      db,
+      batch({
+        batchId: 'b4',
+        buckets: [
+          bucket({
+            bucketStartMs: 900_000,
+            blocks: [
+              block({
+                runId: 'r2',
+                minTop: 0,
+                maxBottom: 1,
+                exposedMs: 100,
+                weightedActiveMs: 100,
+              }),
+            ],
+          }),
+        ],
+      }),
+      901_000,
+      runs,
+    )
+    expect(blockRow(db)).toMatchObject({
+      revisits: 1,
+      first_exposed_ms: 100,
+      reread_exposed_ms: 300,
+    })
+    expect(bucketRow(db, 300_000)).toMatchObject({ revisits: 1, reread_huks: 100, reread_ms: 100 })
+    expect(bucketRow(db, 600_000)).toMatchObject({ revisits: 0, reread_huks: 0, reread_ms: 100 })
+    expect(bucketRow(db, 900_000)).toMatchObject({ revisits: 0, reread_huks: 0, reread_ms: 100 })
+    mergeBatch(
+      db,
+      batch({
+        batchId: 'b5',
+        buckets: [
+          bucket({
+            bucketStartMs: 1_200_000,
+            blocks: [
+              block({
+                runId: 'r3',
+                minTop: 0,
+                maxBottom: 1,
+                exposedMs: 100,
+                weightedActiveMs: 100,
+              }),
+            ],
+          }),
+        ],
+      }),
+      1_201_000,
+      runs,
+    )
+    expect(blockRow(db)).toMatchObject({ revisits: 2, reread_exposed_ms: 400 })
+    expect(bucketRow(db, 1_200_000)).toMatchObject({
+      revisits: 1,
+      reread_huks: 100,
+      reread_ms: 100,
+    })
+  })
+
+  it('does not remember run ids when the transaction fails', () => {
+    const db = openDatabase(':memory:')
+    const runs = new RunSeenCache()
+    mergeBatch(
+      db,
+      batch({ buckets: [bucket({ blocks: [block({ minTop: 0, maxBottom: 1 })] })] }),
+      1000,
+      runs,
+    )
+    expect(() => {
+      mergeBatch(
+        db,
+        batch({
+          batchId: 'bad',
+          buckets: [
+            bucket({ blocks: [block({ runId: 'r2', minTop: 0, maxBottom: 1 })] }),
+            bucket({ bucketStartMs: 300_000, blocks: [block({ message: 'bad', huks: 0 })] }),
+          ],
+        }),
+        2000,
+        runs,
+      )
+    }).toThrow()
+    mergeBatch(
+      db,
+      batch({
+        batchId: 'retry',
+        buckets: [
+          bucket({
+            blocks: [block({ runId: 'r2', minTop: 0, maxBottom: 1, weightedActiveMs: 100 })],
+          }),
+        ],
+      }),
+      3000,
+      runs,
+    )
+    expect(blockRow(db)).toMatchObject({ revisits: 1 })
+    expect(bucketRow(db, 0)?.['reread_huks']).toBe(100)
+  })
+
+  it('is idempotent for repeated batch ids and splits multiple bucket updates', () => {
+    const db = openDatabase(':memory:')
+    const payload = batch({
+      buckets: [
+        bucket({ bucketStartMs: 0, blocks: [block({ maxBottom: 0.5 })], switches: 1 }),
+        bucket({
+          bucketStartMs: 300_000,
+          blocks: [block({ maxBottom: 0.6, weightedActiveMs: 100 })],
+        }),
+      ],
+    })
+    const first = mergeBatch(db, payload, 1000)
+    const second = mergeBatch(db, payload, 2000)
+    expect(first.applied).toBe(true)
+    if (!first.applied) return
+    expect(first.buckets.map((item) => item.bucketStartMs)).toEqual([0, 300_000])
+    expect(second.applied).toBe(false)
+    expect(bucketRow(db, 0)?.['switches']).toBe(1)
+    expect(bucketRow(db, 300_000)?.['first_read_ms']).toBe(100)
+    expect(countBuckets(db)).toBe(2)
   })
 })

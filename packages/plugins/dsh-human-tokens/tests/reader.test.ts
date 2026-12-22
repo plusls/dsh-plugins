@@ -1,12 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createReader } from '../src/client/reader.ts'
-import { BLOCK_SELECTOR, messageKeyOf } from '../src/client/measure.ts'
-
-/** 所有替身元素的共同基类，用来让 instanceof 判断成立。 */
-class FakeElementBase {
-  /** 存在的唯一目的是让这个类不是空的。 */
-  readonly kind = 'element'
-}
+import { BLOCK_SELECTOR } from '../src/client/measure.ts'
 
 class FakeText {
   readonly nodeType = 3
@@ -22,7 +16,7 @@ interface Rect {
   width: number
 }
 
-class FakeElement extends FakeElementBase {
+class FakeElement {
   readonly nodeType = 1
   tagName = 'DIV'
   childNodes: Array<FakeText | FakeElement> = []
@@ -85,32 +79,47 @@ function eventTarget() {
   }
 }
 
-function scene(text = 'x'.repeat(200), secondText?: string, session = 's1') {
+interface BlockConfig {
+  text: string
+  rect?: Partial<Rect>
+}
+
+function scene(blocks: readonly BlockConfig[], session = 's1') {
   const port = new FakeElement()
   port.attrs = { 'data-conversation-scroll': '' }
   port.rect = { top: 0, bottom: 800, left: 0, right: 800, height: 800, width: 800 }
-
   const chatRoot = new FakeElement()
   chatRoot.attrs = { 'data-conversation-session': session }
   chatRoot.rect = { top: 0, bottom: 800, left: 0, right: 800, height: 800, width: 800 }
-
-  const makeRow = (key: string, top: number, content: string) => {
+  const roots: FakeElement[] = [chatRoot]
+  const row = new FakeElement()
+  row.attrs = {
+    'data-chat-node-key': 'n1',
+    'data-chat-flow-kind': 'assistant-step',
+    'data-chat-turn': '1',
+  }
+  row.port = port
+  row.chatRoot = chatRoot
+  row.rect = { top: 0, bottom: 800, left: 0, right: 800, height: 800, width: 800 }
+  row.children = blocks.map((block) => {
     const paragraph = new FakeElement()
     paragraph.tagName = 'P'
-    paragraph.childNodes = [new FakeText(content)]
-    paragraph.rect = { top, bottom: top + 200, left: 0, right: 800, height: 200, width: 800 }
-    const row = new FakeElement()
-    row.attrs = { 'data-chat-node-key': key, 'data-chat-flow-kind': 'assistant-step' }
-    row.children = [paragraph]
-    row.port = port
-    row.chatRoot = chatRoot
-    row.rect = { top, bottom: top + 200, left: 0, right: 800, height: 200, width: 800 }
-    return { row, paragraph }
-  }
-  const created = [makeRow('n1', 100, text)]
-  if (secondText !== undefined) created.push(makeRow('n2', 300, secondText))
-  const hidden = new Set<string>()
-
+    paragraph.childNodes = [new FakeText(block.text)]
+    const rect = {
+      top: 0,
+      bottom: 100,
+      left: 0,
+      right: 800,
+      height: 100,
+      width: 800,
+      ...block.rect,
+    }
+    paragraph.rect = { ...rect, bottom: rect.top + rect.height }
+    return paragraph
+  })
+  const rows: FakeElement[] = [row]
+  let visible = true
+  let sessionPresent = true
   const docEvents = eventTarget()
   const winEvents = eventTarget()
   let focused = true
@@ -120,11 +129,8 @@ function scene(text = 'x'.repeat(200), secondText?: string, session = 's1') {
     visibilityState: 'visible',
     hasFocus: () => focused,
     querySelectorAll: (selector: string) => {
-      if (selector === '[data-chat-node-key]')
-        return created
-          .map((item) => item.row)
-          .filter((row) => !hidden.has(row.attrs['data-chat-node-key'] ?? ''))
-      if (selector === '[data-conversation-session]') return [chatRoot]
+      if (selector === '[data-chat-node-key]') return visible && sessionPresent ? rows : []
+      if (selector === '[data-conversation-session]') return sessionPresent ? roots : []
       return []
     },
   }
@@ -132,15 +138,50 @@ function scene(text = 'x'.repeat(200), secondText?: string, session = 's1') {
   return {
     doc,
     win,
-    row: created[0]?.row,
-    paragraph: created[0]?.paragraph,
-    rows: created.map((item) => item.row),
-    setRowVisible: (key: string, visible: boolean) => {
-      if (visible) hidden.delete(key)
-      else hidden.add(key)
+    row,
+    roots,
+    setRowVisible: (value: boolean) => {
+      visible = value
+    },
+    setSessionPresent: (value: boolean) => {
+      sessionPresent = value
     },
     setFocus: (value: boolean) => {
       focused = value
+    },
+    addRow: (text: string, rect: Partial<Rect>) => {
+      const extra = new FakeElement()
+      extra.attrs = {
+        'data-chat-node-key': 'n2',
+        'data-chat-flow-kind': 'assistant-step',
+        'data-chat-turn': '2',
+      }
+      extra.port = port
+      extra.chatRoot = chatRoot
+      extra.rect = { ...row.rect }
+      const paragraph = new FakeElement()
+      paragraph.tagName = 'P'
+      paragraph.childNodes = [new FakeText(text)]
+      const blockRect = {
+        top: 0,
+        bottom: 100,
+        left: 0,
+        right: 800,
+        height: 100,
+        width: 800,
+        ...rect,
+      }
+      paragraph.rect = { ...blockRect, bottom: blockRect.top + blockRect.height }
+      extra.children = [paragraph]
+      rows.push(extra)
+      return extra
+    },
+    addSession: (id: string, rect: Partial<Rect>) => {
+      const root = new FakeElement()
+      root.attrs = { 'data-conversation-session': id }
+      root.rect = { top: 0, bottom: 800, left: 0, right: 800, height: 800, width: 800, ...rect }
+      roots.push(root)
+      return root
     },
     fireWindow: (type: string) => {
       winEvents.fire(type)
@@ -151,429 +192,315 @@ function scene(text = 'x'.repeat(200), secondText?: string, session = 's1') {
     listenerCount: () => docEvents.count() + winEvents.count(),
   }
 }
-function setup(nowRef: { value: number }, text?: string, secondText?: string, session = 's1') {
-  const sceneParts = scene(text, secondText, session)
+
+function setup(nowRef: { value: number }, blocks: readonly BlockConfig[], intervalMs = 100) {
+  const parts = scene(blocks)
   const reader = createReader({
-    document: sceneParts.doc,
-    window: sceneParts.win,
+    document: parts.doc,
+    window: parts.win,
     now: () => nowRef.value,
-    intervalMs: 500,
+    intervalMs,
   })
-  return { ...sceneParts, reader }
+  const tick = (count = 1, step = intervalMs): void => {
+    for (let index = 0; index < count; index += 1) {
+      nowRef.value += step
+      vi.advanceTimersByTime(intervalMs)
+    }
+  }
+  return { ...parts, reader, tick }
 }
 
 describe('采样器', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    vi.stubGlobal('Node', { TEXT_NODE: 3, ELEMENT_NODE: 1 })
-    vi.stubGlobal('Element', FakeElementBase)
-    vi.stubGlobal('HTMLElement', FakeElementBase)
   })
-
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
-  it('accumulates read characters once the paragraph stays in view', () => {
+  it('does not update coverage or time before the dwell threshold', () => {
     const now = { value: 1000 }
-    const { reader } = setup(now)
+    const { reader, tick } = setup(now, [{ text: '你好世界' }])
     reader.start()
-    for (let index = 0; index < 20; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    reader.stop()
+    tick(6)
+    expect(reader.takePending().buckets).toEqual([])
+    expect(reader.snapshot()[0]?.qualified).toBe(false)
+    tick(1)
     const pending = reader.takePending()
-    expect(pending.blocks.length).toBe(1)
-    expect(pending.blocks[0]?.delta).toBeGreaterThan(0)
-    expect(pending.blocks[0]?.progress).toBeGreaterThanOrEqual(pending.blocks[0]?.delta ?? 0)
-    expect(pending.blocks[0]?.firstProgress).toBe(true)
-    expect(pending.blocks[0]?.activeMs).toBeGreaterThan(0)
-    expect(pending.produced[0]?.chars).toBe(200)
+    expect(pending.buckets).toHaveLength(1)
+    const block = pending.buckets[0]?.blocks[0]
+    expect(block?.minTop).toBe(0)
+    expect(block?.maxBottom).toBe(1)
+    expect(block?.huks).toBe(4)
+    expect(block?.exposedMs).toBeGreaterThan(0)
+    expect(block?.weightedActiveMs).toBeGreaterThan(0)
+    reader.stop()
   })
 
-  it('freezes the clock once the visible content has no remaining progress', () => {
+  it('does not credit a newly visible block with the previous interval', () => {
     const now = { value: 1000 }
-    const { reader } = setup(now, 'x')
+    const { reader, tick, setRowVisible } = setup(now, [{ text: '你好世界' }], 500)
     reader.start()
-    for (let index = 0; index < 12; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
+    setRowVisible(false)
+    tick(2)
+    setRowVisible(true)
+    tick(1)
+    expect(reader.takePending().buckets).toEqual([])
+    expect(reader.snapshot()[0]?.qualified).toBe(false)
+    expect(reader.snapshot()[0]?.dwellMs).toBe(0)
     reader.stop()
-    const block = reader.takePending().blocks[0]
-    // 第一个采样只有初始时间；之后一轮建立覆盖，一轮推进到上限，其余轮次没有空间不再计时。
-    expect(block?.delta).toBe(1)
-    expect(block?.activeMs).toBe(1000)
   })
 
-  it('keeps counting while a new paragraph still has room', () => {
+  it('records exposed time per block and splits weighted active time', () => {
     const now = { value: 1000 }
-    const { reader } = setup(now, 'x', 'y'.repeat(100))
+    const { reader, tick } = setup(now, [
+      { text: '你好世界', rect: { top: 600, height: 400 } },
+      { text: 'hello world', rect: { top: 600, height: 400 } },
+    ])
     reader.start()
-    for (let index = 0; index < 12; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
+    tick(7)
+    const bucket = reader.takePending().buckets[0]
+    expect(bucket?.blocks).toHaveLength(2)
+    const blockTime = (bucket?.blocks ?? []).reduce((sum, block) => sum + block.exposedMs, 0)
+    const weighted = (bucket?.blocks ?? []).reduce((sum, block) => sum + block.weightedActiveMs, 0)
+    // 段级暴露各自记录完整可见时长，所以段级之和大于全局活跃时间；加权分摊之和等于全局时间。
+    expect(blockTime).toBeGreaterThan(weighted)
+    expect(weighted).toBeGreaterThanOrEqual(99)
+    expect(weighted).toBeLessThanOrEqual(101)
     reader.stop()
-    const pending = reader.takePending()
-    expect(pending.blocks.length).toBe(2)
-    const active = pending.blocks.map((block) => block.activeMs)
-    expect(Math.max(...active)).toBeGreaterThan(1000)
-  })
-  it('does not run the clock for a sliver that can never advance', () => {
-    const now = { value: 1000 }
-    const { reader, paragraph } = setup(now)
-    if (paragraph !== undefined)
-      paragraph.rect = { top: 795, bottom: 805, left: 0, right: 800, height: 10, width: 800 }
-    reader.start()
-    for (let index = 0; index < 6; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    reader.stop()
-    expect(reader.takePending().blocks).toHaveLength(0)
   })
 
-  it('pauses time and progress after the idle threshold and resumes on activity', () => {
+  it('keeps first-visit observation neutral after coverage reaches full span', () => {
     const now = { value: 1000 }
-    const { reader, fireWindow } = setup(now)
+    const { reader, tick, row } = setup(now, [
+      { text: '你好世界', rect: { top: 700, height: 200 } },
+    ])
     reader.start()
-    for (let index = 0; index < 4; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
+    tick(8)
+    let pending = reader.takePending()
+    expect(pending.buckets[0]?.blocks[0]?.maxBottom).toBeCloseTo(0.5)
+    row.children[0]!.rect.top = 0
+    row.children[0]!.rect.height = 100
+    tick(2)
+    pending = reader.takePending()
+    const block = pending.buckets[0]?.blocks[0]
+    expect(block?.minTop).toBe(0)
+    expect(block?.maxBottom).toBeCloseTo(1)
+    tick(3)
+    const after = reader.takePending()
+    expect(after.buckets[0]?.blocks[0]?.weightedActiveMs ?? 0).toBeGreaterThan(0)
+    expect(after.buckets[0]?.blocks[0]?.exposedMs ?? 0).toBeGreaterThan(0)
+    expect(reader.snapshot()[0]?.runId).toBeTruthy()
+    reader.stop()
+  })
+
+  it('splits elapsed time across 5-minute bucket boundaries', () => {
+    const now = { value: 298_500 }
+    const { reader, tick } = setup(now, [{ text: '你好世界' }], 500)
+    reader.start()
+    tick(4)
+    const buckets = reader.takePending().buckets
+    const first = buckets.find((bucket) => bucket.bucketStartMs === 0)
+    const second = buckets.find((bucket) => bucket.bucketStartMs === 300_000)
+    expect(first?.blocks[0]?.exposedMs).toBe(500)
+    expect(first?.blocks[0]?.weightedActiveMs).toBe(500)
+    expect(first?.blocks[0]?.runId).toBe(second?.blocks[0]?.runId)
+    expect(second?.blocks[0]?.exposedMs).toBe(500)
+    expect(second?.blocks[0]?.weightedActiveMs).toBe(500)
+    reader.stop()
+  })
+
+  it('prefers the visible duplicate sample over a barely visible copy', () => {
+    const now = { value: 1000 }
+    const { reader, tick, addRow } = setup(now, [{ text: '你好世界' }])
+    addRow('你好世界', { top: 790, height: 10 })
+    reader.start()
+    tick(7)
+    expect(reader.takePending().buckets[0]?.blocks[0]?.huks).toBe(4)
+    reader.stop()
+  })
+
+  it('keeps the run for a short session switch and clears it after 20 seconds away', () => {
+    const now = { value: 1000 }
+    const { reader, tick, setSessionPresent } = setup(now, [{ text: '你好世界' }])
+    reader.start()
+    tick(7)
     const first = reader.takePending()
-    expect(first.blocks[0]?.activeMs).toBeGreaterThan(0)
+    const firstRunId = first.buckets[0]?.blocks[0]?.runId
+    expect(firstRunId).toBeTruthy()
     reader.commit(first)
-    // 越过空闲阈值，期间没有任何操作事件。
-    now.value = 62_000
-    vi.advanceTimersByTime(500)
-    expect(reader.takePending().blocks).toHaveLength(0)
-    fireWindow('pointermove')
-    now.value += 500
-    vi.advanceTimersByTime(500)
-    const resumed = reader.takePending()
-    expect(resumed.blocks[0]?.activeMs).toBeGreaterThan(0)
+    setSessionPresent(false)
+    tick(100)
+    setSessionPresent(true)
+    tick(7)
+    const shortReturn = reader.takePending()
+    expect(
+      shortReturn.buckets
+        .flatMap((bucket) => bucket.blocks)
+        .every((block) => block.runId === firstRunId),
+    ).toBe(true)
+    reader.commit(shortReturn)
+    setSessionPresent(false)
+    tick(210)
+    expect(reader.snapshot()).toEqual([])
+    setSessionPresent(true)
+    tick(7)
+    const pending = reader.takePending()
+    const entries = pending.buckets.flatMap((bucket) => bucket.blocks)
+    expect(entries.some((block) => block.runId !== firstRunId)).toBe(true)
     reader.stop()
   })
 
-  it('counts time again after the page becomes visible', () => {
+  it('keeps the run across a paused window longer than 20 seconds', () => {
     const now = { value: 1000 }
-    const { reader, doc, fireDocument } = setup(now)
+    const { reader, tick, setFocus, fireWindow } = setup(now, [{ text: '你好世界' }])
     reader.start()
-    now.value += 500
-    vi.advanceTimersByTime(500)
-    doc.visibilityState = 'hidden'
-    vi.advanceTimersByTime(500)
-    doc.visibilityState = 'visible'
-    now.value = 70_000
-    fireDocument('visibilitychange')
-    vi.advanceTimersByTime(500)
-    now.value += 500
-    vi.advanceTimersByTime(500)
-    expect(reader.takePending().blocks[0]?.activeMs).toBeGreaterThan(0)
+    tick(7)
+    const first = reader.takePending()
+    const firstRunId = first.buckets[0]?.blocks[0]?.runId
+    reader.commit(first)
+    setFocus(false)
+    fireWindow('blur')
+    tick(250)
+    setFocus(true)
+    fireWindow('focus')
+    tick(10)
+    const entries = reader.takePending().buckets.flatMap((bucket) => bucket.blocks)
+    expect(entries.length).toBeGreaterThan(0)
+    expect(entries.every((block) => block.runId === firstRunId)).toBe(true)
     reader.stop()
   })
 
-  it('unregisters its listeners on stop', () => {
+  it('forgets an absent session after a delayed sampling callback', () => {
     const now = { value: 1000 }
-    const { reader, listenerCount } = setup(now)
+    const { reader, tick, setSessionPresent } = setup(now, [{ text: '你好世界' }])
+    reader.start()
+    tick(7)
+    const first = reader.takePending()
+    const firstRunId = first.buckets[0]?.blocks[0]?.runId
+    reader.commit(first)
+    setSessionPresent(false)
+    now.value += 21_000
+    vi.advanceTimersByTime(100)
+    expect(reader.snapshot()).toEqual([])
+    setSessionPresent(true)
+    tick(7)
+    const entries = reader.takePending().buckets.flatMap((bucket) => bucket.blocks)
+    expect(entries.some((block) => block.runId !== firstRunId)).toBe(true)
+    reader.stop()
+  })
+
+  it('pauses reading time while editing and after composition end grace', () => {
+    const now = { value: 1000 }
+    const { reader, tick, fireWindow } = setup(now, [
+      { text: '你好世界', rect: { top: 700, height: 200 } },
+    ])
+    reader.start()
+    tick(7)
+    reader.commit(reader.takePending())
+    fireWindow('input')
+    tick(9)
+    expect(reader.takePending().buckets).toEqual([])
+    tick(1)
+    const atGrace = reader.takePending()
+    expect(atGrace.buckets[0]?.blocks[0]?.exposedMs ?? 0).toBe(0)
+    expect(atGrace.buckets[0]?.blocks[0]?.weightedActiveMs ?? 0).toBe(0)
+    reader.commit(atGrace)
+    tick(10)
+    const resumed = reader.takePending()
+    expect(resumed.buckets[0]?.blocks[0]?.exposedMs).toBeGreaterThan(0)
+    reader.stop()
+  })
+
+  it('suspends reading time while IME composition is active beyond the edit grace', () => {
+    const now = { value: 1000 }
+    const { reader, tick, fireWindow } = setup(now, [
+      { text: '你好世界', rect: { top: 700, height: 200 } },
+    ])
+    reader.start()
+    tick(7)
+    reader.commit(reader.takePending())
+    fireWindow('compositionstart')
+    tick(30)
+    expect(reader.takePending().buckets).toEqual([])
+    fireWindow('compositionend')
+    tick(9)
+    expect(reader.takePending().buckets).toEqual([])
+    tick(10)
+    expect(reader.takePending().buckets[0]?.blocks[0]?.exposedMs).toBeGreaterThan(0)
+    reader.stop()
+  })
+
+  it('creates a new run after being off-screen for 20 seconds', () => {
+    const now = { value: 1000 }
+    const { reader, tick, setRowVisible } = setup(now, [{ text: '你好世界' }])
+    reader.start()
+    tick(7)
+    const first = reader.takePending()
+    const firstRunId = first.buckets[0]?.blocks[0]?.runId
+    expect(firstRunId).toBeTruthy()
+    reader.commit(first)
+    expect(reader.takePending().buckets).toEqual([])
+    setRowVisible(false)
+    tick(210)
+    expect(reader.snapshot()).toEqual([])
+    setRowVisible(true)
+    tick(7)
+    const pending = reader.takePending()
+    const entries = pending.buckets.flatMap((bucket) => bucket.blocks)
+    expect(entries.some((block) => block.runId !== firstRunId)).toBe(true)
+    reader.stop()
+  })
+
+  it('records all visible sessions while counting switches on the largest one', () => {
+    const now = { value: 1000 }
+    const parts = setup(now, [{ text: '你好世界' }])
+    parts.addSession('side', { left: 800, right: 1200, width: 400 })
+    parts.reader.start()
+    parts.tick(3)
+    const viewed = parts.reader
+      .takePending()
+      .viewedSessions.map((item) => item.sessionId)
+      .toSorted()
+    expect(viewed).toEqual(['s1', 'side'])
+    parts.roots[0]!.rect = { top: 0, bottom: 800, left: 0, right: 100, height: 800, width: 100 }
+    parts.tick(2)
+    const switches = parts.reader
+      .takePending()
+      .buckets.reduce((sum, bucket) => sum + bucket.switches, 0)
+    expect(switches).toBe(1)
+    parts.reader.stop()
+  })
+
+  it('pauses when unfocused and cleans up listeners on stop', () => {
+    const now = { value: 1000 }
+    const { reader, tick, setFocus, fireWindow, listenerCount } = setup(now, [{ text: '你好世界' }])
     reader.start()
     expect(listenerCount()).toBeGreaterThan(0)
+    tick(7)
+    const before = reader.takePending()
+    setFocus(false)
+    fireWindow('blur')
+    tick(5)
+    expect(reader.takePending().buckets).toEqual(before.buckets)
     reader.stop()
     expect(listenerCount()).toBe(0)
   })
 
-  it('reports produced characters once and stops after commit', () => {
+  it('commits sent increments without dropping newer pending data', () => {
     const now = { value: 1000 }
-    const { reader } = setup(now)
+    const { reader, tick } = setup(now, [{ text: '你好世界', rect: { top: 700, height: 200 } }])
     reader.start()
-    for (let index = 0; index < 4; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    const pending = reader.takePending()
-    const message = messageKeyOf('n1', ['x'.repeat(200)])
-    expect(pending.produced).toEqual([{ message, chars: 200 }])
-    reader.commit(pending)
-    for (let index = 0; index < 2; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    reader.stop()
-    expect(reader.takePending().produced).toHaveLength(0)
-  })
-
-  it('treats changed text as a new content identity', () => {
-    const now = { value: 1000 }
-    const { reader, row } = setup(now)
-    reader.start()
-    now.value += 500
-    vi.advanceTimersByTime(500)
+    tick(7)
     const first = reader.takePending()
-    expect(first.produced).toEqual([{ message: messageKeyOf('n1', ['x'.repeat(200)]), chars: 200 }])
+    expect(first.buckets[0]?.blocks).toHaveLength(1)
     reader.commit(first)
-    expect(row).toBeDefined()
-    const paragraph = row?.children[0]
-    expect(paragraph).toBeDefined()
-    if (paragraph !== undefined) paragraph.childNodes = [new FakeText('x'.repeat(100))]
-    now.value += 500
-    vi.advanceTimersByTime(500)
-    reader.stop()
-    expect(reader.takePending().produced).toEqual([
-      { message: messageKeyOf('n1', ['x'.repeat(100)]), chars: 100 },
-    ])
-  })
-
-  it('splits attention between paragraphs by visible characters', () => {
-    const now = { value: 1000 }
-    const { reader } = setup(now, 'x'.repeat(200), 'x'.repeat(100))
-    reader.start()
-    for (let index = 0; index < 8; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    reader.stop()
-    const pending = reader.takePending()
-    const large = pending.blocks.find(
-      (block) => block.message === messageKeyOf('n1', ['x'.repeat(200)]),
-    )
-    const small = pending.blocks.find(
-      (block) => block.message === messageKeyOf('n2', ['x'.repeat(100)]),
-    )
-    expect(large).toBeDefined()
-    expect(small).toBeDefined()
-    expect(large?.activeMs ?? 0).toBeGreaterThan(small?.activeMs ?? 0)
-    expect(large?.delta ?? 0).toBeGreaterThan(small?.delta ?? 0)
-    // 字符数 2:1，分摊后的字符增量与时间也近似 2:1。
-    expect((large?.delta ?? 0) / Math.max(1, small?.delta ?? 0)).toBeCloseTo(2, 0)
-  })
-
-  it('marks only the first whole progress of each paragraph state', () => {
-    const now = { value: 1000 }
-    const { reader, setRowVisible } = setup(now)
-    reader.start()
-    for (let index = 0; index < 4; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    const first = reader.takePending()
-    expect(first.blocks[0]?.firstProgress).toBe(true)
-    reader.commit(first)
-    now.value += 500
-    vi.advanceTimersByTime(500)
-    now.value += 500
-    vi.advanceTimersByTime(500)
+    expect(reader.takePending().buckets).toEqual([])
+    tick(3)
     const second = reader.takePending()
-    expect(second.blocks[0]?.firstProgress).toBe(false)
-    reader.commit(second)
-    setRowVisible('n1', false)
-    for (let index = 0; index < 50; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    setRowVisible('n1', true)
-    for (let index = 0; index < 3; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    const rebuilt = reader.takePending()
-    expect(rebuilt.blocks.some((block) => block.firstProgress)).toBe(true)
+    expect(second.buckets[0]?.blocks).toHaveLength(1)
+    expect(second.buckets[0]?.blocks[0]?.runId).toBe(first.buckets[0]?.blocks[0]?.runId)
     reader.stop()
-  })
-
-  it('uses the same content key for the same message in another session', () => {
-    const nowA = { value: 1000 }
-    const nowB = { value: 1000 }
-    const a = setup(nowA, 'hello world', undefined, 's1')
-    const b = setup(nowB, 'hello world', undefined, 's2')
-    a.reader.start()
-    b.reader.start()
-    for (let index = 0; index < 4; index += 1) {
-      nowA.value += 500
-      nowB.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    a.reader.stop()
-    b.reader.stop()
-    const keyA = a.reader.takePending().blocks[0]?.key
-    const keyB = b.reader.takePending().blocks[0]?.key
-    expect(keyA).toBe(keyB)
-    expect(keyA?.startsWith(`${messageKeyOf('n1', ['hello world'])}:0`)).toBe(true)
-  })
-
-  it('ignores streaming messages entirely', () => {
-    const now = { value: 1000 }
-    const { reader, row } = setup(now)
-    if (row !== undefined) row.attrs['data-streaming'] = ''
-    reader.start()
-    for (let index = 0; index < 6; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    reader.stop()
-    const pending = reader.takePending()
-    expect(pending.blocks).toHaveLength(0)
-    expect(pending.produced).toHaveLength(0)
-  })
-  it('does not credit time across a frozen hidden gap even without timer ticks', () => {
-    const now = { value: 1000 }
-    const { reader, doc, fireDocument } = setup(now)
-    reader.start()
-    now.value += 500
-    vi.advanceTimersByTime(500)
-    now.value += 500
-    vi.advanceTimersByTime(500)
-    const first = reader.takePending()
-    reader.commit(first)
-    doc.visibilityState = 'hidden'
-    now.value += 3000
-    doc.visibilityState = 'visible'
-    fireDocument('visibilitychange')
-    now.value += 500
-    vi.advanceTimersByTime(500)
-    expect(reader.takePending().blocks).toHaveLength(0)
-    now.value += 500
-    vi.advanceTimersByTime(500)
-    const resumed = reader.takePending()
-    expect(resumed.blocks[0]?.activeMs).toBeGreaterThan(0)
-    reader.stop()
-  })
-
-  it('does not credit time across a frozen gap ended by focus alone', () => {
-    const now = { value: 1000 }
-    const { reader, fireWindow } = setup(now)
-    reader.start()
-    now.value += 500
-    vi.advanceTimersByTime(500)
-    const first = reader.takePending()
-    reader.commit(first)
-    now.value += 3000
-    fireWindow('focus')
-    now.value += 500
-    vi.advanceTimersByTime(500)
-    expect(reader.takePending().blocks).toHaveLength(0)
-    reader.stop()
-  })
-
-  it('keeps visible state across a long focus loss', () => {
-    const now = { value: 1000 }
-    const { reader, setFocus, fireWindow } = setup(now, 'x')
-    reader.start()
-    for (let index = 0; index < 6; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    const first = reader.takePending()
-    expect(first.blocks.length).toBe(1)
-    reader.commit(first)
-    const before = reader.snapshot()[0]?.readChars
-    setFocus(false)
-    now.value += 500
-    vi.advanceTimersByTime(500)
-    now.value += 25_000
-    setFocus(true)
-    fireWindow('focus')
-    for (let index = 0; index < 3; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    expect(reader.snapshot()[0]?.readChars).toBe(before)
-    expect(reader.takePending().blocks).toHaveLength(0)
-    reader.stop()
-  })
-
-  it('ignores localized sr-only footnote labels for identity and chars', () => {
-    const addFootnote = (
-      parts: ReturnType<typeof setup>,
-      id: string | undefined,
-      className: string | undefined,
-      text: string,
-    ) => {
-      const element = new FakeElement()
-      element.tagName = 'H2'
-      if (id !== undefined) element.attrs['id'] = id
-      if (className !== undefined) element.attrs['class'] = className
-      element.childNodes = [new FakeText(text)]
-      element.parentElement = parts.row ?? null
-      element.rect = { top: 400, bottom: 440, left: 0, right: 800, height: 40, width: 800 }
-      parts.row?.children.push(element)
-    }
-    const nowA = { value: 1000 }
-    const nowB = { value: 1000 }
-    const a = setup(nowA, 'same body')
-    const b = setup(nowB, 'same body')
-    addFootnote(a, 'footnote-label', 'sr-only', 'Footnotes')
-    addFootnote(b, 'footnote-label', 'sr-only', '脚注')
-    a.reader.start()
-    b.reader.start()
-    nowA.value += 500
-    nowB.value += 500
-    vi.advanceTimersByTime(500)
-    nowA.value += 500
-    nowB.value += 500
-    vi.advanceTimersByTime(500)
-    a.reader.stop()
-    b.reader.stop()
-    const pendingA = a.reader.takePending()
-    const pendingB = b.reader.takePending()
-    expect(pendingA.blocks[0]?.key).toBe(pendingB.blocks[0]?.key)
-    expect(pendingA.produced).toEqual(pendingB.produced)
-    expect(pendingA.produced[0]?.chars).toBe('same body'.length)
-  })
-
-  it('does not resend the first-progress marker for restored state', () => {
-    const sourceNow = { value: 1000 }
-    const source = setup(sourceNow)
-    source.reader.start()
-    for (let index = 0; index < 4; index += 1) {
-      sourceNow.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    source.reader.stop()
-    const rows = source.reader.snapshot()
-    expect(rows[0]?.readChars).toBeGreaterThan(0)
-    const now = { value: 1000 }
-    const restored = setup(now)
-    restored.reader.restoreProgress(rows)
-    restored.reader.start()
-    for (let index = 0; index < 4; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    restored.reader.stop()
-    const pending = restored.reader.takePending()
-    expect(pending.blocks.length).toBeGreaterThan(0)
-    expect(pending.blocks.every((block) => !block.firstProgress)).toBe(true)
-  })
-
-  it('keeps separate pending entries for rebuilt states without lowering progress', () => {
-    const now = { value: 1000 }
-    const { reader, setRowVisible } = setup(now)
-    reader.start()
-    for (let index = 0; index < 6; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    setRowVisible('n1', false)
-    for (let index = 0; index < 50; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    setRowVisible('n1', true)
-    for (let index = 0; index < 3; index += 1) {
-      now.value += 500
-      vi.advanceTimersByTime(500)
-    }
-    reader.stop()
-    const pending = reader.takePending().blocks
-    const states = new Set(pending.map((block) => block.stateId))
-    expect(states.size).toBeGreaterThanOrEqual(2)
-    const snapshot = reader.snapshot()[0]
-    expect(Math.max(...pending.map((block) => block.progress))).toBeGreaterThan(
-      snapshot?.readChars ?? 0,
-    )
   })
 })

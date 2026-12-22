@@ -17,11 +17,11 @@ export interface FooterProps {
 export function Footer(props: FooterProps) {
   const state = useSyncExternalStore(subscribe, getSnapshot)
   const wide = props.wide !== false
-  const read = compact(state.stats.total.readChars)
-  const typed = compact(state.stats.total.typedChars)
+  const read = compact(state.stats.total.readHuks)
+  const typed = compact(state.stats.total.typedHuks)
   const rate = rereadRateOf(state.stats.total)
   const reread = rate === undefined ? undefined : percent(rate)
-  const description = `huken：累计读入 ${read} huk，累计输入 ${typed} 字${reread === undefined ? '' : `，回读占比 ${reread}`}，打开明细`
+  const description = `huken：累计读入 ${read} huk，累计输入 ${typed} huk${reread === undefined ? '' : `，回读占比 ${reread}`}，打开明细`
   return (
     <button
       type="button"

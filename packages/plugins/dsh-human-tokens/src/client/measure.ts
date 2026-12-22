@@ -1,10 +1,24 @@
 /**
- * 阅读模型：把每个段落看成一个进度条，按活跃时间推进，上限由累计可见覆盖决定。
+ * 阅读模型：把每个 Markdown 段落看成一个只记录覆盖范围和停留的块。
  *
- * 这个模块只做纯计算，不碰 DOM，也不碰网络，因此全部行为都能用单测固定。
+ * 这个模块只做纯计算和 DOM 可见文字读取，不碰网络，因此核心行为都能用单测固定。
  *
  * @module client/measure
  */
+
+import { countHuks } from '../huks.ts'
+
+/** 段落累计可见不足这个时长就不算进入阅读，用来过滤快速滑过。 */
+export const DWELL_MS = 500
+
+/** 一轮里露出不足这个高度的段落不参与阅读。 */
+export const MIN_VISIBLE_PX = 24
+
+/** 没有操作超过这个时长就暂停阅读计时。 */
+export const IDLE_MS = 60_000
+
+/** 输入结束后再暂停这么久的阅读时间，避免连续打字之间的短暂停顿反复计时。 */
+export const EDIT_GRACE_MS = 1000
 
 /** 纵向区间，按段落自身高度归一化到 0..1。 */
 export interface Interval {
@@ -12,215 +26,53 @@ export interface Interval {
   readonly end: number
 }
 
-/**
- * 进度推进速率，字符每秒（huk/秒）。
- *
- * 它同时决定两件事：所有可推进段落合计每秒最多推进 READ_SPEED 个字符，因此读入与读速都不可能超过它。
- * 读速 = 读入除以首读时间，上限就是这个常数；界面上的读速因此表示有效推进速度，不是真实阅读速度。
- */
-export const READ_SPEED = 10
+/** 区间长度，空区间为 0。 */
+export function ratioOf(span: Interval): number {
+  return Math.max(0, span.end - span.start)
+}
 
-/** 段落累计可见不足这个时长就完全不推进，用来过滤快速滑过。 */
-export const DROP_MS = 500
-
-/** 段落离开视口超过这个时长就丢弃状态，下次出现按全新段落处理。 */
-export const FORGET_AFTER_MS = 20_000
-
-/** 一轮里露出不足这个高度的段落不推进。 */
-export const MIN_VISIBLE_PX = 24
-
-/** 一次采样里可计入阅读的空闲阈值，超过这个时长没有操作就认为不在阅读。 */
-export const IDLE_MS = 60_000
-
-/** 一个段落的本地进度。 */
-export interface BlockProgress {
+/** 一个段落的本地访问状态。 */
+export interface VisitState {
+  /** 本地映射键：sessionId、message 与 blockIndex 的组合。 */
   readonly key: string
-  /** 这一份本地状态实例的标识，状态重建后更换，用于待上报按状态区分。 */
-  readonly stateId: string
-  /** 所属消息。一条消息有多个段落，消息数按这个字段去重。 */
+  /** 这一次连续可见观测的标识，不表示首读或重读。 */
+  readonly runId: string
   readonly message: string
-  /** 所属会话。 */
+  readonly blockIndex: number
   readonly sessionId: string
-  /** 段落当前的可见字符数。 */
-  readonly chars: number
-  /** 曾经露出的纵向区间并集。 */
-  readonly intervals: readonly Interval[]
-  /** 进度条，上限是 coverage × chars。 */
-  readonly readChars: number
-  /** 累计可见时长，毫秒。 */
-  readonly visibleMs: number
+  readonly huks: number
+  /** 达到停留门槛后累计的最靠上位置。 */
+  readonly minTop: number
+  /** 达到停留门槛后累计的最靠下位置。 */
+  readonly maxBottom: number
+  /** 本次片段在活跃且露出足够时的可见时长。 */
+  readonly dwellMs: number
+  /** 是否已经达到停留门槛。 */
+  readonly qualified: boolean
+  /** 上一次因活跃且露出达标而计入的采样时刻；不可用时为 null。 */
+  readonly lastActiveAt: number | null
   readonly visible: boolean
   /** 最近一次出现在视口的时间；不再可见时用作丢弃判据。 */
   readonly lastSeen: number
 }
 
-/** 一个段落的一次采样读数。 */
+/** 一个段落的一轮采样读数。 */
 export interface BlockSample {
-  readonly key: string
   readonly message: string
-  /** 所属会话。会话标识允许含冒号，所以不能从 message 里拆。 */
+  readonly blockIndex: number
   readonly sessionId: string
-  readonly chars: number
+  readonly huks: number
   /** 这一轮露出的纵向范围；完全不可见时传 { start: 0, end: 0 }。 */
   readonly span: Interval
-  /** 这一轮露出的高度，像素。 */
   readonly visiblePx: number
-  readonly visible: boolean
 }
 
 /**
- * 合并一段新露出的区间。超出 0..1 的部分被裁掉，重叠部分合并。
- * @param list - 已有区间，需已排序且互不重叠。
- * @param next - 新露出的区间。
- * @returns 合并后的新区间列表，不修改入参。
- */
-export function mergeIntervals(list: readonly Interval[], next: Interval): readonly Interval[] {
-  const start = Math.max(0, next.start)
-  const end = Math.min(1, next.end)
-  if (end <= start) return list
-  const ordered = [...list, { start, end }].toSorted((a, b) => a.start - b.start || a.end - b.end)
-  const merged: Interval[] = []
-  for (const item of ordered) {
-    const last = merged[merged.length - 1]
-    if (last !== undefined && item.start <= last.end) {
-      merged[merged.length - 1] = { start: last.start, end: Math.max(last.end, item.end) }
-    } else {
-      merged.push({ start: item.start, end: item.end })
-    }
-  }
-  return merged
-}
-
-/** 区间并集的总长度。 */
-export function intervalsLength(list: readonly Interval[]): number {
-  let total = 0
-  for (const item of list) total += item.end - item.start
-  return total
-}
-
-/** 一段在视口里的可见比例。 */
-export function ratioOf(span: Interval): number {
-  return Math.max(0, span.end - span.start)
-}
-
-function emptyProgress(sample: BlockSample, now: number): BlockProgress {
-  return {
-    key: sample.key,
-    stateId: '',
-    message: sample.message,
-    sessionId: sample.sessionId,
-    chars: sample.chars,
-    intervals: [],
-    readChars: 0,
-    visibleMs: 0,
-    visible: sample.visible,
-    lastSeen: now,
-  }
-}
-
-/** 一次采样对段落状态的影响。 */
-export interface AdvanceInput {
-  /** 距上一轮采样的毫秒数。 */
-  readonly elapsedMs: number
-  /** 分摊到这一段的活跃毫秒数，来自所有可见段落的权重分摊。 */
-  readonly attentionMs: number
-  /** 这一轮是否算活跃（页面前台、有焦点、未空闲）。空闲时只更新可见性与时间戳。 */
-  readonly active: boolean
-}
-
-/**
- * 用一次采样更新一个段落。
- *
- * 只有活跃采样才会累计覆盖区间、可见时长与进度；空闲采样只更新可见标记和最后出现时间，
- * 否则挂机会帮段落通过可见时长门槛。进度增量 = 读速 × 本段分到的活跃时间，裁剪到覆盖上限，
- * 所以全场总推进速度不会超过 {@link READ_SPEED}。
- * @param previous - 已有进度；首次见到时为 undefined。
- * @param sample - 这一轮的读数。
- * @param now - 采样时刻，毫秒。
- * @param input - 本轮经过时间、分摊的活跃时间与是否活跃。
- * @returns 更新后的进度。
- */
-export function advanceBlock(
-  previous: BlockProgress | undefined,
-  sample: BlockSample,
-  now: number,
-  input: AdvanceInput,
-): BlockProgress {
-  const base = previous ?? emptyProgress(sample, now)
-  const observation = {
-    key: sample.key,
-    message: sample.message,
-    sessionId: base.sessionId,
-    chars: sample.chars,
-    visible: sample.visible,
-    lastSeen: sample.visible ? now : base.lastSeen,
-  }
-  if (!input.active) {
-    return { ...base, ...observation }
-  }
-  const intervals = sample.visible ? mergeIntervals(base.intervals, sample.span) : base.intervals
-  const visibleMs = base.visibleMs + (sample.visible ? input.elapsedMs : 0)
-  const cap = Math.min(1, intervalsLength(intervals)) * sample.chars
-  const credited = input.attentionMs > 0 && canAdvance(base, sample)
-  const step = credited ? (READ_SPEED * input.attentionMs) / 1000 : 0
-  const readChars = Math.min(base.readChars + step, cap)
-  return { ...base, ...observation, intervals, visibleMs, readChars }
-}
-/** 一个段落当前贡献的权重：可见字符数。 */
-export function poolWeightOf(block: BlockSample): number {
-  return block.chars * ratioOf(block.span)
-}
-
-/**
- * 把一轮墙钟时间按可见字符数分摊给所有可见段落。分摊总和等于本轮经过时间，
- * 所以多段同屏不会重复计算同一段墙钟。
- * @param block - 这一段的读数。
- * @param elapsedMs - 本轮经过时间。
- * @param totalWeight - 所有可见段落的权重之和。
- * @returns 分摊到这一段的毫秒数。
- */
-export function attentionOf(block: BlockSample, elapsedMs: number, totalWeight: number): number {
-  if (elapsedMs <= 0 || totalWeight <= 0) return 0
-  return (elapsedMs * poolWeightOf(block)) / totalWeight
-}
-
-/**
- * 判断这一段这一轮是否还能推进。到顶的段落没有进度可涨，但仍占用活跃时间的分摊。
- * @param previous - 已有进度。
- * @param sample - 这一轮的读数。
- * @returns 是否可分到读速。
- */
-export function canAdvance(previous: BlockProgress | undefined, sample: BlockSample): boolean {
-  if (previous === undefined || !previous.visible || !sample.visible) return false
-  if (sample.visiblePx < MIN_VISIBLE_PX) return false
-  if (previous.visibleMs < DROP_MS) return false
-  const cap =
-    Math.min(1, intervalsLength(mergeIntervals(previous.intervals, sample.span))) * sample.chars
-  return previous.readChars < cap
-}
-
-/**
- * 判断这一段此刻是否还有可推进的空间。只看可见覆盖与已有进度，不看过时长与露出高度门槛：
- * 新段落要先从这里获得计时，累计可见时长才可能越过推进门槛。
- * @param previous - 已有进度；首次见到时为 undefined。
- * @param sample - 这一轮的读数。
- * @returns 是否还能产生新的进度。
- */
-export function hasProgressRoom(previous: BlockProgress | undefined, sample: BlockSample): boolean {
-  if (!sample.visible) return false
-  const intervals = mergeIntervals(previous?.intervals ?? [], sample.span)
-  const cap = Math.min(1, intervalsLength(intervals)) * sample.chars
-  return (previous?.readChars ?? 0) < cap
-}
-
-/**
- * 由节点标识和消息各段正文计算内容身份。turn:step 只在会话内稳定，跨 fork 与设备要考正文区分，
- * 正文相同的同一 turn:step 回复因此视为同一条内容。
- * @param nodeKey - DOM 上的节点标识，包含 kind 与 turn:step。
+ * 由消息各段正文计算纯内容身份，同一段回复无论在哪个会话、fork 还是 turn:step 出现都得到同一个身份。
  * @param texts - 消息内各统计块的原始文本，顺序固定。
  * @returns 内容身份字符串。
  */
-export function messageKeyOf(nodeKey: string, texts: readonly string[]): string {
+export function messageKeyOf(texts: readonly string[]): string {
   let first = 0x811c9dc5
   let second = 0x9e3779b9
   let length = 0
@@ -233,8 +85,9 @@ export function messageKeyOf(nodeKey: string, texts: readonly string[]): string 
     }
     first = Math.imul(first ^ 0x1f, 0x01000193) >>> 0
   }
-  return `${nodeKey}#${length}:${first.toString(16)}:${second.toString(16)}:${texts.length}`
+  return `${length}:${first.toString(16)}:${second.toString(16)}:${texts.length}`
 }
+
 /** 段落选择器：Markdown 的块级元素。表格留在里面按整张识别，但不计数。 */
 export const BLOCK_SELECTOR = 'p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, dt, dd, table'
 
@@ -317,8 +170,7 @@ export interface BlockUnitFacts {
 /**
  * 判断一个段落是否计入阅读统计。
  *
- * 表格不计：宽表会横向溢出，看不见的单元格也会被算进来；表格是扫读，按可见字符折算活跃时间会高估。
- * 流式消息不计：文本在变长，读数会随之跳。
+ * 表格不计：宽表会横向溢出，看不见的单元格也会被算进来。
  * 表格仍留在选择器里，这样匹配不到时不会退化成整行兜底，把表格文字又算一遍。
  * @param facts - 单位的情况。
  * @returns 是否计入。
@@ -346,9 +198,6 @@ export interface SubtreeFacts {
 
 /**
  * 判断一个子元素里的文字是否计入字符数。
- *
- * 隐藏分支、未展开的 details、装饰性 aria-hidden 都不计。
- * 公式整体不计：KaTeX 是双份渲染（可视层 + 给读屏用的 MathML 与 TeX 源码），按文字长度算既重复又和视觉量对不上。
  * @param facts - 子元素的情况。
  * @returns 是否计入。
  */
@@ -356,6 +205,48 @@ export function countsSubtree(facts: SubtreeFacts): boolean {
   if (facts.hidden || facts.closedDetails || facts.cssHidden) return false
   if (facts.formula || facts.ariaHidden || facts.table) return false
   return true
+}
+
+function cssHidden(element: SampledElement): boolean {
+  if (element.checkVisibility === undefined) return false
+  return !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+}
+
+/**
+ * 读一个子元素里的可见文字。隐藏分支、公式、表格、CSS 隐藏元素都不计。
+ * @param element - 待读取的元素。
+ * @returns 可见文字；跨内联标签拼接后再统计 huk。
+ */
+export function visibleTextOf(element: SampledElement): string {
+  let text = ''
+  for (const node of element.childNodes) {
+    if (node.nodeType === TEXT_NODE) {
+      text += node.textContent ?? ''
+      continue
+    }
+    if (!isElementNode(node)) continue
+    const tag = node.tagName.toLowerCase()
+    const facts: SubtreeFacts = {
+      ariaHidden: node.getAttribute('aria-hidden') === 'true',
+      formula: node.closest('.katex') !== null,
+      hidden: node.hasAttribute('hidden'),
+      closedDetails: tag !== 'summary' && node.closest('details:not([open])') !== null,
+      table: node.closest('table') !== null,
+      cssHidden: cssHidden(node),
+    }
+    if (!countsSubtree(facts)) continue
+    text += visibleTextOf(node)
+  }
+  return text
+}
+
+/**
+ * 读一个段落里的可见 huk 数。
+ * @param element - 待统计的元素。
+ * @returns huk 数。
+ */
+export function visibleHuksOf(element: SampledElement): number {
+  return countHuks(visibleTextOf(element))
 }
 
 /** 一行的身份。 */
@@ -367,8 +258,7 @@ export interface RowFacts {
 
 /**
  * 只把 assistant 的正文算进阅读统计。
- *
- * 推理内容不算：它是模型的草稿，不是给人读的回答，而且默认折叠，展开收起会让字符数大幅跳动。
+ * 推理内容不算：它是模型的草稿，不是给人读的回答，而且默认折叠。
  * @param facts - 这一行的类型与分组。
  * @returns 是否计入。
  */

@@ -1,17 +1,17 @@
 /**
  * 上报：把采样器攒下的增量定期送到 Host。
  *
- * 三个约定决定了这里的结构：
- * 一，上报的是增量而不是累计值，所以浏览器不需要任何历史状态；
- * 二，同一批必须用固定的请求体和固定的 batchId 重发，否则 Host 的去重会把新增量一起丢掉；
- * 三，页面卸载时普通 fetch 会被取消，必须走 sendBeacon。
+ * 上报的是按观测时间归到 UTC 5 分钟桶的增量；同一批重试用固定请求体和固定 batchId。
+ * 页面卸载时普通 fetch 会被取消，必须走 sendBeacon。
  *
  * @module client/upload
  */
 
+import { bucketStartOf } from '../buckets.ts'
+import { MAX_BLOCKS_PER_BUCKET, MAX_BUCKETS_PER_BATCH, MAX_VIEWED_SESSIONS } from '../limits.ts'
+import type { IngestBatch, IngestBlock } from '../host/records.ts'
+import type { StatsResponse } from '../stats-contract.ts'
 import type { PendingReading } from './reader.ts'
-import { projectOf } from './projects.ts'
-import { dayKeyOf, slotOf } from './time.ts'
 
 /** 每次出现正向输入增量时计入的活跃输入时间，对齐采样间隔。 */
 export const TYPED_EVENT_MS = 500
@@ -19,7 +19,7 @@ export const TYPED_EVENT_MS = 500
 /** Host 注册路径，始终是绝对路径名。 */
 export const INGEST_PATH = '/api/human-tokens/ingest'
 
-/** Host 注册路径，始终是绝对路径名。 */
+/** Host 注册路径。 */
 export const STATS_PATH = '/api/human-tokens/stats'
 
 /**
@@ -31,27 +31,8 @@ export const INGEST_ROUTE = INGEST_PATH.slice(1)
 /** 浏览器请求用的地址。 */
 export const STATS_ROUTE = STATS_PATH.slice(1)
 
-/** 一次上报请求体。 */
-export interface IngestBody {
-  readonly batchId: string
-  readonly day: string
-  readonly slot: number
-  readonly blocks: readonly {
-    key: string
-    message: string
-    sessionId: string
-    chars: number
-    progress: number
-    delta: number
-    activeMs: number
-    firstProgress: boolean
-    project: string
-  }[]
-  readonly produced: readonly { message: string; chars: number }[]
-  readonly typedChars: number
-  readonly activeTypingMs: number
-  readonly switches: number
-}
+/** 一次上报请求体，与 Host 的入站协议共用一份类型。 */
+export type IngestBody = IngestBatch
 
 /** 上报失败。status 决定它是否值得重试。 */
 export class UploadError extends Error {
@@ -63,108 +44,143 @@ export class UploadError extends Error {
   }
 }
 
-/**
- * 生成一个批次标识。用 getRandomValues 而不是 randomUUID，
- * 后者只在安全上下文可用，而 DSH 常常通过局域网 HTTP 访问。
- * @returns 24 位十六进制字符串。
- */
-export function randomId(): string {
+function randomId(): string {
   const bytes = new Uint8Array(12)
   crypto.getRandomValues(bytes)
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-/**
- * 判断一批增量是否为空。
- * @param pending - 待上报增量。
- * @param typedChars - 累计的输入增量。
- * @returns 是否没有任何内容需要上报。
- */
-export function isEmptyBatch(pending: PendingReading, typedChars: number): boolean {
-  return (
-    pending.blocks.length === 0 &&
-    pending.produced.length === 0 &&
-    pending.switches === 0 &&
-    typedChars === 0
-  )
+interface TypedEntry {
+  typedHuks: number
+  typingMs: number
 }
 
-/**
- * 组装请求体。日期与 5 分钟桶在这里固定下来，重试时不会因为跨天而改变归属。
- * @param batchId - 批次标识。
- * @param pending - 待上报增量。
- * @param typedChars - 输入增量。
- * @param activeTypingMs - 活跃输入时间增量。
- * @param now - 当前时刻。
- * @returns 请求体。
- */
+interface TypedSnapshot {
+  readonly bucketStartMs: number
+  readonly typedHuks: number
+  readonly typingMs: number
+}
+
+/** 组装请求体，合并采样器的桶增量和输入统计。 */
 export function buildBody(
   batchId: string,
   pending: PendingReading,
-  typedChars: number,
-  activeTypingMs: number,
-  now: Date,
+  typed: readonly TypedSnapshot[],
 ): IngestBody {
+  const buckets = new Map<
+    number,
+    {
+      bucketStartMs: number
+      blocks: IngestBlock[]
+      typedHuks: number
+      typingMs: number
+      switches: number
+    }
+  >()
+  const getBucket = (bucketStartMs: number) => {
+    let bucket = buckets.get(bucketStartMs)
+    if (bucket === undefined) {
+      bucket = {
+        bucketStartMs,
+        blocks: [],
+        typedHuks: 0,
+        typingMs: 0,
+        switches: 0,
+      }
+      buckets.set(bucketStartMs, bucket)
+    }
+    return bucket
+  }
+  for (const bucket of pending.buckets) {
+    const target = getBucket(bucket.bucketStartMs)
+    target.switches += bucket.switches
+    for (const block of bucket.blocks.slice(0, MAX_BLOCKS_PER_BUCKET)) {
+      target.blocks.push({
+        message: block.message,
+        blockIndex: block.blockIndex,
+        sessionId: block.sessionId,
+        runId: block.runId,
+        huks: block.huks,
+        minTop: block.minTop,
+        maxBottom: block.maxBottom,
+        exposedMs: block.exposedMs,
+        weightedActiveMs: block.weightedActiveMs,
+      })
+    }
+  }
+  for (const entry of typed) {
+    const target = getBucket(entry.bucketStartMs)
+    target.typedHuks += entry.typedHuks
+    target.typingMs += entry.typingMs
+  }
   return {
     batchId,
-    day: dayKeyOf(now),
-    slot: slotOf(now),
-    blocks: pending.blocks.map((block) => ({
-      key: block.key,
-      message: block.message,
-      sessionId: block.sessionId,
-      chars: block.chars,
-      progress: block.progress,
-      delta: block.delta,
-      activeMs: block.activeMs,
-      firstProgress: block.firstProgress,
-      project: projectOf(block.sessionId),
-    })),
-    produced: pending.produced.map((entry) => ({ message: entry.message, chars: entry.chars })),
-    typedChars,
-    activeTypingMs,
-
-    switches: pending.switches,
+    buckets: [...buckets.values()]
+      .toSorted((a, b) => a.bucketStartMs - b.bucketStartMs)
+      .slice(0, MAX_BUCKETS_PER_BATCH),
+    viewedSessions: pending.viewedSessions.slice(0, MAX_VIEWED_SESSIONS),
   }
+}
+
+/** 判断一批增量是否为空。 */
+export function isEmptyReading(pending: PendingReading, typed: readonly TypedSnapshot[]): boolean {
+  return pending.buckets.length === 0 && pending.viewedSessions.length === 0 && typed.length === 0
 }
 
 /** 上报器接口。 */
 export interface Uploader {
   start: () => void
   stop: () => void
-  /** 记一次输入净增长。 */
-  addTyped: (chars: number) => void
-  /** 立刻尝试上报，不等定时器。 */
+  /** 记一次输入新增的 huk 数。 */
+  addTyped: (huks: number) => void
   flush: () => Promise<void>
-  /** 页面即将卸载时的同步发送，不等待响应。 */
   flushSync: () => void
 }
 
 /** 上报器的依赖。 */
 export interface UploaderOptions {
-  /** 取出可以发送的增量。发送成功前不会从采样器移除。 */
   takePending: () => PendingReading
-  /** 确认这一批已经送达。 */
   commit: (taken: PendingReading) => void
-  /** 上报成功后的回调，参数是 Host 响应里的最新汇总。 */
-  onStats: (stats: unknown) => void
-  /** 上报失败时的回调，用于界面显示连接状态。 */
+  onStats: (stats: StatsResponse) => void
   onFailure: () => void
-  /** 发送请求的实现，测试可以注入。失败时抛 {@link UploadError}。 */
-  send: (body: IngestBody) => Promise<unknown>
-  /** 卸载时的兜底发送，返回是否被接受。默认用 sendBeacon。 */
+  send: (body: IngestBody) => Promise<StatsResponse>
   beacon?: (body: IngestBody) => boolean
-  /** 上报间隔，默认 10 秒。 */
   readonly intervalMs?: number
-  /** 当前时刻，默认取系统时间。 */
   readonly now?: () => Date
 }
 
 interface Inflight {
   readonly body: IngestBody
   readonly taken: PendingReading
-  readonly typed: number
-  readonly typedMs: number
+  readonly typed: readonly TypedSnapshot[]
+}
+
+interface OutgoingSelection {
+  readonly body: IngestBody
+  readonly taken: PendingReading
+  readonly typed: readonly TypedSnapshot[]
+}
+
+/**
+ * 按协议上限截出一批要发送的数据；没选中的增量留在待上报里，由下一批新 batchId 发送。
+ */
+function selectOutgoing(
+  takenAll: PendingReading,
+  typedAll: readonly TypedSnapshot[],
+  batchId: string,
+): OutgoingSelection | undefined {
+  if (isEmptyReading(takenAll, typedAll)) return undefined
+  const planned = buildBody(batchId, takenAll, typedAll)
+  if (planned.buckets.length === 0 && planned.viewedSessions.length === 0) return undefined
+  const allowed = new Set(planned.buckets.map((bucket) => bucket.bucketStartMs))
+  const taken: PendingReading = {
+    buckets: takenAll.buckets
+      .filter((bucket) => allowed.has(bucket.bucketStartMs))
+      .map((bucket) => ({ ...bucket, blocks: bucket.blocks.slice(0, MAX_BLOCKS_PER_BUCKET) })),
+    viewedSessions: planned.viewedSessions,
+  }
+  const typed = typedAll.filter((entry) => allowed.has(entry.bucketStartMs))
+  return { body: planned, taken, typed }
 }
 
 /**
@@ -174,22 +190,37 @@ interface Inflight {
  */
 export function createUploader(options: UploaderOptions): Uploader {
   const { beacon, intervalMs = 10_000 } = options
-  const now = options.now ?? (() => new Date())
-  let typedChars = 0
-  let typedMs = 0
+  const now = options.now ?? ((): Date => new Date())
+  const typedBuckets = new Map<number, TypedEntry>()
   let lastTypingTick: number | undefined
   let batchId = randomId()
   let inflight: Inflight | undefined
   let timer: ReturnType<typeof setInterval> | undefined
   let busy = false
 
-  // 结算必须幂等：beacon 可能在 fetch 还没返回时就把同一批发出去并结算，
-  // 随后 fetch 再结算一次就会把期间新攒的增量多扣一份。
+  const typedSnapshot = (): TypedSnapshot[] =>
+    [...typedBuckets.entries()].map(([bucketStartMs, entry]) => ({
+      bucketStartMs,
+      typedHuks: Math.floor(entry.typedHuks),
+      typingMs: Math.floor(entry.typingMs),
+    }))
+
+  const subtractTyped = (sent: readonly TypedSnapshot[]): void => {
+    for (const entry of sent) {
+      const current = typedBuckets.get(entry.bucketStartMs)
+      if (current === undefined) continue
+      current.typedHuks = Math.max(0, current.typedHuks - entry.typedHuks)
+      current.typingMs = Math.max(0, current.typingMs - entry.typingMs)
+      if (current.typedHuks < 1 && current.typingMs < 1) {
+        typedBuckets.delete(entry.bucketStartMs)
+      }
+    }
+  }
+
   const settle = (sent: Inflight): void => {
     if (inflight !== sent) return
     options.commit(sent.taken)
-    typedChars = Math.max(0, typedChars - sent.typed)
-    typedMs = Math.max(0, typedMs - sent.typedMs)
+    subtractTyped(sent.typed)
     batchId = randomId()
     inflight = undefined
   }
@@ -197,20 +228,19 @@ export function createUploader(options: UploaderOptions): Uploader {
   const flush = async (): Promise<void> => {
     if (busy) return
     if (inflight === undefined) {
-      const taken = options.takePending()
-      const typed = typedChars
-      if (isEmptyBatch(taken, typed)) return
-      // 请求体在这里冻结：重试原样重发，期间新增的数据留到下一批。
-      inflight = { body: buildBody(batchId, taken, typed, typedMs, now()), taken, typed, typedMs }
+      const selected = selectOutgoing(options.takePending(), typedSnapshot(), batchId)
+      if (selected === undefined) return
+      inflight = selected
     }
     const sent = inflight
     busy = true
     try {
       const stats = await options.send(sent.body)
+      if (inflight !== sent) return
       options.onStats(stats)
       settle(sent)
     } catch (error) {
-      // 4xx 说明这批数据本身不合法，重发永远不会成功；丢掉它，否则上报会永久卡在这里。
+      if (inflight !== sent) return
       if (error instanceof UploadError && error.status >= 400 && error.status < 500) settle(sent)
       options.onFailure()
     } finally {
@@ -220,21 +250,17 @@ export function createUploader(options: UploaderOptions): Uploader {
 
   const flushSync = (): void => {
     if (beacon === undefined) return
-    const taken = options.takePending()
-    const typed = typedChars
-    // 没有新内容时只补发在途冻结批次。
-    if (isEmptyBatch(taken, typed)) {
-      if (inflight === undefined) return
-      if (beacon(inflight.body)) settle(inflight)
+    if (inflight !== undefined) {
+      // 在途批次已经发送过同一份请求体，补发时必须原样重发并用它结算；
+      // 新产生的增量留在待上报里，下一批用新的 batchId 发送，避免命中幂等记录后被丢弃。
+      const sent = inflight
+      if (beacon(sent.body)) settle(sent)
       return
     }
-    // 读取器的待上报在确认前不会清零，因此新批已经包含冻结批次的内容；沿用同一个
-    // batchId 让 Host 去重，避免多个 beacon 乱序被当成新的回读。
-    const frozen = inflight?.body
-    const built = buildBody(frozen?.batchId ?? batchId, taken, typed, typedMs, now())
-    const body = frozen === undefined ? built : { ...built, day: frozen.day, slot: frozen.slot }
-    if (!beacon(body)) return
-    const sent: Inflight = { body, taken, typed, typedMs }
+    const selected = selectOutgoing(options.takePending(), typedSnapshot(), batchId)
+    if (selected === undefined) return
+    if (!beacon(selected.body)) return
+    const sent: Inflight = selected
     inflight = sent
     settle(sent)
   }
@@ -253,15 +279,20 @@ export function createUploader(options: UploaderOptions): Uploader {
       }
       flushSync()
     },
-    addTyped: (chars) => {
-      if (chars <= 0) return
-      typedChars += chars
-      // 一次按键就是一次修订，不能每条修订都记一个采样间隔；按时间片去重，
-      // 同一个 500ms 里无论改了几次只算一个活跃输入间隔。
-      const tick = Math.floor(now().getTime() / TYPED_EVENT_MS)
+    addTyped: (huks) => {
+      if (huks <= 0) return
+      const nowMs = now().getTime()
+      const bucketStartMs = bucketStartOf(nowMs)
+      let entry = typedBuckets.get(bucketStartMs)
+      if (entry === undefined) {
+        entry = { typedHuks: 0, typingMs: 0 }
+        typedBuckets.set(bucketStartMs, entry)
+      }
+      entry.typedHuks += huks
+      const tick = Math.floor(nowMs / TYPED_EVENT_MS)
       if (tick === lastTypingTick) return
       lastTypingTick = tick
-      typedMs += TYPED_EVENT_MS
+      entry.typingMs += TYPED_EVENT_MS
     },
     flush,
     flushSync,
