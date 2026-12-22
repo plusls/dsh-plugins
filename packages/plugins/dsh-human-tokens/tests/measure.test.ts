@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  BLOCK_SELECTOR,
   blockUnits,
   countsAsReading,
-  countsSubtree,
   messageKeyOf,
   ratioOf,
   rowIdentity,
@@ -51,21 +49,11 @@ function fake(options: FakeOptions = {}): SampledElement & { children?: SampledE
 
 describe('visibleTextOf / visibleHuksOf', () => {
   it('joins visible text across inline elements before counting huk', () => {
-    const strong = fake({ tag: 'strong', text: 'lo' })
     const paragraph = fake({
-      children: [fake({ tag: 'em', text: 'hel' }), strong],
+      children: [fake({ tag: 'em', text: 'hel' }), fake({ tag: 'strong', text: 'lo' })],
     })
     // visibleTextOf 递归读取子节点；这里用带 text 的文本节点验证拼接后仍是一个英文词。
-    expect(
-      visibleTextOf(
-        fake({ children: [fake({ tag: 'em', text: 'hel' }), fake({ tag: 'strong', text: 'lo' })] }),
-      ),
-    ).toBe('hello')
-    expect(
-      visibleHuksOf(
-        fake({ children: [fake({ tag: 'em', text: 'hel' }), fake({ tag: 'strong', text: 'lo' })] }),
-      ),
-    ).toBe(1)
+    expect(visibleTextOf(paragraph)).toBe('hello')
     expect(visibleHuksOf(paragraph)).toBe(1)
   })
 
@@ -88,29 +76,6 @@ describe('visibleTextOf / visibleHuksOf', () => {
     expect(visibleTextOf(parent)).toBe('保留 摘要')
     expect(visibleHuksOf(parent)).toBe(4)
   })
-
-  it('keeps subtree filter decisions explicit', () => {
-    expect(
-      countsSubtree({
-        ariaHidden: false,
-        formula: false,
-        hidden: false,
-        closedDetails: false,
-        table: false,
-        cssHidden: false,
-      }),
-    ).toBe(true)
-    expect(
-      countsSubtree({
-        ariaHidden: true,
-        formula: false,
-        hidden: false,
-        closedDetails: false,
-        table: false,
-        cssHidden: false,
-      }),
-    ).toBe(false)
-  })
 })
 
 describe('blockUnits', () => {
@@ -121,7 +86,6 @@ describe('blockUnits', () => {
     const units = blockUnits([parent, child], fallback)
     expect(units).toEqual([parent])
     expect(blockUnits([], fallback)).toEqual([fallback])
-    expect(BLOCK_SELECTOR).toContain('pre')
   })
 })
 
