@@ -5,6 +5,7 @@ import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-se
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import { sessionWorktreeFacts } from './checkout-facts.ts'
+import { workspaceDirectoryOf, type WorkspaceLike } from './ambient.ts'
 import type { CheckoutRecord } from '../shared/schema/storage.ts'
 import { sessionDirectoryFrom } from './session-directory.ts'
 import { hasOpenForgeWorktreeRequest } from './records.ts'
@@ -102,9 +103,21 @@ export async function runCheckoutBootstrap(deps: CheckoutBootstrapDeps): Promise
     const registry = deps.ctx.get('workspaceRegistry')
     const archivedSessionIds = new Set((registry?.archivedSessionIds ?? []).map(String))
     const typedSessionId = brandString<SessionId>(sessionId)
-    const workspace = registry
-      ?.list()
-      .find((candidate) => candidate.sessionIds.includes(typedSessionId))
+    const registryWorkspaces: readonly {
+      readonly workspace: WorkspaceLike
+      readonly directory: string
+    }[] =
+      registry === undefined
+        ? []
+        : registry.list().map((workspace) => ({
+            workspace,
+            directory: workspaceDirectoryOf(registry, workspace),
+          }))
+    const member = registry?.resolveBySession(typedSessionId)
+    const workspaceEntry =
+      member === undefined
+        ? undefined
+        : registryWorkspaces.find((entry) => entry.workspace.id === member.id)
     let canonical: string
     let allowMissingDirectory = false
     try {
@@ -134,15 +147,15 @@ export async function runCheckoutBootstrap(deps: CheckoutBootstrapDeps): Promise
       }
     }
     const worktreeCreated = worktree.created?.path === canonical ? worktree.created : undefined
-    const owningWorkspace =
-      workspace ??
-      registry
-        ?.list()
-        .filter((candidate) => pathWithinWorkspace(candidate.path, canonical))
-        .toSorted((left, right) => right.path.length - left.path.length)[0]
+    const owningEntry =
+      workspaceEntry ??
+      registryWorkspaces
+        .filter((entry) => pathWithinWorkspace(entry.directory, canonical))
+        .toSorted((left, right) => right.directory.length - left.directory.length)[0]
+    const owningWorkspace = owningEntry?.workspace
     const kind: 'local' | 'worktree' =
       worktreeCreated !== undefined ||
-      (owningWorkspace !== undefined && owningWorkspace.path !== canonical)
+      (owningEntry !== undefined && owningEntry.directory !== canonical)
         ? 'worktree'
         : 'local'
     // canonical 检查可能经历异步 I/O，创建前再读取一次归档状态。

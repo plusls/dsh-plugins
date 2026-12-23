@@ -21,6 +21,7 @@ import {
   type SessionControllerLike,
   type WorkspaceLike,
   type WorkspaceRegistryLike,
+  workspaceDirectoryOf,
 } from './ambient.ts'
 import { composeNativeAgentSetup, nativeAgentOptionsOf } from './native-session.ts'
 import { runCheckoutBootstrap } from './checkout-bootstrap.ts'
@@ -248,7 +249,11 @@ export class CheckoutManager {
 
   /** 新会话 header.cwd 落在项目 Workspace 路径以保持 DSH Workspace 归属，当前目录另行切到 Checkout 路径。 */
   sessionHeaderCwdForCheckout(checkout: CheckoutDraft): string {
-    return this.checkoutWorkspace(checkout)?.path ?? checkout.path
+    const workspace = this.checkoutWorkspace(checkout)
+    const registry = this.workspaces()
+    return workspace !== undefined && registry !== undefined
+      ? workspaceDirectoryOf(registry, workspace)
+      : checkout.path
   }
 
   /** 原生 fork 出来的普通 Session 继承源 Session 的 Checkout 归属。 */
@@ -298,11 +303,11 @@ export class CheckoutManager {
     if (target.kind === 'existing-checkout') {
       return { record: await this.requireUsableCheckout(target.checkoutId), created: false }
     }
-    const workspace = this.workspaces()
-      ?.list()
-      .find((candidate) => candidate.id === target.workspaceId)
-    if (workspace === undefined) throw new TypeError('unknown workspace ' + target.workspaceId)
-    const canonical = await canonicalExistingDirectory(workspace.path)
+    const registry = this.workspaces()
+    const workspace = registry?.list().find((candidate) => candidate.id === target.workspaceId)
+    if (registry === undefined || workspace === undefined)
+      throw new TypeError('unknown workspace ' + target.workspaceId)
+    const canonical = await canonicalExistingDirectory(workspaceDirectoryOf(registry, workspace))
     return {
       record: await this.buildCheckoutRecord({
         path: canonical,
@@ -386,7 +391,7 @@ export class CheckoutManager {
     }
   }
 
-  /** 每个 Checkout 必须归属已存在的 Workspace；路径匹配不到 Workspace 时按路径新建一个。 */
+  /** 每个 Checkout 必须归属已存在的 Workspace；显式归属直接采用，只有按路径解析时才匹配主目录或新建。 */
   private async resolveCheckoutWorkspace(
     path: string,
     requested: string | undefined,
@@ -398,20 +403,20 @@ export class CheckoutManager {
     if (requested !== undefined) {
       const workspace = registry.list().find((candidate) => candidate.id === requested)
       if (workspace === undefined) throw new TypeError('unknown workspace ' + requested)
-      if (!pathWithinWorkspace(workspace.path, path)) {
-        throw new TypeError('checkout path is outside workspace ' + requested + ': ' + path)
-      }
       return workspace.id
     }
     // resolveByPath 会对路径做 realpath，已回收的 Checkout 目录只能按路径前缀匹配已有 Workspace。
     const ancestor = allowMissingDirectory ? undefined : await registry.resolveByPath(path)
-    const matched =
-      ancestor ??
-      registry
-        .list()
-        .filter((candidate) => pathWithinWorkspace(candidate.path, path))
-        .toSorted((left, right) => right.path.length - left.path.length)[0]
-    if (matched !== undefined) return matched.id
+    if (ancestor !== undefined) return ancestor.id
+    const matched = registry
+      .list()
+      .map((workspace) => ({
+        workspace,
+        directory: workspaceDirectoryOf(registry, workspace),
+      }))
+      .filter((entry) => pathWithinWorkspace(entry.directory, path))
+      .toSorted((left, right) => right.directory.length - left.directory.length)[0]
+    if (matched !== undefined) return matched.workspace.id
     if (allowMissingDirectory) {
       throw new TypeError('no workspace contains missing checkout path ' + path)
     }
@@ -472,6 +477,11 @@ export class CheckoutManager {
       sessionController = controller
     }
     const projectWorkspace = this.checkoutWorkspace(checkout)
+    const registry = this.workspaces()
+    const projectWorkspaceDirectory =
+      projectWorkspace !== undefined && registry !== undefined
+        ? workspaceDirectoryOf(registry, projectWorkspace)
+        : undefined
     const workingDirectory = this.ctx.get('workingDirectory')
     const useProjectWorkspace = projectWorkspace !== undefined
     const directory = targetDirectory ?? checkout.path
@@ -494,7 +504,7 @@ export class CheckoutManager {
         actual = brandString<SessionId>(String(created.sessionId))
       } else {
         const { setup, resolvedPresetId } = await composeNativeAgentSetup(this.ctx, agentPreset)
-        const headerCwd = useProjectWorkspace ? projectWorkspace.path : directory
+        const headerCwd = projectWorkspaceDirectory ?? directory
         nativeHandle = await this.ctx.agents.create({
           sessionId,
           meta: {
@@ -508,7 +518,7 @@ export class CheckoutManager {
         actual = brandString<SessionId>(String(nativeHandle.agent.id))
       }
       if (actual === undefined) throw new TypeError('native Session was not created')
-      if (useProjectWorkspace && directory !== projectWorkspace.path) {
+      if (projectWorkspaceDirectory !== undefined && directory !== projectWorkspaceDirectory) {
         const agent = this.ctx.agents.get(actual)
         if (agent === undefined)
           throw new TypeError('native Session agent is unavailable: ' + actual)
@@ -671,10 +681,10 @@ export class CheckoutManager {
 
   /** 在项目 Workspace 下创建尚未绑定 Checkout 的原生 blank Session。 */
   async createPendingNativeSession(workspaceId: string): Promise<SessionId> {
-    const workspace = this.workspaces()
-      ?.list()
-      .find((candidate) => candidate.id === workspaceId)
-    if (workspace === undefined) throw new TypeError('unknown workspace ' + workspaceId)
+    const registry = this.workspaces()
+    const workspace = registry?.list().find((candidate) => candidate.id === workspaceId)
+    if (registry === undefined || workspace === undefined)
+      throw new TypeError('unknown workspace ' + workspaceId)
     const requestedId = brandString<SessionId>('session-' + randomUUID())
     const controller: unknown = this.ctx.get('sessionController')
     if (controller !== undefined && !isSessionControllerLike(controller)) {
@@ -688,7 +698,7 @@ export class CheckoutManager {
     const handle = await this.ctx.agents.create({
       sessionId: requestedId,
       meta: {
-        cwd: workspace.path,
+        cwd: workspaceDirectoryOf(registry, workspace),
         ...(resolvedPresetId === undefined ? {} : { agentPreset: resolvedPresetId }),
       },
       agentOptions: nativeAgentOptionsOf(this.ctx),
@@ -994,10 +1004,16 @@ export class CheckoutManager {
 
   /** 匹配路径所属 Workspace：同路径优先，其次路径包含关系中最长的祖先。 */
   private matchWorkspaceForPath(path: string): WorkspaceLike | undefined {
-    return this.workspaces()
-      ?.list()
-      .filter((candidate) => pathWithinWorkspace(candidate.path, path))
-      .toSorted((left, right) => right.path.length - left.path.length)[0]
+    const registry = this.workspaces()
+    if (registry === undefined) return undefined
+    return registry
+      .list()
+      .map((workspace) => ({
+        workspace,
+        directory: workspaceDirectoryOf(registry, workspace),
+      }))
+      .filter((entry) => pathWithinWorkspace(entry.directory, path))
+      .toSorted((left, right) => right.directory.length - left.directory.length)[0]?.workspace
   }
 
   private async finishDraftOnTurnStart(sessionId: string, session: Session): Promise<void> {
@@ -1057,22 +1073,25 @@ export class CheckoutManager {
         ? draft.target
         : this.deps.drafts.pendingCheckout(sessionId)
     let workspace: WorkspaceLike | undefined
-    if (nextCheckoutDraft !== undefined) {
-      workspace = registry
-        ?.list()
-        .find((candidate) => candidate.id === nextCheckoutDraft.workspaceId)
-    } else {
-      const member = registry?.list().find((candidate) => candidate.sessionIds.includes(sessionId))
-      workspace =
-        member !== undefined && pathWithinWorkspace(member.path, cwd)
-          ? member
-          : this.matchWorkspaceForPath(cwd)
+    let workspaceDirectory: string | undefined
+    if (registry !== undefined) {
+      if (nextCheckoutDraft !== undefined) {
+        workspace = registry
+          .list()
+          .find((candidate) => candidate.id === nextCheckoutDraft.workspaceId)
+      } else {
+        const member = registry.resolveBySession(brandString<SessionId>(sessionId))
+        workspace = member ?? this.matchWorkspaceForPath(cwd)
+      }
+      if (workspace !== undefined) {
+        workspaceDirectory = workspaceDirectoryOf(registry, workspace)
+      }
     }
     const workspaceId = nextCheckoutDraft?.workspaceId ?? workspace?.id
     const facts = sessionWorktreeFacts(events)
     const created = facts.created?.path === cwd ? facts.created : undefined
     const kind: 'local' | 'worktree' =
-      created !== undefined || (workspace !== undefined && cwd !== workspace.path)
+      created !== undefined || (workspaceDirectory !== undefined && cwd !== workspaceDirectory)
         ? 'worktree'
         : 'local'
     const record = await this.buildCheckoutRecord({

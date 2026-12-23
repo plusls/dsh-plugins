@@ -296,13 +296,13 @@ export class HubTurnDriver {
     this.host.emitAgentsChanged()
   }
 
-  private wake(): void {
+  wake(): void {
     if (this.host.isDisposed()) return
+    if (!this.host.inbox.hasPending) return
     if (this.phase.kind !== 'idle') {
       this.phase.wakeRequested = true
       return
     }
-    if (!this.host.inbox.hasPending) return
     const abort = new AbortController()
     this.setPhase({ kind: 'running', abort, wakeRequested: false })
     const done = Promise.withResolvers<void>()

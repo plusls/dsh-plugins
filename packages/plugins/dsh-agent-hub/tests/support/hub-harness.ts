@@ -25,7 +25,7 @@ import {
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { AskUserQuestionRequest } from '@deepseek-ai/dsh-user-questions'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
-import type { SessionActivity, WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import type { EnvironmentId, SessionActivity, WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
@@ -597,6 +597,7 @@ export class FakeConnection {
 
 export interface TestWorkspaceEntity {
   readonly id: string
+  readonly defaultEnvironmentId: EnvironmentId
   readonly path: string
   readonly title: string
   readonly sessionIds: SessionId[]
@@ -644,16 +645,23 @@ export function testWorkspaceRegistry(
   const unarchiveCalls: string[] = []
   const created: TestWorkspaceEntity[] = []
   const createdPaths: string[] = []
+  const environmentDirectories = new Map<string, string>()
   const makeEntity = (
     seed: TestWorkspaceSeed,
     fallbackId: string,
     onAttach: ((sessionId: SessionId) => void | Promise<void>) | undefined,
   ): TestWorkspaceEntity => {
+    const id = seed.id ?? fallbackId
+    const defaultEnvironmentId = brandString<EnvironmentId>('environment-' + id)
+    environmentDirectories.set(String(defaultEnvironmentId), seed.path)
     const workspace: TestWorkspaceEntity = {
-      id: seed.id ?? fallbackId,
+      id,
+      defaultEnvironmentId,
       path: seed.path,
       title: seed.title ?? seed.path,
-      sessionIds: [...(seed.sessionIds ?? [])].map((id) => brandString<SessionId>(String(id))),
+      sessionIds: [...(seed.sessionIds ?? [])].map((sessionId) =>
+        brandString<SessionId>(String(sessionId)),
+      ),
       attachSession: async (sessionId: SessionId) => {
         if (!workspace.sessionIds.includes(sessionId)) workspace.sessionIds.push(sessionId)
         await onAttach?.(sessionId)
@@ -684,6 +692,15 @@ export function testWorkspaceRegistry(
     get: (id: string) => workspaces.find((workspace) => workspace.id === id),
     list: () => workspaces,
     resolveByPath: async (path) => workspaces.find((workspace) => workspace.path === path),
+    resolveBySession: (sessionId: SessionId) =>
+      workspaces.find((workspace) => workspace.sessionIds.includes(sessionId)),
+    environments: {
+      mainDirectory: (id) => {
+        const directory = environmentDirectories.get(String(id))
+        if (directory === undefined) throw new Error('unknown environment ' + String(id))
+        return directory
+      },
+    },
     create: async (path) => {
       const error = options.createError?.(path)
       if (error !== undefined) throw new Error(error)
@@ -749,12 +766,20 @@ class TestWorkspaceRegistryService extends Service implements WorkspaceRegistryL
     return this.inner.resolveByPath(path)
   }
 
+  resolveBySession(sessionId: SessionId): WorkspaceLike | undefined {
+    return this.inner.resolveBySession(sessionId)
+  }
+
   create(path: string): Promise<WorkspaceLike> {
     return this.inner.create(path)
   }
 
   get(id: string): WorkspaceLike | undefined {
     return this.inner.get?.(brandString<WorkspaceId>(id))
+  }
+
+  get environments(): WorkspaceRegistryLike['environments'] {
+    return this.inner.environments
   }
 }
 
@@ -830,17 +855,18 @@ export function provideSessionController(
         const existing = ctx.agents.get(sessionId)
         if (existing !== undefined) return { sessionId: existing.session.header.id }
       }
+      const registry = ctx.get('workspaceRegistry')
       const workspace =
         request.workspaceId === undefined
           ? undefined
-          : ctx
-              .get('workspaceRegistry')
-              ?.list()
-              .find((candidate) => String(candidate.id) === request.workspaceId)
+          : registry?.list().find((candidate) => String(candidate.id) === request.workspaceId)
       const cwd =
         request.workspaceId === undefined
           ? request.cwd
-          : (options.workspacePaths?.[request.workspaceId] ?? workspace?.path ?? request.cwd)
+          : (options.workspacePaths?.[request.workspaceId] ??
+            (registry !== undefined && workspace !== undefined
+              ? registry.environments.mainDirectory(workspace.defaultEnvironmentId)
+              : request.cwd))
       if (cwd === undefined) throw new Error('expected cwd or workspaceId')
       const error = options.createError?.()
       if (error !== undefined) throw new Error(error)
@@ -1076,7 +1102,9 @@ export async function createCheckoutFixture(
   if (options.workspaceId !== undefined) {
     workspace = registry.get?.(brandString<WorkspaceId>(options.workspaceId))
     if (workspace === undefined) throw new TypeError('unknown workspace ' + options.workspaceId)
-    if (!inside(workspace.path, options.path)) {
+    if (
+      !inside(registry.environments.mainDirectory(workspace.defaultEnvironmentId), options.path)
+    ) {
       throw new TypeError(
         'checkout path is outside workspace ' + options.workspaceId + ': ' + options.path,
       )
@@ -1086,8 +1114,12 @@ export async function createCheckoutFixture(
       (await registry.resolveByPath(options.path)) ??
       registry
         .list()
-        .filter((candidate) => inside(candidate.path, options.path))
-        .toSorted((left, right) => right.path.length - left.path.length)[0] ??
+        .map((candidate) => ({
+          workspace: candidate,
+          directory: registry.environments.mainDirectory(candidate.defaultEnvironmentId),
+        }))
+        .filter((entry) => inside(entry.directory, options.path))
+        .toSorted((left, right) => right.directory.length - left.directory.length)[0]?.workspace ??
       (await registry.create(options.path))
   }
   const sessionId = brandString<SessionId>('native-fixture-' + Math.random().toString(36).slice(2))

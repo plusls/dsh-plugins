@@ -50,18 +50,23 @@ describe.skipIf(!live)('live Claude Code plugin', () => {
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(JsonlSessionPersistence, { root })
     await ctx.plugin(AgentLoop)
-    const workspaces = [
-      {
-        id: 'workspace-live',
-        path: root,
-        title: 'live',
+    const environmentDirectories = new Map<string, string>()
+    const makeWorkspace = (id: string, path: string) => {
+      const defaultEnvironmentId = 'environment-' + id
+      environmentDirectories.set(defaultEnvironmentId, path)
+      const workspace = {
+        id,
+        defaultEnvironmentId,
+        path,
+        title: id === 'workspace-live' ? 'live' : path,
         sessionIds: [] as string[],
         attachSession: async (sessionId: string) => {
-          if (!workspaces[0]!.sessionIds.includes(sessionId))
-            workspaces[0]!.sessionIds.push(sessionId)
+          if (!workspace.sessionIds.includes(sessionId)) workspace.sessionIds.push(sessionId)
         },
-      },
-    ]
+      }
+      return workspace
+    }
+    const workspaces = [makeWorkspace('workspace-live', root)]
     ctx.provide('workspaceRegistry', {
       archivedSessionIds: [] as string[],
       archiveSession: async () => {},
@@ -69,14 +74,17 @@ describe.skipIf(!live)('live Claude Code plugin', () => {
       list: () => workspaces,
       resolveByPath: async (path: string) =>
         workspaces.find((workspace) => workspace.path === path),
+      resolveBySession: (sessionId: string) =>
+        workspaces.find((workspace) => workspace.sessionIds.includes(sessionId)),
+      environments: {
+        mainDirectory: (id: string) => {
+          const directory = environmentDirectories.get(id)
+          if (directory === undefined) throw new Error('unknown environment ' + id)
+          return directory
+        },
+      },
       create: async (path: string) => {
-        const workspace = {
-          id: 'workspace-live-' + String(workspaces.length),
-          path,
-          title: path,
-          sessionIds: [] as string[],
-          attachSession: async () => {},
-        }
+        const workspace = makeWorkspace('workspace-live-' + String(workspaces.length), path)
         workspaces.push(workspace)
         return workspace
       },

@@ -34,6 +34,47 @@ import { createCheckoutFixture } from './support/hub-harness.ts'
 afterEach(cleanupRoots)
 
 describe('agent hub: agent hub 会话生命周期', () => {
+  it('ignores an empty wake during maintenance for a later injected message', async () => {
+    const root = await workspaceDir()
+    const cwd = await workspaceDir()
+    const adapter = new FakeAdapter()
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'ok')
+    }
+    const { ctx } = await mount(root, adapter)
+    try {
+      const checkout = await createCheckoutFixture(ctx, { path: cwd })
+      const summary = await ctx.agentHub.startAgent({
+        message: 'start',
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        target: { kind: 'checkout', checkoutId: checkout.id },
+      })
+      const agent = liveAgent(ctx, summary.sessionId)
+      await agent.whenIdle()
+      const turnCount = agent.session
+        .snapshotEvents()
+        .filter((event) => event.type === 'turn/start').length
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const maintenance = agent.runMaintenance(async () => {
+        started.resolve()
+        await release.promise
+      })
+      await started.promise
+      agent.wake()
+      agent.inject(userMessage('context'))
+      release.resolve()
+      await maintenance
+      await nextTick()
+      expect(agent.status).toBe('idle')
+      expect(
+        agent.session.snapshotEvents().filter((event) => event.type === 'turn/start'),
+      ).toHaveLength(turnCount)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('exposes adapter type metadata from SQLite for timeline renderer lookup', async () => {
     const root = await workspaceDir()
     const adapter = new FakeAdapter('fake-id', 'fake-type')
@@ -859,7 +900,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
     })
   })
 
-  it('restores stored hub session data through createFromData restore mode', async () => {
+  it('rejects createFromData and restores stored hub session data through resume', async () => {
     const root = await workspaceDir()
     const cwd = await workspaceDir()
     const first = await mount(root, new FakeAdapter())
@@ -883,7 +924,7 @@ describe('agent hub: agent hub 会话生命周期', () => {
       const rejected = await second.ctx.sessionData.open(brandString<SessionId>(sessionId), {
         mode: 'write',
       })
-      await expect(second.ctx.agents.createFromData(rejected, { mode: 'create' })).rejects.toThrow(
+      await expect(second.ctx.agents.createFromData(rejected)).rejects.toThrow(
         /must fork through hub_start_agent/,
       )
       // 拒绝交接时必须关闭 data，原句柄不能再写入。
@@ -896,10 +937,9 @@ describe('agent hub: agent hub 会话生命周期', () => {
         },
       ])
       await expect(rejected.flush()).rejects.toThrow()
-      const data = await second.ctx.sessionData.open(brandString<SessionId>(sessionId), {
-        mode: 'write',
+      const handle = await second.ctx.agents.resume({
+        resumeSessionId: brandString<SessionId>(sessionId),
       })
-      const handle = await second.ctx.agents.createFromData(data, { mode: 'restore' })
       expect(handle.agent.session.header.id).toBe(sessionId)
       const events = recordEvents(second.ctx)
       handle.agent.followup(userMessage('restored prompt'))
@@ -914,26 +954,6 @@ describe('agent hub: agent hub 会话生命周期', () => {
     } finally {
       await second.ctx.fiber.dispose()
     }
-  })
-
-  it('closes data when createFromData restore validation fails', async () => {
-    const root = await workspaceDir()
-    await withCtx(await mount(root, new FakeAdapter()), async (ctx) => {
-      const id = brandString<SessionId>('hub-unrecorded-restore')
-      const data = await ctx.sessionData.create(id, { cwd: root })
-      await expect(ctx.agents.createFromData(data, { mode: 'restore' })).rejects.toThrow(
-        /Agent Hub session data has no session record/,
-      )
-      data.append([
-        {
-          seq: SessionSeq(999),
-          time: Date.now(),
-          type: 'session/title',
-          data: { title: 'closed', messageSeqs: [], source: { kind: 'user' } },
-        },
-      ])
-      await expect(data.flush()).rejects.toThrow()
-    })
   })
 
   it('cold-restores a blank origin-new adapter session with create origin and requires resume after a step', async () => {
@@ -1043,7 +1063,8 @@ describe('agent hub: agent hub 会话生命周期', () => {
         },
         { prepend: true },
       )
-      const handle = await second.ctx.agents.createFromData(data, { mode: 'restore' })
+      await data.close()
+      const handle = await second.ctx.agents.resume({ resumeSessionId: id })
       expect(announcedPermission).toEqual({
         preset: 'danger-full-access',
         sandbox: 'danger-full-access',
@@ -1364,8 +1385,8 @@ describe('agent hub: agent hub 会话生命周期', () => {
       )
 
       const createdData = await ctx.sessionData.create(reserved, { cwd })
-      await expect(ctx.agents.createFromData(createdData, { mode: 'create' })).rejects.toThrow(
-        /Agent Hub session data has no session record/,
+      await expect(ctx.agents.createFromData(createdData)).rejects.toThrow(
+        /must fork through hub_start_agent/,
       )
       createdData.append([
         {

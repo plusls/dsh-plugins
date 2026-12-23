@@ -948,6 +948,10 @@ export class HubAgent implements Agent {
     this.send(message, 'next-turn', true)
   }
 
+  wake(): void {
+    this.turnDriver.wake()
+  }
+
   canSteer(): boolean {
     return this.adapterInfo.capabilities.steer
   }

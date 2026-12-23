@@ -8,7 +8,7 @@ import { HiddenTab, type HiddenPluginsFace } from './HiddenTab.tsx'
 import { en, zh, type HiddenLocaleKey } from './locales.ts'
 
 /** 浏览器插件依赖的服务。 */
-export const inject = ['slots', 'locale', 'remote', 'remote.pluginManager']
+export const inject = ['slots', 'locale', 'remote', 'remote:pluginManager']
 /** 界面文案命名空间。 */
 const NS = 'dsh-hidden-plugins'
 

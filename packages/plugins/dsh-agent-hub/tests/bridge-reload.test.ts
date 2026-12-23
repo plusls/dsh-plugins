@@ -21,12 +21,21 @@ interface ResumeOptions {
 }
 
 interface SessionDataLike {
-  readonly header: { readonly id: string }
+  readonly header: {
+    readonly id: string
+    readonly origin?: string
+    readonly parentSession?: string
+  }
 }
 
 class FakeWorkspaceRegistry implements WorkspaceRegistryLike {
   archivedSessionIds: SessionId[] = []
   calls: string[] = []
+  readonly environments = {
+    mainDirectory: (): string => {
+      throw new Error('unused')
+    },
+  }
 
   async archiveSession(
     sessionId: SessionId,
@@ -42,6 +51,10 @@ class FakeWorkspaceRegistry implements WorkspaceRegistryLike {
   }
 
   async resolveByPath(): Promise<undefined> {
+    return undefined
+  }
+
+  resolveBySession(): undefined {
     return undefined
   }
 
@@ -77,6 +90,14 @@ class FakeSessionController {
   }): Promise<{ readonly sessionId: SessionId }> {
     this.calls.push('fork:' + String(request.sessionId))
     return { sessionId: brandString<SessionId>('forked-' + String(request.sessionId)) }
+  }
+
+  async forkSession(
+    sessionId: SessionId,
+    _plan: unknown,
+  ): Promise<{ readonly sessionId: SessionId }> {
+    this.calls.push('forkSession:' + String(sessionId))
+    return { sessionId: brandString<SessionId>('forked-' + String(sessionId)) }
   }
 }
 
@@ -242,6 +263,16 @@ describe('agent hub: 插件重载后的方法桥接', () => {
     })
     const data: SessionDataLike = { header: { id: 'session-native' } }
     await expect(registry.createFromData(data)).resolves.toBe('session-native')
+    await expect(
+      registry.createFromData({
+        header: { id: 'session-side', origin: 'side', parentSession: 'hub-source' },
+      }),
+    ).rejects.toThrow(/fresh createFromData/)
+    await expect(
+      registry.createFromData({
+        header: { id: 'session-rewind', origin: 'rewind', parentSession: 'hub-source' },
+      }),
+    ).resolves.toBe('session-rewind')
     await expect(registry.create({ sessionId: 'session-created' })).resolves.toBe('session-created')
 
     fresh()
@@ -252,6 +283,7 @@ describe('agent hub: 插件重载后的方法桥接', () => {
     )
     expect(service.calls).toEqual([
       'createFromData:session-native',
+      'createFromData:session-rewind',
       'create:session-created',
       'createFromData:session-after',
     ])
@@ -294,12 +326,39 @@ describe('agent hub: 插件重载后的方法桥接', () => {
     fresh()
     stale()
     expect(Object.hasOwn(service, 'fork')).toBe(false)
+    expect(Object.hasOwn(service, 'forkSession')).toBe(false)
     await expect(
       controller.fork({ sessionId: brandString<SessionId>('session-after') }),
     ).resolves.toEqual({
       sessionId: brandString<SessionId>('forked-session-after'),
     })
     expect(bindings).toEqual(['session-native->forked-session-native'])
+  })
+
+  it('session fork bridge temporarily bans host forkSession for adapter sessions and restores the method', async () => {
+    const service = new FakeSessionController()
+    const ctx = new Context()
+    ctx.provide('sessionController', service)
+    const restore = installSessionForkBridge(ctx, {
+      forkHubSession: async () => {
+        throw new Error('unexpected hub fork')
+      },
+      bindForkedSession: async () => {},
+      isAdapterSession: (sessionId) => sessionId.startsWith('hub-'),
+    })
+    const controller = sessionControllerOf(ctx)
+    try {
+      await expect(
+        controller.forkSession(brandString<SessionId>('hub-adapter'), () => undefined),
+      ).rejects.toThrow(/do not support host side conversations yet/)
+      await expect(
+        controller.forkSession(brandString<SessionId>('session-native'), () => undefined),
+      ).resolves.toEqual({ sessionId: brandString<SessionId>('forked-session-native') })
+      expect(service.calls).toEqual(['forkSession:session-native'])
+    } finally {
+      restore()
+    }
+    expect(Object.hasOwn(service, 'forkSession')).toBe(false)
   })
 
   it('prompt bridge forwards the caller invocation this and principal for native prompts', async () => {

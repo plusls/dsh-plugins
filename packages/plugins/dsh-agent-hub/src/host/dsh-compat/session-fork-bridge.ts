@@ -12,11 +12,20 @@ export interface SessionForkRouter {
 
 interface ForkableController {
   fork?: unknown
+  forkSession?: unknown
 }
 
 type SessionForkMethod = (request: SessionForkRequestLike) => Promise<SessionForkValueLike>
+type SessionForkSessionMethod = (
+  sessionId: SessionForkRequestLike['sessionId'],
+  plan: unknown,
+) => Promise<SessionForkValueLike>
 
 function isSessionForkMethod(value: unknown): value is SessionForkMethod {
+  return typeof value === 'function'
+}
+
+function isSessionForkSessionMethod(value: unknown): value is SessionForkSessionMethod {
   return typeof value === 'function'
 }
 
@@ -24,14 +33,38 @@ export function installSessionForkBridge(ctx: Context, router: SessionForkRouter
   const controller: unknown = ctx.get('sessionController')
   if (typeof controller !== 'object' || controller === null) return () => {}
   const originalFork = methodOf(controller, 'fork')
-  if (!isSessionForkMethod(originalFork)) return () => {}
-  const target = controller as ForkableController
-  const fork = async (request: SessionForkRequestLike): Promise<SessionForkValueLike> => {
-    const sourceId = String(request.sessionId)
-    if (router.isAdapterSession(sourceId)) return await router.forkHubSession(request)
-    const value = await originalFork.call(controller, request)
-    await router.bindForkedSession(sourceId, String(value.sessionId))
-    return value
+  const originalForkSession = methodOf(controller, 'forkSession')
+  if (!isSessionForkMethod(originalFork) && !isSessionForkSessionMethod(originalForkSession)) {
+    return () => {}
   }
-  return replaceInstanceMethod(target, 'fork', fork)
+  const target = controller as ForkableController
+  const restores: (() => void)[] = []
+  if (isSessionForkMethod(originalFork)) {
+    const fork = async (request: SessionForkRequestLike): Promise<SessionForkValueLike> => {
+      const sourceId = String(request.sessionId)
+      if (router.isAdapterSession(sourceId)) return await router.forkHubSession(request)
+      const value = await originalFork.call(controller, request)
+      await router.bindForkedSession(sourceId, String(value.sessionId))
+      return value
+    }
+    restores.push(replaceInstanceMethod(target, 'fork', fork))
+  }
+  if (isSessionForkSessionMethod(originalForkSession)) {
+    const forkSession = async function (
+      this: unknown,
+      sessionId: SessionForkRequestLike['sessionId'],
+      plan: unknown,
+    ): Promise<SessionForkValueLike> {
+      if (router.isAdapterSession(String(sessionId))) {
+        throw new Error(
+          'Agent Hub Sessions do not support host side conversations yet; fork them through hub_start_agent',
+        )
+      }
+      return await originalForkSession.call(this, sessionId, plan)
+    }
+    restores.push(replaceInstanceMethod(target, 'forkSession', forkSession))
+  }
+  return () => {
+    for (const restore of restores.toReversed()) restore()
+  }
 }

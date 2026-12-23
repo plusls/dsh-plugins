@@ -526,7 +526,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
         events.some((event) => event.type === 'assistant/message' && eventText(event) === 'ok'),
       ).toBe(true)
       expect(
-        pluginRecords(events, 'plugin:client-ui-forge/worktree').some(
+        pluginRecords(events, 'plugin:worktree/request').some(
           (record) =>
             typeof record.data === 'object' &&
             record.data !== null &&
