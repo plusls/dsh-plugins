@@ -1,7 +1,7 @@
 {
   "name": "@plusls/dsh-human-tokens",
   "description": "统计人类实际看过的 AI 文字 huk、自己输入的 huk、阅读活跃时间与重复阅读，显示在侧边栏。",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/plusls/dsh-plugins.git",
