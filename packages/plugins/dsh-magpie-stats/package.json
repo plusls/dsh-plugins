@@ -1,7 +1,7 @@
 {
   "name": "@plusls/dsh-magpie-stats",
   "description": "在会话统计栏只显示 Magpie 今日总 token 消耗（含缓存读写），点击查看订阅额度已用比例、重置时间、近 7 天（可切换到 30 天）的总用量与各 provider 每日图表。",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/plusls/dsh-plugins.git",
