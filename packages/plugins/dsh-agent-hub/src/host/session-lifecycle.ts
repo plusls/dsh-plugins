@@ -6,7 +6,6 @@ import type {
   AgentHandle,
   AgentOptions,
   AgentSetup,
-  CreateAgentFromDataOptions,
   ResumeAgentOptions,
 } from '@deepseek-ai/dsh-agent'
 import {
@@ -89,7 +88,6 @@ interface RestoreMessages {
 interface RestoreParams {
   readonly sessionId: SessionId
   readonly events: readonly SessionEvent[]
-  readonly data?: SessionData | undefined
   readonly agentOptions?: AgentOptions | undefined
   readonly setup?: AgentSetup | undefined
   readonly signal?: AbortSignal | undefined
@@ -526,9 +524,6 @@ export class SessionLifecycle {
   /** DSH 原生 fork 命中 Hub Session：按 adapter fork 能力创建同 Checkout 的子 Hub Session。 */
   async forkFromNativeSession(request: SessionForkRequestLike): Promise<SessionForkValueLike> {
     const sourceId = request.sessionId
-    if (request.origin !== undefined && request.origin !== 'side') {
-      throw new TypeError('origin must be "side"')
-    }
     if (
       request.atSeq !== undefined &&
       (!Number.isSafeInteger(request.atSeq) || request.atSeq < 0)
@@ -577,9 +572,6 @@ export class SessionLifecycle {
         meta: {
           cwd: headerCwd,
           ...(presetId === undefined ? {} : { agentPreset: presetId }),
-          ...(request.origin === 'side'
-            ? { origin: 'side' as const, parentSession: sourceId }
-            : {}),
         },
       })
       const revertMessageIds = revertableMessageIdsThrough(events, boundary)
@@ -794,40 +786,9 @@ export class SessionLifecycle {
     }
   }
 
-  async createFromData(
-    data: SessionData,
-    options: CreateAgentFromDataOptions,
-  ): Promise<AgentHandle> {
-    let childId: string
-    let events: readonly SessionEvent[]
-    let target: RestoreTarget
-    const messages: RestoreMessages = {
-      missingRecord: 'Agent Hub session data has no session record',
-      missingSelection: 'Agent Hub session has no recorded model selection',
-    }
-    try {
-      events = await data.readEvents()
-      childId = String(data.header.id)
-      target = await this.validateRestoreTarget(childId, events, messages)
-      if (options.mode !== 'restore') {
-        throw new Error('Agent Hub Sessions must fork through hub_start_agent with fork=true')
-      }
-    } catch (error: unknown) {
-      await data.close().catch(() => undefined)
-      throw error
-    }
-    return await this.restoreSession(
-      {
-        sessionId: data.header.id,
-        events,
-        data,
-        agentOptions: options.agentOptions,
-        setup: options.setup,
-        signal: options.signal,
-        messages,
-      },
-      target,
-    )
+  async createFromData(data: SessionData): Promise<AgentHandle> {
+    await data.close().catch(() => undefined)
+    throw new Error('Agent Hub Sessions must fork through hub_start_agent with fork=true')
   }
 
   private async restoreSessionValidated(
@@ -838,7 +799,6 @@ export class SessionLifecycle {
       mode: 'resume',
       launchOrigin: target.launchOrigin,
       checkoutId: target.checkout.id,
-      ...(params.data === undefined ? {} : { data: params.data }),
       sessionId: params.sessionId,
       adapter: target.entry.adapter,
       adapterInfo: target.entry.info,
@@ -882,13 +842,12 @@ export class SessionLifecycle {
     return { entry, checkout, launchOrigin }
   }
 
-  private async restoreSession(
-    params: RestoreParams,
-    validated?: RestoreTarget,
-  ): Promise<AgentHandle> {
-    const target =
-      validated ??
-      (await this.validateRestoreTarget(params.sessionId, params.events, params.messages))
+  private async restoreSession(params: RestoreParams): Promise<AgentHandle> {
+    const target = await this.validateRestoreTarget(
+      params.sessionId,
+      params.events,
+      params.messages,
+    )
     return await this.restoreSessionValidated(params, target)
   }
 }

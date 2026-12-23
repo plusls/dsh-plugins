@@ -34,7 +34,8 @@ export type { TimelineViewEntry }
 export type { ExternalToolCall, ExternalToolResult, ExternalToolView }
 export { TIMELINE_RECORD }
 
-const FORGE_WORKTREE_RECORD = 'plugin:client-ui-forge/worktree'
+const WORKTREE_REQUEST_RECORD = 'plugin:worktree/request'
+const EARLIER_WORKTREE_REQUEST_RECORD = 'plugin:client-ui-forge/worktree'
 const WORKTREE_CREATED_RECORD = 'plugin:worktree/created'
 
 const createdWorktreeSchema = z
@@ -91,6 +92,7 @@ type ForgeWorktreeRecordPayload =
 declare module '@deepseek-ai/dsh-session/types' {
   interface PluginRecordMap {
     'plugin:agent-hub/timeline': TimelineRecord
+    'plugin:worktree/request': ForgeWorktreeRecordPayload
     'plugin:client-ui-forge/worktree': ForgeWorktreeRecordPayload
   }
 }
@@ -317,7 +319,12 @@ export function openForgeWorktreeRequestOf(
       if (createdWorktreeSchema.safeParse(record.data).success) created = true
       continue
     }
-    if (record?.type !== FORGE_WORKTREE_RECORD) continue
+    if (
+      record?.type !== WORKTREE_REQUEST_RECORD &&
+      record?.type !== EARLIER_WORKTREE_REQUEST_RECORD
+    ) {
+      continue
+    }
     const parsed = forgeWorktreeRecordSchema.safeParse(record.data)
     if (!parsed.success) continue
     const data = parsed.data
@@ -352,7 +359,7 @@ export function appendForgeWorktreeRequest(
   session: Session,
   request: PendingForgeWorktreeRequest,
 ): void {
-  appendPluginRecord(session, FORGE_WORKTREE_RECORD, request)
+  appendPluginRecord(session, WORKTREE_REQUEST_RECORD, request)
 }
 
 /** 按稳定身份折叠 append-only timeline record；view.seq/time 指向该身份最新记录。 */

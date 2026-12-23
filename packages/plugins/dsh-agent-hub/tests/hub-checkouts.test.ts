@@ -480,6 +480,68 @@ describe('agent hub: agent hub Checkout 与工作区', () => {
     })
   })
 
+  it('keeps an accounted session checkout in its workspace after the workspace main directory changes', async () => {
+    const root = await workspaceDir()
+    const oldDir = await workspaceDir()
+    const moved = await workspaceDir()
+    const id = 'native-workspace-relocated'
+    const workspaceRegistry = testWorkspaceRegistry({
+      workspaces: [
+        { id: 'workspace-a', path: moved, title: 'A', sessionIds: [id] },
+        { id: 'workspace-b', path: oldDir, title: 'B' },
+      ],
+    })
+    const mounted = await mount(root, undefined, {
+      workspaceRegistry,
+      prepare: async (prepareCtx) => {
+        await createStoredSession(prepareCtx, id, { cwd: oldDir })
+      },
+    })
+    try {
+      const state = await mounted.ctx.agentHub.describe()
+      expect(state.checkouts).toHaveLength(1)
+      expect(state.checkouts[0]).toMatchObject({
+        path: oldDir,
+        workspaceId: 'workspace-a',
+        sessionIds: [id],
+      })
+    } finally {
+      await mounted.ctx.fiber.dispose()
+    }
+  })
+
+  it('binds a native checkout to the accounting workspace when cwd is outside its main directory', async () => {
+    const root = await workspaceDir()
+    const oldDir = await workspaceDir()
+    const moved = await workspaceDir()
+    const sessionId = brandString<SessionId>('native-accounted-away')
+    const workspaceRegistry = testWorkspaceRegistry({
+      workspaces: [
+        { id: 'workspace-a', path: moved, title: 'A' },
+        { id: 'workspace-b', path: oldDir, title: 'B' },
+      ],
+    })
+    await withCtx(await mount(root, undefined, { workspaceRegistry }), async (ctx) => {
+      const handle = await ctx.agents.create({ sessionId, meta: { cwd: oldDir } })
+      try {
+        const workspace = workspaceRegistry.get('workspace-a')
+        if (workspace === undefined) throw new Error('missing workspace-a')
+        await workspace.attachSession(sessionId)
+        handle.agent.session.append('turn/start', { turn: 1 })
+        await waitFor(
+          () => ctx.agentHub.listCheckouts().length === 1,
+          'accounted workspace checkout creation',
+        )
+        expect(ctx.agentHub.listCheckouts()[0]).toMatchObject({
+          path: oldDir,
+          workspaceId: 'workspace-a',
+        })
+      } finally {
+        await handle.dispose()
+      }
+    })
+  })
+
   it.each([
     ['unstarted', false],
     ['archived unstarted', true],

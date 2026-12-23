@@ -24,7 +24,7 @@ import type {
 } from '../shared/contract.ts'
 import type { AgentHubService as AgentHubServiceContract } from './public-service.ts'
 import { readSharedSkill } from './shared-skill.ts'
-import { isFileUploadsLike, type WorkspaceRegistryLike } from './ambient.ts'
+import { isFileUploadsLike, workspaceDirectoryOf, type WorkspaceRegistryLike } from './ambient.ts'
 import {
   installHostAdapterCommandFilter,
   installRegistryBridge,
@@ -260,7 +260,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     bufferedTurnStarts.length = 0
     this.restorePatches = installRegistryBridge(this.host.ctx, {
       resume: async (options) => await lifecycle.resumeFromRegistry(options),
-      createFromData: async (data, options) => await lifecycle.createFromData(data, options),
+      createFromData: async (data) => await lifecycle.createFromData(data),
       isAdapterSession,
     })
     this.host.ctx.effect(
@@ -522,11 +522,11 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
   ): import('../shared/schema/hub.ts').HubTargetLocation {
     if (target.kind === 'existing-checkout')
       return { kind: 'checkout', checkoutId: target.checkoutId }
-    const workspace = this.workspaces()
-      ?.list()
-      .find((candidate) => candidate.id === target.workspaceId)
-    if (workspace === undefined) throw new TypeError('unknown workspace ' + target.workspaceId)
-    return { kind: 'new-checkout', cwd: workspace.path }
+    const registry = this.workspaces()
+    const workspace = registry?.list().find((candidate) => candidate.id === target.workspaceId)
+    if (registry === undefined || workspace === undefined)
+      throw new TypeError('unknown workspace ' + target.workspaceId)
+    return { kind: 'new-checkout', cwd: workspaceDirectoryOf(registry, workspace) }
   }
 
   private async describeAdapterDraftCatalog(
@@ -797,6 +797,16 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
 
   async describe(): Promise<HubStateView> {
     const relations = this.requireRelations()
+    const registry = this.workspaces()
+    const workspaces =
+      registry === undefined
+        ? []
+        : registry.list().map((workspace) => ({
+            id: workspace.id,
+            path: workspaceDirectoryOf(registry, workspace),
+            title: workspace.title,
+            sessionIds: workspace.sessionIds.map(String),
+          }))
     const sessionAdapters = new Map<string, import('../shared/schema/hub.ts').HubSessionAdapter>()
     for (const entry of relations.listAdapterSessions()) sessionAdapters.set(entry.sessionId, entry)
     for (const entry of this.publisher?.listUnboundAdapterSessions() ?? [])
@@ -812,12 +822,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
         ...record,
         sessionIds: relations.sessionIdsOfCheckout(record.id),
       })),
-      workspaces: (this.workspaces()?.list() ?? []).map((workspace) => ({
-        id: workspace.id,
-        path: workspace.path,
-        title: workspace.title,
-        sessionIds: workspace.sessionIds.map(String),
-      })),
+      workspaces,
       drafts: this.checkouts?.listDrafts() ?? [],
     }
   }

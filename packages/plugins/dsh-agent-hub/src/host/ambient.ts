@@ -18,7 +18,7 @@ export interface PresetServiceLike {
 
 export interface WorkspaceLike {
   readonly id: string
-  readonly path: string
+  readonly defaultEnvironmentId: import('@deepseek-ai/dsh-workspace').EnvironmentId
   readonly title: string
   readonly sessionIds: readonly string[]
   attachSession: (sessionId: import('@deepseek-ai/dsh-session').SessionId) => Promise<void>
@@ -37,6 +37,20 @@ export interface WorkspaceRegistryLike {
   get?: (id: import('@deepseek-ai/dsh-workspace').WorkspaceId) => WorkspaceLike | undefined
   list: () => readonly WorkspaceLike[]
   resolveByPath: (path: string) => Promise<WorkspaceLike | undefined>
+  resolveBySession: (
+    sessionId: import('@deepseek-ai/dsh-session').SessionId,
+  ) => WorkspaceLike | undefined
+  readonly environments: {
+    mainDirectory: (id: import('@deepseek-ai/dsh-workspace').EnvironmentId) => string
+  }
+}
+
+/** 读取 Workspace 默认环境的主目录；DSH 0.4 起工作区目录挂在环境上，Workspace 本身不再持有 path。 */
+export function workspaceDirectoryOf(
+  registry: WorkspaceRegistryLike,
+  workspace: WorkspaceLike,
+): string {
+  return registry.environments.mainDirectory(workspace.defaultEnvironmentId)
 }
 
 declare module '@deepseek-ai/dsh-workspace' {
@@ -68,7 +82,6 @@ export interface SessionForkRequestLike {
   readonly sessionId: import('@deepseek-ai/dsh-session').SessionId
   readonly atSeq?: number
   readonly allowMigration?: boolean
-  readonly origin?: 'side'
 }
 
 /** DSH Session Controller 的 fork 返回值子集。 */

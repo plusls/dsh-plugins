@@ -1,6 +1,6 @@
 # @plusls/dsh-agent-claude-code
 
-基于 `@plusls/dsh-agent-hub` 的 Claude Code adapter。插件面向 DSH 0.3.0-rc.1（`engines.dsh` 为 `^0.3.0-0`，与 Hub 使用相同的 cordis ~4.2.0、dsh-brand ^0.3.0-0 与 schemastery ^3.20.0），把本机 Claude Code CLI 接入为普通 DSH Session：Claude Code 保持原生工具、system prompt preset 与权限模式，负责本地工具执行与审批；DSH 负责 Session 日志、模型与模式选择、Checkout、分支和生命周期，并通过进程内 MCP 工具桥与 Hub 共享 `dsh` skill 提供 DSH 侧能力；原生工具调用及其结果通过 Hub 的 `externalTools` 契约以 `external-tool-call`/`external-tool-result` 事件写入统一 timeline 插件记录，并渲染在会话主线。
+基于 `@plusls/dsh-agent-hub` 的 Claude Code adapter。插件面向 DSH 0.4.0-alpha.1（`engines.dsh` 为 `^0.4.0-0`，与 Hub 使用相同的 cordis ~4.2.2-alpha.3、dsh-brand ^0.4.0-0 与 schemastery ~3.20.2-alpha.3），把本机 Claude Code CLI 接入为普通 DSH Session：Claude Code 保持原生工具、system prompt preset 与权限模式，负责本地工具执行与审批；DSH 负责 Session 日志、模型与模式选择、Checkout、分支和生命周期，并通过进程内 MCP 工具桥与 Hub 共享 `dsh` skill 提供 DSH 侧能力；原生工具调用及其结果通过 Hub 的 `externalTools` 契约以 `external-tool-call`/`external-tool-result` 事件写入统一 timeline 插件记录，并渲染在会话主线。
 
 ## 安装
 

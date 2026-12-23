@@ -75,7 +75,7 @@ export const inject = [
   'uiWorkspace',
   'contextMenus',
   'uiSession',
-  'uiSession.sessionStatus',
+  'uiSession:sessionStatus',
   'uiConversation',
 ]
 
@@ -541,8 +541,8 @@ export function apply(ctx: Context): void {
       closeSeats()
     }
   }, 'agentHub:hubComposerSeats')
-  // 已有 Checkout 中新建会话时隐藏 Forge 原生 Hero 工作树开关，避免在 Checkout 内再套一层工作树；
-  // 新建 Checkout 的待创建会话仍保留该开关，直接复用 Forge 首会话工作树流程。
+  // 已有 Checkout 中新建会话时隐藏原生 Hero 工作树开关，避免在 Checkout 内再套一层工作树；
+  // 新建 Checkout 的待创建会话仍保留该开关，直接复用原生首会话工作树流程。
   ctx.effect(() => {
     let shadow: (() => void) | undefined
     const closeShadow = (): void => {
@@ -563,7 +563,7 @@ export function apply(ctx: Context): void {
             slots.register(
               {
                 name: 'conversation.hero.options',
-                id: 'forge-panel.worktree',
+                id: 'worktree-ui.option',
                 priority: -1,
                 order: 0,
                 locale: NS,
