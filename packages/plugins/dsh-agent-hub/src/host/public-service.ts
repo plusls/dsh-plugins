@@ -12,17 +12,10 @@ import type {
   HubDescribeCatalogPayload,
   HubLiveAgentSummary,
   HubStartAgentPayload,
-  HubTargetLocation,
 } from '../shared/schema/hub.ts'
 import type { SessionRuntime, SessionRuntimeTarget } from '../shared/schema/session-runtime.ts'
 
-export type {
-  HubAgentSummary,
-  HubLiveAgentSummary,
-  HubTargetLocation,
-  SessionRuntime,
-  SessionRuntimeTarget,
-}
+export type { HubAgentSummary, HubLiveAgentSummary, SessionRuntime, SessionRuntimeTarget }
 
 /** 公共入口与内部服务共享的调用上下文：调用方 Session 与取消信号。 */
 export interface ServiceCallOptions {

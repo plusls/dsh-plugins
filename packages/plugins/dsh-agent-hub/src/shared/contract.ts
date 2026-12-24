@@ -1,7 +1,7 @@
 /** Agent Hub 对外契约：协议版本、能力协商、函数式接口与边界类型。 */
 
 import type { ContentBlock, ContextFormed } from '@deepseek-ai/dsh-llm'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
   HarnessActivity,
   HarnessAdapterInfo,

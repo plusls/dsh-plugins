@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { HubAdapterView } from './api.ts'
-import { checkoutOfSession, draftOfSession, hubSessionAdapter, useHubData } from './hub-data.ts'
+import { draftOfSession, hubSessionAdapter, useHubData } from './hub-data.ts'
 import { changeDraftRuntime } from './draft-session.ts'
 import { ComposerSelect, type ComposerSelectOption } from './ComposerSelect.tsx'
 import { COMPOSER_STYLES } from './styles.ts'
@@ -29,9 +29,8 @@ export function RuntimeSelect(props: RuntimeSelectProps): ReactNode {
     return null
   const adapter = hubSessionAdapter(data.hub, sessionId)
   const draft = draftOfSession(data.hub, sessionId)
-  const checkout = checkoutOfSession(data.hub, sessionId)
-  // 只对 Hub adapter 会话、草稿会话或 Checkout 成员显示运行时标识。
-  if (adapter === undefined && draft === undefined && checkout === undefined) return null
+  // 只对 Hub adapter 会话或草稿会话显示运行时标识。
+  if (adapter === undefined && draft === undefined) return null
   if (draft !== undefined) {
     const adapters = data.hub?.adapters ?? []
     const options: readonly ComposerSelectOption[] = [

@@ -23,61 +23,17 @@ export const dependencyRecordSchema = z.strictObject({
 })
 export type DependencyRecord = z.infer<typeof dependencyRecordSchema>
 
-const checkoutRecordFields = {
-  id: z.string(),
-  workspaceId: nonEmptyStringSchema,
-  path: z.string(),
-  kind: z.enum(['local', 'worktree']),
-  archived: z.boolean(),
-  createdAt: z.number(),
-} as const
-
-/** title 为 null 表示未自定义标题，自动跟随首会话标题；firstSessionId 是创建时绑定的首成员，永久不变。 */
-export const checkoutRecordSchema = z.strictObject({
-  ...checkoutRecordFields,
-  title: nonEmptyStringSchema.nullable(),
-  firstSessionId: nonEmptyStringSchema,
+/** 成员记录只在父级为 Agent 时存在；没有记录的会话直属 Workspace。 */
+export const sessionGroupMemberSchema = z.strictObject({
+  parentSessionId: nonEmptyStringSchema,
 })
-export type CheckoutRecord = z.infer<typeof checkoutRecordSchema>
+export type SessionGroupMemberRecord = z.infer<typeof sessionGroupMemberSchema>
 
-/** 存储兼容读取 v7 记录：旧记录没有 firstSessionId，由 v8 迁移为非空组补齐。 */
-export interface StoredCheckoutRecord extends Omit<CheckoutRecord, 'firstSessionId'> {
-  readonly firstSessionId?: string | undefined
-}
-
-const rawCheckoutRecordSchema = z.strictObject({
-  ...checkoutRecordFields,
-  title: z.string().nullable(),
-  firstSessionId: nonEmptyStringSchema.optional(),
+/** 一次归档级联中，某个父会话伴随归档的直接子会话。没有子会话时不写行。 */
+export const sessionArchiveBatchSchema = z.strictObject({
+  childSessionIds: z.array(nonEmptyStringSchema).min(1),
 })
-
-/** 旧版 SQLite 记录可能把空标题存成空字符串；读取时统一视为未自定义标题。 */
-function normalizeStoredCheckoutRecord(
-  record: z.infer<typeof rawCheckoutRecordSchema>,
-): StoredCheckoutRecord {
-  const title = record.title === null || record.title.trim().length === 0 ? null : record.title
-  return {
-    id: record.id,
-    workspaceId: record.workspaceId,
-    path: record.path,
-    kind: record.kind,
-    archived: record.archived,
-    createdAt: record.createdAt,
-    title,
-    ...(record.firstSessionId === undefined ? {} : { firstSessionId: record.firstSessionId }),
-  }
-}
-
-/** SQLite domain 存储 schema 兼容读取 v7 记录；迁移完成后只写当前结构。 */
-export const storedCheckoutRecordSchema: z.ZodType<StoredCheckoutRecord> =
-  rawCheckoutRecordSchema.transform(normalizeStoredCheckoutRecord)
-
-/** Checkout 归档时连带归档的成员 Session 批次；取消归档只恢复这一批。 */
-export const checkoutArchiveBatchSchema = z.strictObject({
-  sessionIds: z.array(z.string()),
-  archivedAt: z.number(),
-})
-export type CheckoutArchiveBatch = z.infer<typeof checkoutArchiveBatchSchema>
+export type SessionArchiveBatchRecord = z.infer<typeof sessionArchiveBatchSchema>
 
 export const migrationRecordSchema = z.strictObject({
   appliedAt: z.number(),
@@ -103,29 +59,14 @@ export const sessionOriginSchema = z.discriminatedUnion('kind', [
 ])
 export type SessionOrigin = z.infer<typeof sessionOriginSchema>
 
-/** 首个字段组适用于普通 DSH Session 的 Checkout 归属；后三个 adapter 字段为 null 表示非 adapter Session。 */
-const nativeStoredSessionRecordSchema = z.strictObject({
-  checkout_id: nonEmptyStringSchema,
-  created_at: timestampSchema,
-  adapter_type: z.null(),
-  adapter_id: z.null(),
-  origin: z.null(),
-})
-
-const adapterStoredSessionRecordSchema = z.strictObject({
-  checkout_id: nonEmptyStringSchema,
-  created_at: timestampSchema,
-  adapter_type: nonEmptyStringSchema,
-  adapter_id: nonEmptyStringSchema,
+/** adapter 会话自己的身份与创建来源；原生 DSH 会话不在此表。 */
+export const adapterSessionRecordSchema = z.strictObject({
+  adapterType: nonEmptyStringSchema,
+  adapterId: nonEmptyStringSchema,
   origin: sessionOriginSchema,
+  createdAt: timestampSchema,
 })
-
-/** 表 key 是 sessionId；created_at 是 Session 自身创建时间（Unix 毫秒），不是绑定时间。 */
-export const storedSessionRecordSchema = z.union([
-  nativeStoredSessionRecordSchema,
-  adapterStoredSessionRecordSchema,
-])
-export type StoredSessionRecord = z.infer<typeof storedSessionRecordSchema>
+export type AdapterSessionRecord = z.infer<typeof adapterSessionRecordSchema>
 
 /** adapter Session 的配置：permission_mode 为 null 表示没有模式概念，或尚未由 adapter 解析出具体模式（新建后未打开、旧记录）。 */
 export const storedSessionAdapterConfigSchema = z.strictObject({

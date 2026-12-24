@@ -54,11 +54,7 @@ import '@deepseek-ai/dsh-working-directory'
 import * as AgentHubPlugin from '../../src/host/index.ts'
 import type { AgentHubService as HostAgentHubService } from '../../src/host/service.ts'
 import { TOOL_CLAIM_TIMEOUT_MS } from '../../src/host/agent.ts'
-import {
-  checkoutRecordSchema,
-  storedCheckoutRecordSchema,
-  type CheckoutRecord,
-} from '../../src/shared/schema/storage.ts'
+import type { SessionOwner } from '../../src/shared/schema/hub.ts'
 import {
   DSH_SHARED_SKILL_NAME,
   HARNESS_MCP_SERVER_NAME,
@@ -77,9 +73,15 @@ import { HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_STATE_PATH } from '../../src/shar
 import {
   hubActionSchema,
   hubAdapterViewSchema,
-  hubCheckoutSessionCreatedSchema,
+  hubDraftSessionCreatedSchema,
+  sessionOwnerSchema,
   hubStateSchema,
 } from '../../src/shared/schema/hub.ts'
+import {
+  adapterSessionRecordSchema,
+  sessionArchiveBatchSchema,
+  sessionGroupMemberSchema,
+} from '../../src/shared/schema/storage.ts'
 import { timelineRecordSchema } from '../../src/shared/schema/timeline.ts'
 import type {
   HarnessAdapter,
@@ -116,12 +118,12 @@ import type {
 } from '../../src/shared/contract.ts'
 
 export type HubTestTable =
-  | 'sessions'
-  | 'checkout_archive_batches'
+  | 'adapter_sessions'
+  | 'session_group_members'
+  | 'session_archive_batches'
   | 'session_adapter_configs'
   | 'session_adapter_resume_handles'
   | 'session_revert_points'
-  | 'checkouts'
   | 'migrations'
 
 /** 直接读取 Hub SQLite domain 的记录，用于验证元数据确实脱离 Session 日志。 */
@@ -602,6 +604,7 @@ export interface TestWorkspaceEntity {
   readonly title: string
   readonly sessionIds: SessionId[]
   attachSession: (sessionId: SessionId) => Promise<void>
+  detachSession: (sessionId: SessionId) => Promise<void>
 }
 
 export interface TestWorkspaceSeed {
@@ -633,6 +636,7 @@ export interface TestWorkspaceRegistry extends WorkspaceRegistryLike {
   readonly archived: Set<SessionId>
   readonly archiveCalls: { readonly id: string; readonly stop: boolean }[]
   readonly unarchiveCalls: string[]
+  readonly archiveAllSessions: NonNullable<WorkspaceRegistryLike['archiveAllSessions']>
 }
 
 export function testWorkspaceRegistry(
@@ -666,6 +670,10 @@ export function testWorkspaceRegistry(
         if (!workspace.sessionIds.includes(sessionId)) workspace.sessionIds.push(sessionId)
         await onAttach?.(sessionId)
       },
+      detachSession: async (sessionId: SessionId) => {
+        const index = workspace.sessionIds.indexOf(sessionId)
+        if (index !== -1) workspace.sessionIds.splice(index, 1)
+      },
     }
     return workspace
   }
@@ -688,6 +696,14 @@ export function testWorkspaceRegistry(
       if (error !== undefined) throw error
       unarchiveCalls.push(String(sessionId))
       archived.delete(sessionId)
+    },
+    archiveAllSessions: async (workspaceId) => {
+      const workspace = workspaces.find((candidate) => candidate.id === String(workspaceId))
+      if (workspace === undefined) return undefined
+      const candidates = workspace.sessionIds.filter((sessionId) => !archived.has(sessionId))
+      if (candidates.length === 0) return []
+      for (const sessionId of candidates) archived.add(sessionId)
+      return candidates
     },
     get: (id: string) => workspaces.find((workspace) => workspace.id === id),
     list: () => workspaces,
@@ -756,6 +772,10 @@ class TestWorkspaceRegistryService extends Service implements WorkspaceRegistryL
 
   unarchiveSession(sessionId: SessionId): Promise<void> {
     return this.inner.unarchiveSession(sessionId)
+  }
+
+  archiveAllSessions(workspaceId: WorkspaceId): Promise<readonly SessionId[] | undefined> {
+    return this.inner.archiveAllSessions?.(workspaceId) ?? Promise.resolve(undefined)
   }
 
   list(): readonly WorkspaceLike[] {
@@ -1076,102 +1096,17 @@ export async function createStoredSession(
   return sessionId
 }
 
-/**
- * 测试夹具：通过真实成员会话提交一个 Checkout，替代已移除的公开 registerCheckout。
- * 底层仍走 CheckoutManager 的首轮建组路径，因此 firstSessionId、成员记录与目录解析都是真实数据。
- */
-export async function createCheckoutFixture(
-  ctx: HostTestContext,
-  options: {
-    readonly path: string
-    readonly title?: string | null
-    readonly workspaceId?: string
-    readonly archived?: boolean
-    readonly kind?: 'local' | 'worktree'
-  },
-): Promise<CheckoutRecord> {
-  const registry = ctx.get('workspaceRegistry')
-  if (registry === undefined)
-    throw new TypeError('workspace registry is unavailable; cannot create checkout')
-  const { relative, isAbsolute, sep } = await import('node:path')
-  const inside = (root: string, path: string): boolean => {
-    const rel = relative(root, path)
-    return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
-  }
-  let workspace
-  if (options.workspaceId !== undefined) {
-    workspace = registry.get?.(brandString<WorkspaceId>(options.workspaceId))
-    if (workspace === undefined) throw new TypeError('unknown workspace ' + options.workspaceId)
-    if (
-      !inside(registry.environments.mainDirectory(workspace.defaultEnvironmentId), options.path)
-    ) {
-      throw new TypeError(
-        'checkout path is outside workspace ' + options.workspaceId + ': ' + options.path,
-      )
-    }
-  } else {
-    workspace =
-      (await registry.resolveByPath(options.path)) ??
-      registry
-        .list()
-        .map((candidate) => ({
-          workspace: candidate,
-          directory: registry.environments.mainDirectory(candidate.defaultEnvironmentId),
-        }))
-        .filter((entry) => inside(entry.directory, options.path))
-        .toSorted((left, right) => right.directory.length - left.directory.length)[0]?.workspace ??
-      (await registry.create(options.path))
-  }
-  const sessionId = brandString<SessionId>('native-fixture-' + Math.random().toString(36).slice(2))
-  const handle = await ctx.agents.create({ sessionId, meta: { cwd: options.path } })
-  try {
-    await workspace.attachSession(sessionId)
-    const internals: unknown = ctx.agentHub
-    const checkouts: unknown =
-      typeof internals === 'object' && internals !== null
-        ? Reflect.get(internals, 'checkouts')
-        : undefined
-    const complete =
-      typeof checkouts === 'object' && checkouts !== null
-        ? Reflect.get(checkouts, 'completeDraftOnTurnStart')
-        : undefined
-    if (typeof complete !== 'function') throw new Error('checkout fixture hook is unavailable')
-    await Reflect.apply(complete, checkouts, [String(sessionId), handle.agent.session])
-    const found = (await ctx.agentHub.describe()).checkouts.find((checkout) =>
-      checkout.sessionIds.includes(String(sessionId)),
-    )
-    if (found === undefined) throw new Error('checkout fixture was not created')
-    let record: CheckoutRecord = {
-      id: found.id,
-      workspaceId: found.workspaceId,
-      path: found.path,
-      kind: found.kind,
-      archived: found.archived,
-      createdAt: found.createdAt,
-      title: found.title,
-      firstSessionId: found.firstSessionId,
-    }
-    if (options.title !== undefined)
-      record = await ctx.agentHub.renameCheckout(record.id, options.title)
-    if (options.kind !== undefined && options.kind !== record.kind) {
-      const relations: unknown =
-        typeof internals === 'object' && internals !== null
-          ? Reflect.get(internals, 'relations')
-          : undefined
-      const putCheckout =
-        typeof relations === 'object' && relations !== null
-          ? Reflect.get(relations, 'putCheckout')
-          : undefined
-      if (typeof putCheckout !== 'function')
-        throw new Error('checkout fixture relation hook is unavailable')
-      record = { ...record, kind: options.kind }
-      await Reflect.apply(putCheckout, relations, [record])
-    }
-    if (options.archived === true) record = await ctx.agentHub.setCheckoutArchived(record.id, true)
-    return record
-  } finally {
-    await handle.dispose().catch(() => undefined)
-  }
+/** 找到指定目录的测试 Workspace；不存在时通过测试注册表创建。 */
+export async function ensureWorkspace(ctx: Context, path: string): Promise<WorkspaceLike> {
+  const registry = ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
+  if (registry === undefined) throw new TypeError('workspace registry is unavailable')
+  return (await registry.resolveByPath(path)) ?? (await registry.create(path))
+}
+
+/** 构造一个指向测试 Workspace 的 SessionOwner。 */
+export async function workspaceOwner(ctx: Context, path: string): Promise<SessionOwner> {
+  const workspace = await ensureWorkspace(ctx, path)
+  return { kind: 'workspace', workspaceId: workspace.id }
 }
 
 export function registerEchoTool(ctx: Context): void {
@@ -1383,15 +1318,17 @@ export {
   UserQuestionService,
   access,
   brandString,
-  checkoutRecordSchema,
-  storedCheckoutRecordSchema,
+  adapterSessionRecordSchema,
+  hubDraftSessionCreatedSchema,
+  sessionArchiveBatchSchema,
+  sessionGroupMemberSchema,
+  sessionOwnerSchema,
   createUserMessage,
   defineTool,
   expandAssistantStream,
   harnessMcpToolName,
   hubActionSchema,
   hubAdapterViewSchema,
-  hubCheckoutSessionCreatedSchema,
   hubStateSchema,
   join,
   mkdir,
@@ -1448,4 +1385,5 @@ export type {
   ToolCallId,
   UserMessage,
   WorkspaceRegistryLike,
+  SessionOwner,
 }

@@ -1,4 +1,4 @@
-/** 绑定 Checkout 的原生 DSH 会话管理工具集成测试。 */
+/** Workspace/session_group 归属下的原生 DSH 会话管理工具集成测试。 */
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { createRequire } from 'node:module'
@@ -20,6 +20,7 @@ import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
 import SessionTitleService from '@deepseek-ai/dsh-session-title'
 import {
   cleanupRoots,
+  ensureWorkspace,
   liveAgent,
   mount,
   provideWorkingDirectory,
@@ -101,7 +102,7 @@ interface NativeFixture {
   readonly ctx: HostTestContext
   readonly adapter: TestLlmAdapter
   readonly handles: AgentHandle[]
-  readonly checkoutId: string
+  readonly workspaceId: string
   readonly sessionId: string
   readonly cwd: string
   readonly sender: Agent
@@ -268,9 +269,8 @@ async function mountNativeFixture(options: FixtureOptions = {}): Promise<NativeF
       await prepareCtx.sessionPersistence.flush()
     },
   })
-  const checkouts = mounted.ctx.agentHub.listCheckouts()
-  const checkout = checkouts.find((candidate) => candidate.path === cwd) ?? checkouts[0]
-  if (checkout === undefined) throw new Error('bootstrap did not bind the native checkout')
+  const workspace = await ensureWorkspace(mounted.ctx, cwd)
+  await workspace.attachSession(targetId)
   const senderHandle = await mounted.ctx.agents.create({
     sessionId: senderId,
     meta: { cwd },
@@ -303,7 +303,7 @@ async function mountNativeFixture(options: FixtureOptions = {}): Promise<NativeF
     ctx: mounted.ctx,
     adapter,
     handles,
-    checkoutId: checkout.id,
+    workspaceId: workspace.id,
     sessionId: String(targetId),
     cwd,
     sender: senderHandle.agent,
@@ -394,7 +394,8 @@ describe('native session management tools', () => {
         {
           sessionId: fixture.sessionId,
           adapterId: null,
-          checkoutId: fixture.checkoutId,
+          parentSessionId: null,
+          workspaceId: fixture.workspaceId,
           status: 'idle',
           cwd: fixture.cwd,
           model: 'model-1',
@@ -412,7 +413,8 @@ describe('native session management tools', () => {
         sessionId: fixture.sessionId,
         runtime: 'dsh',
         adapterId: null,
-        checkoutId: fixture.checkoutId,
+        parentSessionId: null,
+        workspaceId: fixture.workspaceId,
         status: 'idle',
         archived: false,
         config: { model: 'model-1', reasoningEffort: null, mode: 'workspace-write' },
@@ -431,7 +433,8 @@ describe('native session management tools', () => {
         sessionId: fixture.sessionId,
         title: 'Native Plan',
         adapterId: null,
-        checkoutId: fixture.checkoutId,
+        parentSessionId: null,
+        workspaceId: fixture.workspaceId,
         status: 'idle',
         cwd: fixture.cwd,
         config: {
@@ -458,7 +461,7 @@ describe('native session management tools', () => {
           sessionId: fixture.sessionId,
           messageId: 'missing',
         }),
-      ).toContain('not supported for native')
+      ).toContain('no adapter session record')
 
       const sent = expectRecord(
         await callHubTool(
@@ -509,14 +512,14 @@ describe('native session management tools', () => {
 
       expect(
         await callHubToolError(fixture.ctx, 'hub_session_state', {
-          sessionId: String(fixture.sender.id),
+          sessionId: 'session-missing',
         }),
-      ).toContain('no checkout binding')
+      ).toMatch(/not found/)
       expect(
         await callHubToolError(fixture.ctx, 'hub_session_activity', {
-          sessionId: String(fixture.sender.id),
+          sessionId: 'session-missing',
         }),
-      ).toContain('no checkout binding')
+      ).toMatch(/not found/)
     } finally {
       await fixture.dispose()
     }
@@ -536,7 +539,8 @@ describe('native session management tools', () => {
       ).toMatchObject({
         adapterId: null,
         status: 'cold',
-        checkoutId: fixture.checkoutId,
+        parentSessionId: null,
+        workspaceId: fixture.workspaceId,
       })
       const state = expectRecord(
         await callHubTool(fixture.ctx, 'hub_session_state', {
@@ -547,7 +551,8 @@ describe('native session management tools', () => {
         runtime: 'dsh',
         adapterId: null,
         status: 'cold',
-        checkoutId: fixture.checkoutId,
+        parentSessionId: null,
+        workspaceId: fixture.workspaceId,
         config: {
           model: null,
           reasoningEffort: null,
@@ -617,7 +622,7 @@ describe('native session management tools', () => {
             runtime: { kind: 'dsh' },
             message: 'start native task',
             title: 'Started Native',
-            target: { kind: 'checkout', checkoutId: fixture.checkoutId },
+            owner: { kind: 'workspace', workspaceId: fixture.workspaceId },
             model: 'native-b/model-2',
             reasoningEffort: 'high',
             mode: 'danger-full-access',
@@ -631,7 +636,7 @@ describe('native session management tools', () => {
       expect(started).toMatchObject({
         sessionId,
         adapterId: null,
-        checkoutId: fixture.checkoutId,
+        parentSessionId: null,
         status: 'running',
         model: 'model-2',
         cwd: fixture.cwd,
@@ -665,7 +670,7 @@ describe('native session management tools', () => {
       ).toBe(true)
       const listed = expectRecord(
         await callHubTool(fixture.ctx, 'hub_list_agents', {
-          checkoutId: fixture.checkoutId,
+          parentSessionId: null,
         }),
       )
       expect(
@@ -678,53 +683,52 @@ describe('native session management tools', () => {
       })
 
       const emptyCwd = await workspaceDir()
+      const emptyWorkspace = await ensureWorkspace(fixture.ctx, emptyCwd)
       expect(
         await callHubToolError(fixture.ctx, 'hub_start_agent', {
           runtime: { kind: 'dsh' },
           message: 'bad preset',
-          target: { kind: 'new-checkout', cwd: emptyCwd },
+          owner: { kind: 'workspace', workspaceId: emptyWorkspace.id },
           mode: 'missing-preset',
         }),
       ).toContain('unknown preset')
-      expect(
-        fixture.ctx.agentHub.listCheckouts().some((checkout) => checkout.path === emptyCwd),
-      ).toBe(false)
+      expect(emptyWorkspace.sessionIds).toEqual([])
 
       const newCwd = await workspaceDir()
+      const newWorkspace = await ensureWorkspace(fixture.ctx, newCwd)
       const fromCwd = expectRecord(
         await callHubTool(
           fixture.ctx,
           'hub_start_agent',
           {
             runtime: { kind: 'dsh' },
-            message: 'new checkout task',
-            target: { kind: 'new-checkout', cwd: newCwd },
-            title: 'New Checkout Native',
+            message: 'new workspace task',
+            owner: { kind: 'workspace', workspaceId: newWorkspace.id },
+            title: 'New Workspace Native',
           },
           fixture.sender,
         ),
       )
-      const newCheckoutId = fromCwd['checkoutId']
-      if (typeof newCheckoutId !== 'string') throw new Error('missing new checkout id')
-      expect(
-        fixture.ctx.agentHub
-          .listCheckouts()
-          .some((checkout) => checkout.id === newCheckoutId && checkout.path === newCwd),
-      ).toBe(true)
+      expect(fromCwd).toMatchObject({
+        adapterId: null,
+        parentSessionId: null,
+      })
       await liveAgent(fixture.ctx, String(fromCwd['sessionId'])).whenIdle()
+      expect(newWorkspace.sessionIds).toContain(
+        brandString<SessionId>(String(fromCwd['sessionId'])),
+      )
 
       const badCwd = await workspaceDir()
+      const badWorkspace = await ensureWorkspace(fixture.ctx, badCwd)
       expect(
         await callHubToolError(fixture.ctx, 'hub_start_agent', {
           runtime: { kind: 'dsh' },
           message: 'bad model',
-          target: { kind: 'new-checkout', cwd: badCwd },
+          owner: { kind: 'workspace', workspaceId: badWorkspace.id },
           model: 'missing-provider/missing-model',
         }),
       ).toContain('unavailable for provider')
-      expect(
-        fixture.ctx.agentHub.listCheckouts().some((checkout) => checkout.path === badCwd),
-      ).toBe(false)
+      expect(badWorkspace.sessionIds).toEqual([])
     } finally {
       await fixture.dispose()
     }
@@ -779,20 +783,20 @@ describe('native session management tools', () => {
     try {
       const beforeAgents = fixture.ctx.agents.list().length
       const badCwd = await workspaceDir()
+      const badWorkspace = await ensureWorkspace(fixture.ctx, badCwd)
       expect(
         await callHubToolError(fixture.ctx, 'hub_start_agent', {
           runtime: { kind: 'dsh' },
           message: 'bad model',
-          target: { kind: 'new-checkout', cwd: badCwd },
+          owner: { kind: 'workspace', workspaceId: badWorkspace.id },
           model: 'missing-provider/missing-model',
         }),
       ).toContain('unavailable for provider')
       expect(fixture.ctx.agents.list()).toHaveLength(beforeAgents)
-      expect(
-        fixture.ctx.agentHub.listCheckouts().some((checkout) => checkout.path === badCwd),
-      ).toBe(false)
+      expect(badWorkspace.sessionIds).toEqual([])
 
       const startCwd = await workspaceDir()
+      const startWorkspace = await ensureWorkspace(fixture.ctx, startCwd)
       const started = expectRecord(
         await callHubTool(
           fixture.ctx,
@@ -800,7 +804,7 @@ describe('native session management tools', () => {
           {
             runtime: { kind: 'dsh' },
             message: 'controller started',
-            target: { kind: 'new-checkout', cwd: startCwd },
+            owner: { kind: 'workspace', workspaceId: startWorkspace.id },
             title: 'Controller Native',
             agentPreset: 'native-controller-preset',
             model: 'native-b/model-2',
@@ -814,7 +818,7 @@ describe('native session management tools', () => {
       expect(started).toMatchObject({
         sessionId,
         adapterId: null,
-        checkoutId: expect.any(String),
+        parentSessionId: null,
         status: 'running',
         model: 'model-2',
         cwd: startCwd,
@@ -914,7 +918,7 @@ describe('native session management tools', () => {
     }
   })
 
-  it('cancels a running bound native session and rejects unbound native cancellation', async () => {
+  it('cancels a running native session and rejects missing session cancellation', async () => {
     const fixture = await mountNativeFixture()
     try {
       fixture.adapter.hold = true
@@ -932,9 +936,9 @@ describe('native session management tools', () => {
       expect(target.status).toBe('running')
       expect(
         await callHubToolError(fixture.ctx, 'hub_cancel_agent', {
-          sessionId: String(fixture.sender.id),
+          sessionId: 'session-missing',
         }),
-      ).toContain('no checkout binding')
+      ).toContain('agent is not running')
       expect(
         await callHubTool(fixture.ctx, 'hub_cancel_agent', { sessionId: fixture.sessionId }),
       ).toEqual({ ok: true })

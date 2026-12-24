@@ -62,7 +62,7 @@ it('exports only the public SDK contract from the built entry and declarations',
   expect(dts).not.toMatch(/Hub[A-Za-z]*ToolView/)
   for (const internal of [
     'class AdapterRegistry',
-    'class CheckoutManager',
+    'class SessionGroupManager',
     'class SessionLifecycle',
     'class SessionOperations',
     'class LiveAgentPublisher',

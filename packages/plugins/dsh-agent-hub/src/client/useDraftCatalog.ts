@@ -25,9 +25,9 @@ const cache = new Map<string, CacheEntry>()
 function keyOf(sessionId: string, draft: HubDraftSessionView | undefined): string {
   if (draft?.runtime.kind !== 'adapter') return ''
   const target =
-    draft.target.kind === 'new-checkout'
-      ? 'new:' + draft.target.workspaceId
-      : 'checkout:' + draft.target.checkoutId
+    draft.owner.kind === 'workspace'
+      ? 'workspace:' + draft.owner.workspaceId
+      : 'agent:' + draft.owner.sessionId
   return [
     sessionId,
     draft.runtime.adapterId,

@@ -6,20 +6,15 @@ import type {
   HubAdapterView,
   HubAgentSummary,
   HubBirthView,
-  HubCheckoutActivity,
-  HubCheckoutArchivePreview,
-  HubDraftSessionTarget,
+  HubDraftPromptContentPart,
+  HubDraftSessionCreated,
   HubDraftSessionView,
   HubImportSessionPayload,
-  BeginDraftSessionTarget,
   HubSessionState,
   HubState,
   HubWorkspaceView,
-  HubCheckoutView,
-  HubCheckoutSessionCreated,
-  HubDraftPromptContentPart,
 } from '../shared/schema/hub.ts'
-import type { CheckoutRecord } from '../shared/schema/storage.ts'
+import type { SessionOwner } from '../shared/schema/hub.ts'
 import type { SessionRuntimeTarget } from '../shared/schema/session-runtime.ts'
 import {
   HUB_ACTION_PATH,
@@ -30,7 +25,7 @@ import {
 
 export { HUB_ACTION_PATH, HUB_EVENTS_PATH, HUB_SESSION_PATH, HUB_STATE_PATH }
 
-/** postAction 成功后广播，Sidebar 与 Checkout section 监听后刷新 HubState。 */
+/** postAction 成功后广播。 */
 export const HUB_STATE_CHANGED_EVENT = 'agent-hub/state-changed'
 /** SSE 精确通知某个会话状态变化；共享会话状态 store 据此刷新对应 sessionId。 */
 export const HUB_SESSION_CHANGED_EVENT = 'agent-hub/session-changed'
@@ -39,12 +34,10 @@ export const HUB_SESSION_REFRESH_EVENT = 'agent-hub/session-refresh'
 type HubSessionStateObserver = (sessionId: string, state: HubSessionState) => void
 let hubSessionStateObserver: HubSessionStateObserver | undefined
 
-/** 共享会话状态 store 注册写入回调，让模型/配置命令成功后直接同步所有订阅组件。 */
 export function setHubSessionStateObserver(observer: HubSessionStateObserver): void {
   hubSessionStateObserver = observer
 }
 
-/** 订阅 Host 状态变化 SSE；断线由 EventSource 自动重连，重连打开时再广播一次以实现补偿刷新。 */
 export function subscribeHubEvents(): () => void {
   if (typeof window === 'undefined' || typeof EventSource === 'undefined') return () => {}
   const source = new EventSource(HUB_EVENTS_PATH)
@@ -84,26 +77,22 @@ export function subscribeHubEvents(): () => void {
 export type HubConfigChanges = HarnessConfigChanges
 export type HubSessionSummary = HarnessSessionSummary
 export type HubAgentView = HubAgentSummary
-export type { HubCheckoutView }
 export type HubImportSessionOptions = HubImportSessionPayload
 export type {
   HubAdapterView,
   HubBirthView,
-  HubCheckoutActivity,
-  HubCheckoutArchivePreview,
-  BeginDraftSessionTarget,
-  HubDraftSessionTarget,
   HubDraftSessionView,
+  HubDraftSessionCreated,
   HubSessionState,
   HubState,
   HubWorkspaceView,
+  SessionOwner,
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** 服务端以非 2xx 加 { error } 表示请求失败；调用方可以按状态码判断语义。 */
 export class HubHttpError extends Error {
   readonly status: number
   constructor(status: number, message: string) {
@@ -131,7 +120,6 @@ async function failure(response: Response, operation: string): Promise<never> {
 async function requestJson<T>(url: string, init: RequestInit, operation: string): Promise<T> {
   const response = await fetch(url, init)
   if (!response.ok) return await failure(response, operation)
-  // 同源响应按调用方声明类型直接解析，不在浏览器重复校验。
   const payload: T = await response.json()
   return payload
 }
@@ -186,11 +174,7 @@ export async function configureHubSession(
   changes: HubConfigChanges,
 ): Promise<HubSessionState> {
   const next = await postAction<HubSessionState>(
-    {
-      type: 'configure',
-      sessionId,
-      changes,
-    },
+    { type: 'configure', sessionId, changes },
     'Agent Hub configure',
   )
   hubSessionStateObserver?.(sessionId, next)
@@ -237,11 +221,9 @@ export async function revertHubSession(
   )
 }
 
-export async function beginHubDraftSession(
-  target: BeginDraftSessionTarget,
-): Promise<HubCheckoutSessionCreated> {
-  return await postAction<HubCheckoutSessionCreated>(
-    { type: 'beginDraftSession', target },
+export async function beginHubDraftSession(owner: SessionOwner): Promise<HubDraftSessionCreated> {
+  return await postAction<HubDraftSessionCreated>(
+    { type: 'beginDraftSession', owner },
     'Agent Hub begin draft session',
   )
 }
@@ -281,17 +263,6 @@ export async function fetchHubDraftCatalog(
   )
 }
 
-export async function setHubDraftCheckoutTitle(
-  sessionId: string,
-  title: string | null,
-): Promise<void> {
-  await postAction<{ readonly ok: true }>(
-    { type: 'setDraftCheckoutTitle', sessionId, title },
-    'Agent Hub set draft checkout title',
-  )
-}
-
-/** 草稿首条消息经 Hub 直接创建 adapter 会话；导航由发送桥在 Composer 结算后处理。 */
 export async function submitHubDraftPrompt(
   sessionId: string,
   request: {
@@ -311,35 +282,5 @@ export async function submitHubDraftPrompt(
       ...(request.clientTimeZone === undefined ? {} : { clientTimeZone: request.clientTimeZone }),
     },
     'Agent Hub submit draft prompt',
-  )
-}
-
-export async function renameHubCheckout(id: string, title: string | null): Promise<CheckoutRecord> {
-  return await postAction<CheckoutRecord>(
-    { type: 'renameCheckout', id, title },
-    'Agent Hub checkout rename',
-  )
-}
-
-export async function previewHubCheckoutArchive(id: string): Promise<HubCheckoutArchivePreview> {
-  return await postAction<HubCheckoutArchivePreview>(
-    { type: 'previewCheckoutArchive', id },
-    'Agent Hub checkout archive preview',
-  )
-}
-
-export async function setHubCheckoutArchived(
-  id: string,
-  archived: boolean,
-  options: { readonly stopActivity?: boolean } = {},
-): Promise<CheckoutRecord> {
-  return await postAction<CheckoutRecord>(
-    {
-      type: 'setCheckoutArchived',
-      id,
-      archived,
-      ...(options.stopActivity === true ? { stopActivity: true } : {}),
-    },
-    'Agent Hub checkout archive',
   )
 }

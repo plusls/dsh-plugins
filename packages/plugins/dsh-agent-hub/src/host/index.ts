@@ -16,7 +16,6 @@ export type {
   DshStartHubAgentOptions,
   HubAgentSummary,
   HubLiveAgentSummary,
-  HubTargetLocation,
   SessionRuntime,
   SessionRuntimeTarget,
   StartHubAgentOptions,

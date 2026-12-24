@@ -1,6 +1,7 @@
 /** Hub 测试：agent hub 运行时与交互。 */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WorkspaceActiveSessionsError, type WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { timelineOf } from '../src/host/records.ts'
 import {
   withCtx,
@@ -42,6 +43,8 @@ import {
   validateInput,
   waitFor,
   workspaceDir,
+  workspaceOwner,
+  ensureWorkspace,
   type AskUserQuestionRequest,
   type FakeSentInput,
   type HarnessInteractionResponse,
@@ -53,7 +56,6 @@ import {
   type ExternalToolResult,
   type ToolCallId,
 } from './support/hub-harness.ts'
-import { createCheckoutFixture } from './support/hub-harness.ts'
 
 afterEach(cleanupRoots)
 
@@ -86,10 +88,11 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
       const events = recordEvents(ctx)
+      const workspace = await ensureWorkspace(ctx, root)
       const summary = await ctx.agentHub.startAgent({
         message: 'hello',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: { kind: 'workspace', workspaceId: workspace.id },
       })
       expect(summary.status).toBe('running')
       expect(summary.model).toBe('fake-model')
@@ -123,20 +126,18 @@ describe('agent hub: agent hub 运行时与交互', () => {
       expect(sent.some((item) => item.mode === 'followup')).toBe(true)
       expect(sent.every((item) => item.context.turnId.length > 0)).toBe(true)
       expect(agent.status).toBe('idle')
-      expect(hubTableRecords(root, 'sessions').get(summary.sessionId)).toMatchObject({
-        adapter_type: 'fake',
-        adapter_id: 'fake',
+      expect(summary.parentSessionId).toBeNull()
+      expect(hubTableRecords(root, 'adapter_sessions').get(summary.sessionId)).toMatchObject({
+        adapterType: 'fake',
+        adapterId: 'fake',
         origin: { kind: 'new' },
-        checkout_id: summary.checkoutId,
       })
-      expect((await ctx.agentHub.getSessionState(summary.sessionId)).checkoutId).toBe(
-        summary.checkoutId,
-      )
-      expect(
-        (await ctx.agentHub.describe()).checkouts.find(
-          (checkout) => checkout.id === summary.checkoutId,
-        )?.sessionIds,
-      ).toEqual([summary.sessionId])
+      expect((await ctx.agentHub.getSessionState(summary.sessionId)).parentSessionId).toBeNull()
+      const described = await ctx.agentHub.describe()
+      expect(described.workspaces.find((entry) => entry.id === workspace.id)?.sessionIds).toEqual([
+        summary.sessionId,
+      ])
+      expect(described.sessionGroups).toEqual([])
     })
   })
 
@@ -168,7 +169,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
         const summary = await ctx.agentHub.startAgent({
           message: 'hello',
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: root },
+          owner: await workspaceOwner(ctx, root),
           ...(catalog ? {} : { model: 'fake-model' }),
         })
         await liveAgent(ctx, summary.sessionId).whenIdle()
@@ -217,7 +218,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'use tool',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(result?.isError).toBe(false)
@@ -295,7 +296,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'use tool',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const failed = await Promise.all(rejections)
@@ -375,7 +376,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
         const summary = await ctx.agentHub.startAgent({
           message: 'two steps',
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: root },
+          owner: await workspaceOwner(ctx, root),
         })
         await liveAgent(ctx, summary.sessionId).whenIdle()
         expect(settledDuringGate).toBe(false)
@@ -433,7 +434,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
         const summary = await ctx.agentHub.startAgent({
           message: 'early',
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: root },
+          owner: await workspaceOwner(ctx, root),
         })
         await liveAgent(ctx, summary.sessionId).whenIdle()
         expect(startedBeforeTurn).toBe(true)
@@ -468,7 +469,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
         const summary = await ctx.agentHub.startAgent({
           message: 'first',
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: root },
+          owner: await workspaceOwner(ctx, root),
         })
         const agent = liveAgent(ctx, summary.sessionId)
         await agent.whenIdle()
@@ -502,7 +503,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
         const summary = await ctx.agentHub.startAgent({
           message: 'idle',
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: root },
+          owner: await workspaceOwner(ctx, root),
         })
         await liveAgent(ctx, summary.sessionId).whenIdle()
         const launch = adapter.launches[0]
@@ -547,7 +548,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
         const summary = await ctx.agentHub.startAgent({
           message: 'idle',
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: root },
+          owner: await workspaceOwner(ctx, root),
         })
         await liveAgent(ctx, summary.sessionId).whenIdle()
         const launch = adapter.launches[0]
@@ -589,7 +590,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'use tool',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(lastTurnEnd(events).data.reason).toMatchObject({
@@ -651,7 +652,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'use tool',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(lastTurnEnd(events).data.reason).toEqual({ kind: 'completed' })
@@ -689,7 +690,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await first.ctx.agentHub.startAgent({
         message: 'prompt',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd },
+        owner: await workspaceOwner(first.ctx, cwd),
       })
       sessionId = summary.sessionId
       await liveAgent(first.ctx, sessionId).whenIdle()
@@ -726,7 +727,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'hello',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       const live = liveAgent(ctx, summary.sessionId)
       await expect(
@@ -746,13 +747,13 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const parent = await first.ctx.agentHub.startAgent({
         message: 'start',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd },
+        owner: await workspaceOwner(first.ctx, cwd),
       })
       parentId = parent.sessionId
       const child = await first.ctx.agentHub.startAgent({
         message: 'start',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd },
+        owner: await workspaceOwner(first.ctx, cwd),
         createdBy: parentId,
       })
       childId = child.sessionId
@@ -800,7 +801,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'ptc',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(captured).toBeDefined()
@@ -829,7 +830,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'start',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       sessionId = summary.sessionId
       const agent = liveAgent(ctx, sessionId)
@@ -888,7 +889,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'stream',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(frames).toEqual(['start', 'chunk', 'chunk', 'chunk', 'end'])
@@ -933,7 +934,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
         const summary = await ctx.agentHub.startAgent({
           message: 'bad',
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: root },
+          owner: await workspaceOwner(ctx, root),
         })
         await liveAgent(ctx, summary.sessionId).whenIdle()
         expect(lastTurnEnd(events).data.reason).toMatchObject({
@@ -981,7 +982,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'timeline',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const raw = timelineRecordEvents(events)
@@ -1071,7 +1072,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'tools',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(events.some((event) => event.type === 'tool/call')).toBe(false)
@@ -1204,7 +1205,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
         const summary = await ctx.agentHub.startAgent({
           message: 'timeline',
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: root },
+          owner: await workspaceOwner(ctx, root),
         })
         await liveAgent(ctx, summary.sessionId).whenIdle()
         expect(lastTurnEnd(events).data.reason).toMatchObject({
@@ -1254,7 +1255,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'start',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       expect(adapter.launches).toHaveLength(1)
       const agent = liveAgent(ctx, summary.sessionId)
@@ -1358,7 +1359,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'interact',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(responses).toEqual([
@@ -1427,7 +1428,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'deploy',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(permissionQuestion?.questions[0]).toMatchObject({
@@ -1506,7 +1507,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'interact',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(responses).toEqual([
@@ -1546,7 +1547,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'first',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       const agent = liveAgent(ctx, summary.sessionId)
       await agent.whenIdle()
@@ -1613,7 +1614,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'wait',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       const agent = liveAgent(ctx, summary.sessionId)
       await answererEntered.promise
@@ -1661,7 +1662,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'write',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(askedCount).toBe(1)
@@ -1701,7 +1702,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'idle',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       if (saved === undefined) throw new Error('missing fake session')
@@ -1756,7 +1757,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'hi',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(announced).toEqual({
@@ -1787,7 +1788,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'work',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       sessionId = summary.sessionId
       const agent = liveAgent(ctx, sessionId)
@@ -1822,56 +1823,63 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
   })
 
-  it('cascades checkout archive to unarchived members and restores only that batch', async () => {
+  it('cascades archive to unarchived group members and restores only that batch', async () => {
     const root = await workspaceDir()
-    const cwd = await workspaceDir()
     const adapter = new FakeAdapter()
     adapter.behavior = (session, _input, _mode, context) => {
       completeTurn(session, context, 'ok')
     }
     const workspaceRegistry = testWorkspaceRegistry()
     await withCtx(await mount(root, adapter, { workspaceRegistry }), async (ctx) => {
-      const first = await ctx.agentHub.startAgent({
+      const registry = ctx.get('workspaceRegistry')
+      if (registry === undefined) throw new Error('workspace registry unavailable')
+      const parent = await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd },
-        message: 'one',
+        owner: await workspaceOwner(ctx, root),
+        message: 'parent',
       })
-      const checkout = ctx.agentHub
-        .listCheckouts()
-        .find((record) => record.id === first.checkoutId)!
-      await liveAgent(ctx, first.sessionId).whenIdle()
-      const second = await ctx.agentHub.startAgent({
+      await liveAgent(ctx, parent.sessionId).whenIdle()
+      const child = await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'checkout', checkoutId: checkout.id },
-        message: 'two',
+        owner: { kind: 'agent', sessionId: parent.sessionId },
+        message: 'child',
       })
-      await liveAgent(ctx, second.sessionId).whenIdle()
-      // 第一个成员单独归档，不属于 Checkout 归档批次。
-      workspaceRegistry.archived.add(brandString<SessionId>(first.sessionId))
+      await liveAgent(ctx, child.sessionId).whenIdle()
+      const preArchived = await ctx.agentHub.startAgent({
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        owner: { kind: 'agent', sessionId: parent.sessionId },
+        message: 'pre-archived',
+      })
+      await liveAgent(ctx, preArchived.sessionId).whenIdle()
+      // 已经单独归档的子会话不属于本次父会话的归档批次。
+      workspaceRegistry.archived.add(brandString<SessionId>(preArchived.sessionId))
+      const parentId = brandString<SessionId>(parent.sessionId)
 
-      const preview = await ctx.agentHub.previewCheckoutArchive(checkout.id)
-      expect(preview).toEqual({
-        checkoutId: checkout.id,
-        sessionIds: [second.sessionId],
-        active: [],
+      await registry.archiveSession(parentId)
+      expect(workspaceRegistry.archiveCalls.map((call) => call.id)).toEqual([
+        child.sessionId,
+        parent.sessionId,
+      ])
+      expect(hubTableRecords(root, 'session_archive_batches').get(parent.sessionId)).toEqual({
+        childSessionIds: [child.sessionId],
+      })
+      expect(hubTableRecords(root, 'session_group_members').get(child.sessionId)).toEqual({
+        parentSessionId: parent.sessionId,
       })
 
-      const archivedCheckout = await ctx.agentHub.setCheckoutArchived(checkout.id, true)
-      expect(archivedCheckout.archived).toBe(true)
-      expect(workspaceRegistry.archiveCalls.map((call) => call.id)).toEqual([second.sessionId])
-      expect(workspaceRegistry.archived.has(brandString<SessionId>(second.sessionId))).toBe(true)
-
-      const unarchivedCheckout = await ctx.agentHub.setCheckoutArchived(checkout.id, false)
-      expect(unarchivedCheckout.archived).toBe(false)
-      expect(workspaceRegistry.unarchiveCalls).toEqual([second.sessionId])
-      expect(workspaceRegistry.archived.has(brandString<SessionId>(first.sessionId))).toBe(true)
-      expect(workspaceRegistry.archived.has(brandString<SessionId>(second.sessionId))).toBe(false)
+      await registry.unarchiveSession(parentId)
+      expect(workspaceRegistry.unarchiveCalls).toEqual([parent.sessionId, child.sessionId])
+      expect(workspaceRegistry.archived.has(brandString<SessionId>(child.sessionId))).toBe(false)
+      expect(workspaceRegistry.archived.has(parentId)).toBe(false)
+      expect(workspaceRegistry.archived.has(brandString<SessionId>(preArchived.sessionId))).toBe(
+        true,
+      )
+      expect(hubTableRecords(root, 'session_archive_batches').size).toBe(0)
     })
   })
 
-  it('refuses active checkout archive without stopActivity and rolls back partial member archives', async () => {
+  it('refuses active archive without stopActivity and rolls back partial group archives', async () => {
     const root = await workspaceDir()
-    const cwd = await workspaceDir()
     const adapter = new FakeAdapter()
     adapter.activities = [{ id: 'background-1', label: 'Native task' }]
     adapter.behavior = (session, _input, _mode, context) => {
@@ -1886,17 +1894,18 @@ describe('agent hub: agent hub 运行时与交互', () => {
         String(sessionId) === failUnarchiveFor ? new Error('unarchive refused') : undefined,
     })
     await withCtx(await mount(root, adapter, { workspaceRegistry }), async (ctx) => {
-      const first = await ctx.agentHub.startAgent({
+      const registry = ctx.get('workspaceRegistry')
+      if (registry === undefined) throw new Error('workspace registry unavailable')
+      const owner = await workspaceOwner(ctx, root)
+      if (owner.kind !== 'workspace') throw new Error('expected workspace owner')
+      const parent = await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd },
+        owner,
         message: 'one',
       })
-      const checkout = ctx.agentHub
-        .listCheckouts()
-        .find((record) => record.id === first.checkoutId)!
-      const second = await ctx.agentHub.startAgent({
+      const child = await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'checkout', checkoutId: checkout.id },
+        owner: { kind: 'agent', sessionId: parent.sessionId },
         message: 'two',
       })
       await waitFor(
@@ -1904,64 +1913,43 @@ describe('agent hub: agent hub 运行时与交互', () => {
           adapter.sessions.length === 2 && adapter.sessions.every((item) => item.sent.length > 0),
         'running sessions',
       )
+      const parentId = brandString<SessionId>(parent.sessionId)
+      const childId = brandString<SessionId>(child.sessionId)
 
-      const preview = await ctx.agentHub.previewCheckoutArchive(checkout.id)
-      expect(preview.sessionIds).toEqual([first.sessionId, second.sessionId])
-      expect(preview.active.map((entry) => entry.sessionId)).toEqual([
-        first.sessionId,
-        second.sessionId,
-      ])
-      expect(preview.active[0]?.activities.some((activity) => activity.kind === 'harness')).toBe(
-        true,
-      )
-
-      await expect(ctx.agentHub.setCheckoutArchived(checkout.id, true)).rejects.toThrow(
-        /active sessions/,
-      )
+      await expect(
+        registry.archiveAllSessions(brandString<WorkspaceId>(owner.workspaceId)),
+      ).rejects.toBeInstanceOf(WorkspaceActiveSessionsError)
       expect(workspaceRegistry.archiveCalls).toEqual([])
 
-      failArchiveFor = first.sessionId
-      await expect(
-        ctx.agentHub.setCheckoutArchived(checkout.id, true, { stopActivity: true }),
-      ).rejects.toThrow(/archive refused/)
-      expect(workspaceRegistry.archiveCalls).toEqual([{ id: second.sessionId, stop: true }])
-      expect(workspaceRegistry.unarchiveCalls).toEqual([second.sessionId])
+      await expect(registry.archiveSession(parentId)).rejects.toThrow(/session is active/)
+      expect(workspaceRegistry.archiveCalls).toEqual([])
+
+      failArchiveFor = parent.sessionId
+      await expect(registry.archiveSession(parentId, { stopActivity: true })).rejects.toThrow(
+        /archive refused/,
+      )
+      expect(workspaceRegistry.archiveCalls).toEqual([{ id: child.sessionId, stop: true }])
+      expect(workspaceRegistry.unarchiveCalls).toEqual([child.sessionId])
       expect(workspaceRegistry.archived.size).toBe(0)
-      expect(
-        ctx.agentHub.listCheckouts().find((record) => record.id === checkout.id)?.archived,
-      ).toBe(false)
+      expect(hubTableRecords(root, 'session_archive_batches').size).toBe(0)
 
       failArchiveFor = undefined
-      const archivedCheckout = await ctx.agentHub.setCheckoutArchived(checkout.id, true, {
-        stopActivity: true,
+      await registry.archiveSession(parentId, { stopActivity: true })
+      expect(workspaceRegistry.archived.has(parentId)).toBe(true)
+      expect(workspaceRegistry.archived.has(childId)).toBe(true)
+      expect(hubTableRecords(root, 'session_archive_batches').get(parent.sessionId)).toEqual({
+        childSessionIds: [child.sessionId],
       })
-      expect(archivedCheckout.archived).toBe(true)
-      expect(workspaceRegistry.archiveCalls.map((call) => call.id)).toEqual([
-        second.sessionId,
-        second.sessionId,
-        first.sessionId,
-      ])
-      expect(workspaceRegistry.archived.size).toBe(2)
 
-      failUnarchiveFor = first.sessionId
-      await expect(ctx.agentHub.setCheckoutArchived(checkout.id, false)).rejects.toThrow(
-        /failed to unarchive checkout sessions/,
-      )
-      expect(workspaceRegistry.archived.has(brandString<SessionId>(first.sessionId))).toBe(true)
-      expect(workspaceRegistry.archived.has(brandString<SessionId>(second.sessionId))).toBe(false)
-      expect(
-        ctx.agentHub.listCheckouts().find((record) => record.id === checkout.id)?.archived,
-      ).toBe(false)
+      failUnarchiveFor = parent.sessionId
+      await expect(registry.unarchiveSession(parentId)).rejects.toThrow(/unarchive refused/)
+      expect(workspaceRegistry.archived.has(parentId)).toBe(true)
+      expect(workspaceRegistry.archived.has(childId)).toBe(true)
 
       failUnarchiveFor = undefined
-      await ctx.agentHub.setCheckoutArchived(checkout.id, false)
+      await registry.unarchiveSession(parentId)
       expect(workspaceRegistry.archived.size).toBe(0)
-      expect(workspaceRegistry.unarchiveCalls.filter((id) => id === second.sessionId)).toHaveLength(
-        2,
-      )
-      expect(workspaceRegistry.unarchiveCalls.filter((id) => id === first.sessionId)).toHaveLength(
-        1,
-      )
+      expect(hubTableRecords(root, 'session_archive_batches').size).toBe(0)
     })
   })
 
@@ -1978,7 +1966,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await first.ctx.agentHub.startAgent({
         message: 'open',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(first.ctx, root),
       })
       sessionId = summary.sessionId
       const agent = liveAgent(first.ctx, sessionId)
@@ -1991,99 +1979,88 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
   })
 
-  it('binds agents to explicit checkout ids and rolls back failed creation', async () => {
+  it('binds agents to explicit workspace and agent owners and rolls back failed creation', async () => {
     const root = await workspaceDir()
     const cwd = await workspaceDir()
-    const workspaceRegistry = testWorkspaceRegistry({ createId: (path) => 'workspace-' + path })
+    const workspaceRegistry = testWorkspaceRegistry()
     const adapter = new FakeAdapter()
-    adapter.capabilities = { ...adapter.capabilities, fork: true }
     adapter.behavior = (session, _input, _mode, context) => {
       completeTurn(session, context, 'ok')
     }
     const first = await mount(root, adapter, { workspaceRegistry })
-    let freshCwd = ''
-    let failedSessionId = ''
+    let parentId = ''
+    let childId = ''
+    let workspaceId = ''
     try {
-      const one = await createCheckoutFixture(first.ctx, {
-        path: cwd,
-        title: 'one',
-        kind: 'worktree',
-      })
-      const two = await createCheckoutFixture(first.ctx, { path: cwd, title: 'two' })
-      expect(two.id).not.toBe(one.id)
+      const workspace = await ensureWorkspace(first.ctx, cwd)
+      workspaceId = workspace.id
       const parent = await first.ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'checkout', checkoutId: one.id },
+        owner: { kind: 'workspace', workspaceId: workspace.id },
         message: 'hello',
       })
-      await liveAgent(first.ctx, parent.sessionId).whenIdle()
-      expect(parent.checkoutId).toBe(one.id)
-      expect(first.ctx.agentHub.listAgents()[0]).toMatchObject({ checkoutId: one.id, cwd })
+      parentId = parent.sessionId
+      await liveAgent(first.ctx, parentId).whenIdle()
+      expect(parent.parentSessionId).toBeNull()
+      expect(workspace.sessionIds).toContain(brandString<SessionId>(parentId))
+      expect(first.ctx.agentHub.listAgents()[0]).toMatchObject({ parentSessionId: null, cwd })
       const child = await first.ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
         message: 'child',
-        callerSessionId: parent.sessionId,
+        callerSessionId: parentId,
       })
-      await liveAgent(first.ctx, child.sessionId).whenIdle()
-      expect(child.checkoutId).toBe(one.id)
-      const forked = await first.ctx.agentHub.startAgent({
-        runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'checkout', checkoutId: two.id },
-        fork: true,
-        callerSessionId: parent.sessionId,
-        message: 'fork',
-      })
-      await liveAgent(first.ctx, forked.sessionId).whenIdle()
-      expect(forked.checkoutId).toBe(two.id)
-      const created = await first.ctx.agentHub.startAgent({
-        runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd },
-        message: 'new',
-      })
-      await liveAgent(first.ctx, created.sessionId).whenIdle()
-      expect(created.checkoutId).not.toBe(one.id)
-      expect(created.checkoutId).not.toBe(two.id)
-      const beforeFailure = first.ctx.agentHub.listCheckouts().length
+      childId = child.sessionId
+      await liveAgent(first.ctx, childId).whenIdle()
+      expect(child.parentSessionId).toBe(parentId)
+      expect(workspace.sessionIds).not.toContain(brandString<SessionId>(childId))
+      expect((await first.ctx.agentHub.describe()).sessionGroups).toEqual([
+        { sessionId: childId, parentSessionId: parentId },
+      ])
+
       adapter.models = [
         { id: 'same', reasoningEfforts: [], defaultReasoningEffort: null },
         { id: 'same', reasoningEfforts: [], defaultReasoningEffort: null },
       ]
-      freshCwd = await workspaceDir()
+      const freshCwd = await workspaceDir()
+      const freshWorkspace = await ensureWorkspace(first.ctx, freshCwd)
       await expect(
         first.ctx.agentHub.startAgent({
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: freshCwd },
+          owner: { kind: 'workspace', workspaceId: freshWorkspace.id },
           message: 'bad',
         }),
       ).rejects.toThrow(/duplicate model id/)
-      expect(first.ctx.agentHub.listCheckouts()).toHaveLength(beforeFailure)
+      expect(freshWorkspace.sessionIds).toEqual([])
       const snapshots = await first.ctx.sessionPersistence.list()
       const failedSessions = snapshots.filter(
         (snapshot) =>
           snapshot.header.cwd === freshCwd && String(snapshot.header.id).startsWith('hub-fake-'),
       )
       expect(failedSessions).toHaveLength(1)
-      failedSessionId = String(failedSessions[0]?.header.id)
+      const failedSessionId = String(failedSessions[0]?.header.id)
       await expect(first.ctx.agentHub.getSessionState(failedSessionId)).rejects.toThrow(
         /no Agent Hub record/,
       )
-      await first.ctx.agentHub.setCheckoutArchived(one.id, true)
+      workspaceRegistry.archived.add(brandString<SessionId>(parentId))
       await expect(
         first.ctx.agentHub.startAgent({
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'checkout', checkoutId: one.id },
+          owner: { kind: 'agent', sessionId: parentId },
           message: 'archived',
         }),
       ).rejects.toThrow(/archived/)
+      workspaceRegistry.archived.delete(brandString<SessionId>(parentId))
       await expect(
         first.ctx.agentHub.startAgent({
           runtime: { kind: 'adapter', adapterId: 'fake' },
+          owner: { kind: 'workspace', workspaceId: workspace.id },
           message: '  ',
         }),
       ).rejects.toThrow(/message must not be empty/)
-      const afterFailure = await first.ctx.agentHub.describe()
-      expect(afterFailure.checkouts).toHaveLength(beforeFailure)
-      expect(afterFailure.checkouts.some((checkout) => checkout.path === freshCwd)).toBe(false)
+      const described = await first.ctx.agentHub.describe()
+      expect(
+        described.workspaces.find((entry) => entry.id === freshWorkspace.id)?.sessionIds,
+      ).toEqual([])
     } finally {
       await first.ctx.fiber.dispose()
     }
@@ -2091,18 +2068,11 @@ describe('agent hub: agent hub 运行时与交互', () => {
     expect(stored.subarray(0, 16).toString()).toBe('SQLite format 3' + String.fromCharCode(0))
     const second = await mount(root, new FakeAdapter(), { workspaceRegistry })
     try {
-      const beforeDescribe = second.ctx.agentHub.listCheckouts()
-      expect(beforeDescribe).toHaveLength(3)
-      expect(beforeDescribe.find((checkout) => checkout.path === freshCwd)).toBeUndefined()
-      expect(beforeDescribe[0]).toMatchObject({
-        id: expect.any(String),
-        archived: true,
-        kind: 'worktree',
-        path: cwd,
-      })
       const state = await second.ctx.agentHub.describe()
-      expect(state.checkouts).toHaveLength(3)
-      expect(state.checkouts.find((checkout) => checkout.path === freshCwd)).toBeUndefined()
+      expect(state.workspaces.find((entry) => entry.id === workspaceId)?.sessionIds).toEqual([
+        parentId,
+      ])
+      expect(state.sessionGroups).toEqual([{ sessionId: childId, parentSessionId: parentId }])
     } finally {
       await second.ctx.fiber.dispose()
     }
@@ -2122,7 +2092,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await first.ctx.agentHub.startAgent({
         message: 'persist',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(first.ctx, root),
       })
       sessionId = summary.sessionId
       await liveAgent(first.ctx, sessionId).whenIdle()
@@ -2180,7 +2150,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'start',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       const agent = liveAgent(ctx, summary.sessionId)
       await waitFor(
@@ -2223,7 +2193,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'first',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       const agent = liveAgent(ctx, summary.sessionId)
       const session = adapter.sessions[0]
@@ -2302,7 +2272,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'first',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       const agent = liveAgent(ctx, summary.sessionId)
       await agent.whenIdle()
@@ -2379,7 +2349,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'first',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       const agent = liveAgent(ctx, summary.sessionId)
       await waitFor(() => agent.status === 'idle' && rejectFirst !== undefined, 'first turn end')
@@ -2425,7 +2395,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'first',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       const agent = liveAgent(ctx, summary.sessionId)
       const session = adapter.sessions[0]
@@ -2463,7 +2433,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'first',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(lastTurnEnd(events).data.reason).toMatchObject({
@@ -2490,7 +2460,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'first',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       const agent = liveAgent(ctx, summary.sessionId)
       await agent.whenIdle()
@@ -2574,7 +2544,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'hello',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const followup = adapter.sessions[0]!.sent.find((item) => item.mode === 'followup')!
@@ -2615,7 +2585,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
     await withCtx(await mount(root, adapter), async (ctx) => {
       const summary = await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
         message: 'seed',
       })
       const agent = liveAgent(ctx, summary.sessionId)
@@ -2644,10 +2614,9 @@ describe('agent hub: agent hub 运行时与交互', () => {
       completeTurn(session, context, 'ok')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const checkout = await createCheckoutFixture(ctx, { path: root })
       const summary = await ctx.agentHub.startBlankAgent({
         adapterId: 'fake',
-        checkoutId: checkout.id,
+        owner: await workspaceOwner(ctx, root),
       })
       const agent = liveAgent(ctx, summary.sessionId)
       const transitions: string[] = []
@@ -2736,7 +2705,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
       try {
         const summary = await ctx.agentHub.startAgent({
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: root },
+          owner: await workspaceOwner(ctx, root),
           message: 'run tool',
         })
         const agent = liveAgent(ctx, summary.sessionId)
@@ -2753,21 +2722,15 @@ describe('agent hub: agent hub 运行时与交互', () => {
     }
   })
 
-  it('keeps a newly created checkout and member when completeStarted fails after activation', async () => {
+  it('keeps a committed session and member when completeStarted fails after activation', async () => {
     const root = await workspaceDir()
-    const parentCwd = await workspaceDir()
     const freshCwd = await workspaceDir()
     const adapter = new FakeAdapter()
     adapter.behavior = (session, _input, _mode, context) => {
       completeTurn(session, context, 'ok')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
-      const parent = await ctx.agentHub.startAgent({
-        runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: parentCwd },
-        message: 'parent',
-      })
-      await liveAgent(ctx, parent.sessionId).whenIdle()
+      const workspace = await ensureWorkspace(ctx, freshCwd)
       const db = new DatabaseSync(join(root, 'agent-hub.sqlite'))
       try {
         db.exec(
@@ -2780,33 +2743,27 @@ describe('agent hub: agent hub 运行时与交互', () => {
       try {
         await ctx.agentHub.startAgent({
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: freshCwd },
+          owner: { kind: 'workspace', workspaceId: workspace.id },
           message: 'child',
-          createdBy: parent.sessionId,
+          createdBy: 'missing-creator',
         })
       } catch (error: unknown) {
         caught = error
       }
-      expect(caught instanceof Error ? caught.message : String(caught)).toMatch(
-        /birth write failed/,
-      )
-      const checkouts = ctx.agentHub.listCheckouts()
-      expect(checkouts.map((checkout) => checkout.path).toSorted()).toEqual(
-        [parentCwd, freshCwd].toSorted(),
-      )
-      const child = checkouts.find((checkout) => checkout.path === freshCwd)
-      expect(child?.firstSessionId).toBeDefined()
       const message = caught instanceof Error ? caught.message : String(caught)
-      expect(message).toContain('sessionId=' + child!.firstSessionId)
-      expect(message).toContain('checkoutId=' + child!.id)
+      expect(message).toMatch(/birth write failed/)
+      expect(message).toContain('sessionId=')
+      const committed = [...hubTableRecords(root, 'adapter_sessions').keys()]
+      expect(committed).toHaveLength(1)
+      expect(workspace.sessionIds.map(String)).toEqual(committed)
       const described = await ctx.agentHub.describe()
-      expect(
-        described.checkouts.find((checkout) => checkout.path === freshCwd)?.sessionIds,
-      ).toContain(child!.firstSessionId)
+      expect(described.workspaces.find((entry) => entry.id === workspace.id)?.sessionIds).toEqual(
+        committed,
+      )
     })
   })
 
-  it('cleans an uncommitted new checkout, artifacts and session log when member binding fails', async () => {
+  it('cleans an uncommitted session, artifacts and session log when adapter commit fails', async () => {
     const root = await workspaceDir()
     const freshCwd = await workspaceDir()
     const adapter = new FakeAdapter()
@@ -2814,10 +2771,11 @@ describe('agent hub: agent hub 运行时与交互', () => {
       completeTurn(session, context, 'ok')
     }
     await withCtx(await mount(root, adapter), async (ctx) => {
+      const workspace = await ensureWorkspace(ctx, freshCwd)
       const db = new DatabaseSync(join(root, 'agent-hub.sqlite'))
       try {
         db.exec(
-          "CREATE TRIGGER fail_sessions BEFORE INSERT ON u_agent_hub_sessions BEGIN SELECT RAISE(ABORT, 'session write failed'); END",
+          "CREATE TRIGGER fail_sessions BEFORE INSERT ON u_agent_hub_adapter_sessions BEGIN SELECT RAISE(ABORT, 'session write failed'); END",
         )
       } finally {
         db.close()
@@ -2825,13 +2783,13 @@ describe('agent hub: agent hub 运行时与交互', () => {
       await expect(
         ctx.agentHub.startAgent({
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: freshCwd },
+          owner: { kind: 'workspace', workspaceId: workspace.id },
           message: 'child',
         }),
       ).rejects.toThrow(/session write failed/)
-      expect(ctx.agentHub.listCheckouts()).toEqual([])
-      expect(hubTableRecords(root, 'checkouts').size).toBe(0)
-      expect(hubTableRecords(root, 'sessions').size).toBe(0)
+      expect(workspace.sessionIds).toEqual([])
+      expect(hubTableRecords(root, 'adapter_sessions').size).toBe(0)
+      expect(hubTableRecords(root, 'session_group_members').size).toBe(0)
       expect(hubTableRecords(root, 'session_adapter_configs').size).toBe(0)
       expect(hubTableRecords(root, 'session_adapter_resume_handles').size).toBe(0)
     })
@@ -2859,7 +2817,7 @@ describe('agent hub: agent hub 运行时与交互', () => {
         try {
           const summary = await ctx.agentHub.startAgent({
             runtime: { kind: 'adapter', adapterId: 'fake' },
-            target: { kind: 'new-checkout', cwd: root },
+            owner: await workspaceOwner(ctx, root),
             message: 'first',
           })
           const agent = liveAgent(ctx, summary.sessionId)

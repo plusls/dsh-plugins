@@ -68,24 +68,12 @@ import type { JsonValue } from '../shared/schema/common.ts'
 
 export { TOOL_CLAIM_TIMEOUT_MS } from './tool-claims.ts'
 
-export type HubCheckoutBinding =
-  { readonly kind: 'checkout'; readonly checkoutId: string } | { readonly kind: 'draft' }
-
 export interface HubRuntimeChangeRequest {
   readonly modelChange?: {
     readonly model?: string
     readonly reasoningEffort?: string
   }
   readonly configChanges?: HarnessConfigChanges
-}
-
-interface DraftHubAgentState {
-  readonly adapterType: string
-  readonly adapterId: string
-  readonly origin: SessionOrigin
-  readonly createdAt: number
-  config: SessionAdapterConfig
-  resumeHandle: HarnessPersistence | null
 }
 
 interface LaunchPrompt {
@@ -102,8 +90,6 @@ export interface HubAgentInit {
   readonly adapterInfo: RegisteredAdapterInfo
   readonly origin: HarnessLaunchOrigin
   readonly relations: HubRelations
-  readonly binding: HubCheckoutBinding
-  readonly ensureCheckout: (sessionId: string, session: Session) => Promise<void>
   /** 仅新建 Session 时提供；恢复已有 Session 时状态已在 SQLite 中。 */
   readonly sessionOrigin?: SessionOrigin
   readonly initialConfig?: SessionAdapterConfig
@@ -112,10 +98,8 @@ export interface HubAgentInit {
   readonly initialPersistence?: HarnessPersistence
   /** fork/revert 时只供握手读取的父句柄，不写入子会话的恢复句柄。 */
   readonly handshakePersistence?: HarnessPersistence
-  /** 主记录提交前的回调：回退点等附属数据必须在 Checkout 与配置写入后、sessions 主记录前完成。 */
+  /** 主记录提交前的回调：回退点等附属数据必须在 adapter 会话记录写入前完成。 */
   readonly beforeCommit?: () => Promise<void>
-  /** 与整组归档共享的写临界区。 */
-  readonly serializeCheckoutWrite?: <T>(task: () => Promise<T>) => Promise<T>
   readonly providerId: string
   readonly tools: HarnessToolServer
   readonly attachments: HarnessAttachments
@@ -137,9 +121,6 @@ export class HubAgent implements Agent {
   private readonly records: HubRecords
   private readonly persistence: HubPersistence
   private readonly relations: HubRelations
-  private binding: HubCheckoutBinding
-  private draftState: DraftHubAgentState | undefined
-  private readonly ensureCheckout: (sessionId: string, session: Session) => Promise<void>
   private stateTail: Promise<void> = Promise.resolve()
   private readonly sessionOrigin: SessionOrigin | undefined
   private readonly origin: HarnessLaunchOrigin
@@ -150,7 +131,6 @@ export class HubAgent implements Agent {
   private readonly handshakePersistence: HarnessPersistence | undefined
   private handshakePersistenceReadable = true
   private readonly beforeCommit: (() => Promise<void>) | undefined
-  private readonly serializeCheckoutWrite: <T>(task: () => Promise<T>) => Promise<T>
   private sessionConfig: HarnessConfigState | undefined
   private sessionCatalog: HarnessCatalog | undefined
   private appliedSelection: ModelSelection | undefined
@@ -181,8 +161,6 @@ export class HubAgent implements Agent {
     this.adapter = init.adapter
     this.adapterInfo = init.adapterInfo
     this.relations = init.relations
-    this.binding = init.binding
-    this.ensureCheckout = init.ensureCheckout
     this.sessionOrigin = init.sessionOrigin
     this.origin = init.origin
     this.initialConfig = init.initialConfig
@@ -191,7 +169,6 @@ export class HubAgent implements Agent {
     this.initialPersistence = init.initialPersistence
     this.handshakePersistence = init.handshakePersistence
     this.beforeCommit = init.beforeCommit
-    this.serializeCheckoutWrite = init.serializeCheckoutWrite ?? (async (task) => await task())
     this.requestedSelection = init.requestedSelection
     this.providerId = init.providerId
     this.dispatch = agentEvents(init.loopCtx, this)
@@ -292,9 +269,6 @@ export class HubAgent implements Agent {
         await this.applyHarnessWorkingDirectory(cwd)
       },
       currentWorkingDirectory: () => this.currentWorkingDirectory(),
-      ensureDraftSession: async () => {
-        await this.ensureDraftSession()
-      },
       prepareFirstTurnHarness: async (signal) => await this.prepareFirstTurnHarness(signal),
       takeCommandInput: (messages) => this.takeCommandInput(messages),
       refreshCommands: async () => {
@@ -354,10 +328,6 @@ export class HubAgent implements Agent {
     return this.adapterInfo.capabilities
   }
 
-  isDraftSession(): boolean {
-    return this.binding.kind === 'draft'
-  }
-
   private serializeState<T>(task: () => Promise<T>): Promise<T> {
     const next = this.stateTail.then(task, task)
     this.stateTail = next.then(
@@ -368,8 +338,6 @@ export class HubAgent implements Agent {
   }
 
   private adapterConfig(): SessionAdapterConfig {
-    if (this.draftState !== undefined) return this.draftState.config
-    if (this.binding.kind === 'draft') return { mode: null, providerOptions: {} }
     return this.relations.adapterConfigOf(String(this.id))
   }
 
@@ -385,173 +353,80 @@ export class HubAgent implements Agent {
 
   private async writeAdapterConfig(config: SessionAdapterConfig): Promise<void> {
     await this.serializeState(async () => {
-      if (this.draftState !== undefined) {
-        this.draftState.config = config
-        return
-      }
-      if (this.binding.kind === 'draft')
-        throw new Error('draft Hub Session has no in-memory state: ' + String(this.id))
       await this.relations.writeAdapterConfig(String(this.id), config)
     })
   }
 
   private async readResumeHandle(): Promise<HarnessPersistence | null> {
-    if (this.draftState !== undefined) {
-      return (
-        this.draftState.resumeHandle ??
-        (this.handshakePersistenceReadable ? (this.handshakePersistence ?? null) : null)
-      )
+    const stored = this.relations.resumeHandleOf(String(this.id))
+    if (stored !== undefined) return stored
+    if (this.relations.adapterSession(String(this.id)) !== undefined) return null
+    if (this.handshakePersistenceReadable && this.handshakePersistence !== undefined) {
+      return this.handshakePersistence
     }
-    if (this.binding.kind === 'draft') return this.initialPersistence ?? null
-    return this.relations.resumeHandleOf(String(this.id)) ?? null
+    return this.initialPersistence ?? null
   }
 
   private async writeResumeHandle(state: HarnessPersistence): Promise<void> {
     await this.serializeState(async () => {
-      if (this.draftState !== undefined) {
-        this.draftState.resumeHandle = state
-        this.handshakePersistenceReadable = false
-        return
-      }
-      if (this.binding.kind === 'draft')
-        throw new Error('draft Hub Session has no in-memory state: ' + String(this.id))
       await this.relations.writeResumeHandle(String(this.id), state)
+      this.handshakePersistenceReadable = false
     })
   }
 
   private async clearResumeHandle(): Promise<void> {
     await this.serializeState(async () => {
-      if (this.draftState !== undefined) {
-        this.draftState.resumeHandle = null
-        this.handshakePersistenceReadable = false
-        return
-      }
-      if (this.binding.kind === 'draft') return
       await this.relations.deleteResumeHandle(String(this.id))
+      this.handshakePersistenceReadable = false
     })
   }
 
   async initializeSessionRecord(): Promise<void> {
     await this.serializeState(async () => {
-      if (this.sessionOrigin !== undefined) {
-        const config = this.initialConfig ?? { mode: null, providerOptions: {} }
-        this.draftState = {
-          adapterType: this.adapter.type,
-          adapterId: this.adapter.id,
-          origin: this.sessionOrigin,
-          createdAt: this.session.header.createdAt,
-          config,
-          resumeHandle: this.initialPersistence ?? null,
-        }
+      if (this.sessionOrigin !== undefined && this.initialConfig !== undefined) {
+        await this.relations.writeAdapterConfig(String(this.id), this.initialConfig)
       }
     })
   }
 
-  /** 已绑定已有 Checkout 的 adapter 会话在握手成功后提交：配置、恢复句柄、最后写主记录。 */
+  /** 新建 adapter 会话在握手成功后写主记录；配置与恢复句柄已在握手期间按需写入。 */
   async commitSessionRecord(): Promise<void> {
     await this.serializeState(async () => {
-      if (this.binding.kind !== 'checkout') return
-      const state = this.draftState
-      if (state === undefined) return
-      if (this.relations.sessionRecord(String(this.id)) !== undefined) {
-        throw new Error(
-          'session ' + String(this.id) + ' already belongs to checkout ' + this.binding.checkoutId,
-        )
+      if (this.sessionOrigin === undefined) return
+      if (this.relations.adapterSession(String(this.id)) !== undefined) {
+        throw new Error('session already has an adapter session record: ' + String(this.id))
       }
-      const checkoutId = this.binding.checkoutId
-      await this.serializeCheckoutWrite(async () => {
-        const checkout = this.relations.checkout(checkoutId)
-        if (checkout === undefined || checkout.archived)
-          throw new Error('checkout is unavailable: ' + checkoutId)
-        const openedDirectory = this.connection.openedDirectory()
-        const dropResumeHandle =
-          openedDirectory !== undefined && openedDirectory !== this.currentCwd()
-        if (dropResumeHandle) state.resumeHandle = null
-        await this.relations.writeAdapterConfig(String(this.id), state.config)
-        if (!dropResumeHandle && state.resumeHandle !== null) {
-          await this.relations.writeResumeHandle(String(this.id), state.resumeHandle)
-        }
-        await this.beforeCommit?.()
-        await this.relations.writeAdapterSession(String(this.id), {
-          checkoutId,
-          adapterType: state.adapterType,
-          adapterId: state.adapterId,
-          origin: state.origin,
-          createdAt: state.createdAt,
-        })
-        this.draftState = undefined
+      const openedDirectory = this.connection.openedDirectory()
+      const dropResumeHandle =
+        openedDirectory !== undefined && openedDirectory !== this.currentCwd()
+      if (dropResumeHandle) await this.relations.deleteResumeHandle(String(this.id))
+      // 导入会话的初始句柄在握手期间可能尚未被 adapter 重写，提交时补写以便冷恢复。
+      if (
+        !dropResumeHandle &&
+        this.initialPersistence !== undefined &&
+        this.relations.resumeHandleOf(String(this.id)) === undefined
+      ) {
+        await this.relations.writeResumeHandle(String(this.id), this.initialPersistence)
+      }
+      await this.beforeCommit?.()
+      await this.relations.writeAdapterSession(String(this.id), {
+        adapterType: this.adapter.type,
+        adapterId: this.adapter.id,
+        origin: this.sessionOrigin,
+        createdAt: this.session.header.createdAt,
       })
     })
   }
 
-  /** 草稿会话在首轮开始前按目标完成成员提交；成功后 binding 变为 checkout，重复调用为空操作。 */
-  async ensureDraftSession(): Promise<void> {
-    if (this.binding.kind === 'draft') await this.ensureCheckout(String(this.id), this.session)
-  }
-
-  /** 首轮提交前完成建组入库；目录变化时释放旧空壳，让后续 ensure 以 create 语义重新打开。 */
+  /** 首轮开始时目录可能因 Forge worktree 变化；释放旧连接以 create 语义重新打开。 */
   async prepareFirstTurnHarness(signal: AbortSignal): Promise<boolean> {
     signal.throwIfAborted()
-    await this.ensureDraftSession()
     const openedDirectory = this.connection.openedDirectory()
     if (openedDirectory === undefined || openedDirectory === this.currentCwd()) return false
     await this.connection.reopenForReconnect()
     this.appliedSelection = undefined
     await this.clearResumeHandle()
     return true
-  }
-
-  /** 将草稿会话连同配置与初始句柄一次性写入 SQLite；必须已有真实 Checkout。 */
-  async bindCheckout(checkoutId: string): Promise<void> {
-    await this.serializeState(async () => {
-      if (this.binding.kind === 'checkout') {
-        if (this.binding.checkoutId === checkoutId && this.draftState === undefined) return
-        throw new Error(
-          'session ' + String(this.id) + ' already belongs to checkout ' + this.binding.checkoutId,
-        )
-      }
-      const state = this.draftState
-      if (state === undefined)
-        throw new Error('draft Hub Session has no in-memory state: ' + String(this.id))
-      await this.serializeCheckoutWrite(async () => {
-        const checkout = this.relations.checkout(checkoutId)
-        if (checkout === undefined || checkout.archived)
-          throw new Error('checkout is unavailable: ' + checkoutId)
-        const openedDirectory = this.connection.openedDirectory()
-        const dropResumeHandle =
-          openedDirectory !== undefined && openedDirectory !== this.currentCwd()
-        if (dropResumeHandle) state.resumeHandle = null
-        try {
-          await this.relations.writeAdapterConfig(String(this.id), state.config)
-          if (!dropResumeHandle && state.resumeHandle !== null) {
-            await this.relations.writeResumeHandle(String(this.id), state.resumeHandle)
-          }
-          await this.beforeCommit?.()
-          await this.relations.writeAdapterSession(String(this.id), {
-            checkoutId,
-            adapterType: state.adapterType,
-            adapterId: state.adapterId,
-            origin: state.origin,
-            createdAt: state.createdAt,
-          })
-          this.binding = { kind: 'checkout', checkoutId }
-          this.draftState = undefined
-        } catch (error: unknown) {
-          if (this.relations.sessionRecord(String(this.id)) === undefined) {
-            try {
-              await this.relations.deleteUncommittedSessionArtifacts(String(this.id))
-            } catch (caught: unknown) {
-              throw new AggregateError(
-                [error, caught],
-                'failed to bind checkout and clean partial session state',
-                { cause: caught },
-              )
-            }
-          }
-          throw error
-        }
-      })
-    })
   }
 
   /** 打开原生会话，读取当前配置与目录，并让 Session 的选择记录与目录自洽。 */

@@ -19,19 +19,19 @@
   <rect class="bg" x="0" y="0" width="1120" height="700" rx="12"/>
 
   <text class="title" x="32" y="34">dsh-agent-hub 模块分层与数据权威边界</text>
-  <text class="subtitle" x="32" y="55">外部信任边界做一次性 Zod 校验，内部通过单向模块组合与判别联合类型维护 Checkout 分组与双运行时会话</text>
+  <text class="subtitle" x="32" y="55">外部信任边界做一次性 Zod 校验，内部通过单向模块组合与判别联合类型维护 session_group 归属树与双运行时会话</text>
 
   <!-- Layer 1: Entry Surfaces -->
   <rect x="32" y="74" width="516" height="106" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
   <text class="group-title" x="48" y="97" fill="#1e3a8a">Web 客户端层（src/client/ · 无运行时 Zod）</text>
-  <text class="card-text" x="48" y="119">• 侧栏导航：接管侧栏槽位，渲染注意力队列与 Workspace → Checkout 树</text>
+  <text class="card-text" x="48" y="119">• 原生侧栏：保留 DSH Workspace → Session 导航，不接管侧栏槽位</text>
   <text class="card-text" x="48" y="140">• 会话槽位：草稿运行时下拉、模型与权限选择器，消息回退按钮与右侧面板</text>
   <text class="card-text" x="48" y="161">• 状态同步：共享 HubState 合并刷新与按 sessionId 索引的 SSE 订阅</text>
 
   <rect x="572" y="74" width="516" height="106" rx="10" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.5"/>
   <text class="group-title" x="588" y="97" fill="#4c1d95">管理工具与公开 SDK 契约（src/host/tools.ts · index.ts）</text>
-  <text class="card-text" x="588" y="119">• 15 个 hub_* 工具：统一管理外部 adapter 与绑定 Checkout 的原生会话</text>
-  <text class="card-text" x="588" y="140">• 入口转换：扁平工具入参在边界一次性校验并转换为 HubTargetLocation 等判别联合</text>
+  <text class="card-text" x="588" y="119">• 15 个 hub_* 工具：统一管理外部 adapter 与归属树中的原生会话</text>
+  <text class="card-text" x="588" y="140">• 入口转换：扁平工具入参在边界一次性校验并转换为 SessionOwner 等判别联合</text>
   <text class="card-text" x="588" y="161">• 窄化包导出：仅向外部插件暴露 Adapter SDK 契约、MCP 命名常量与共享 dsh skill</text>
 
   <!-- Connectors Layer 1 -> Layer 2 -->
@@ -45,10 +45,10 @@
   <text class="group-title" x="48" y="242" fill="#1e293b">AgentHubService 宿主门面与平级领域模块（src/host/service.ts · 单向无环依赖）</text>
 
   <rect x="48" y="256" width="246" height="102" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
-  <text class="card-title" x="62" y="277">CheckoutManager</text>
-  <text class="card-text" x="62" y="298">• 分组增删、路径与工作区解析</text>
-  <text class="card-text" x="62" y="318">• 内存草稿提交与启动历史收编</text>
-  <text class="card-text" x="62" y="338">• 整组归档串行锁与首会话尾置</text>
+  <text class="card-title" x="62" y="277">SessionGroupManager</text>
+  <text class="card-text" x="62" y="298">• Owner 解析、归属树与换 owner</text>
+  <text class="card-text" x="62" y="318">• 继承环境、worktree 目录与草稿提交</text>
+  <text class="card-text" x="62" y="338">• 级联归档、批次恢复与串行锁</text>
 
   <rect x="308" y="256" width="246" height="102" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
   <text class="card-title" x="322" y="277">SessionIdentity</text>
@@ -76,8 +76,8 @@
   <rect x="32" y="412" width="464" height="124" rx="10" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.5"/>
   <text class="group-title" x="48" y="435" fill="#92400e">DSH 宿主桥接与原生会话接入</text>
   <text class="card-text" x="48" y="457">• RegistryBridge：拦截 adapter 记录与 hub-* 前缀，隔离原生恢复</text>
-  <text class="card-text" x="48" y="478">• WorkspaceArchiveBridge：按首会话 ID 隔离重入，触发整组级联归档</text>
-  <text class="card-text" x="48" y="499">• SessionForkBridge：将原生界面分叉导向同 Checkout 归属绑定</text>
+  <text class="card-text" x="48" y="478">• WorkspaceArchiveBridge：包装归档/恢复/整组归档入口并接入归属树级联语义</text>
+  <text class="card-text" x="48" y="499">• SessionForkBridge：将原生界面分叉继承源会话 owner</text>
   <text class="card-text" x="48" y="520">• NativeSession：经 typert 查找唤醒冷原生会话并保留 preset</text>
 
   <rect x="520" y="412" width="568" height="124" rx="10" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.5"/>
@@ -102,8 +102,8 @@
 
   <rect x="284" y="574" width="276" height="104" rx="8" fill="#eef2ff" stroke="#818cf8"/>
   <text class="card-title" x="298" y="596">2. Hub 自有 SQLite（agent_hub 域）</text>
-  <text class="card-text" x="298" y="617">• checkouts 与 archive_batches</text>
-  <text class="card-text" x="298" y="637">• sessions（checkout_id 恒非空）</text>
+  <text class="card-text" x="298" y="617">• session_group_members 与 session_archive_batches</text>
+  <text class="card-text" x="298" y="637">• adapter_sessions 与出生、依赖关系</text>
   <text class="card-text" x="298" y="657">• 配置、恢复句柄与消息恢复点表</text>
 
   <rect x="576" y="574" width="248" height="104" rx="8" fill="#f0f9ff" stroke="#7dd3fc"/>

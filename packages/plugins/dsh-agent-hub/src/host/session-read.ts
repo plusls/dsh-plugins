@@ -42,23 +42,6 @@ export async function readHubSession(
   }
 }
 
-/** 只需要会话头部的读取使用该入口，避免 live 观察为了取 createdAt 而复制完整事件数组。 */
-export async function readHubSessionHeader(
-  ctx: Context,
-  id: SessionId,
-  signal?: AbortSignal,
-): Promise<SessionHeader> {
-  const observation: SessionObservation = await ctx.sessionQuery.observeSession(id, {
-    ...(signal === undefined ? {} : { signal }),
-    projectionMode: 'none',
-  })
-  try {
-    return observation.header
-  } finally {
-    observation[Symbol.dispose]()
-  }
-}
-
 export interface PersistedHubSession {
   readonly data: ReadonlySessionData
   readonly header: SessionHeader
