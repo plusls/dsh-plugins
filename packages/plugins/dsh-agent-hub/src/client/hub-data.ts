@@ -76,6 +76,29 @@ let hubFetchTimer: ReturnType<typeof setTimeout> | undefined
 let hubFetchRerun = false
 let hubFetchController: AbortController | undefined
 let hubFetchGeneration = 0
+const LOCAL_DRAFT_TTL_MS = 10_000
+const localDrafts = new Map<
+  string,
+  { readonly draft: HubDraftSessionView; readonly createdAt: number }
+>()
+
+/** 把新建响应返回的草稿合并进已有快照；权威快照包含同 id 草稿后移除本地待确认记录。 */
+function mergeLocalDrafts(hub: HubState): HubState {
+  const pending: HubDraftSessionView[] = []
+  const now = Date.now()
+  for (const [sessionId, entry] of localDrafts) {
+    if (hub.drafts.some((draft) => draft.sessionId === sessionId)) {
+      localDrafts.delete(sessionId)
+      continue
+    }
+    if (now - entry.createdAt > LOCAL_DRAFT_TTL_MS) {
+      localDrafts.delete(sessionId)
+      continue
+    }
+    pending.push(entry.draft)
+  }
+  return pending.length === 0 ? hub : { ...hub, drafts: [...hub.drafts, ...pending] }
+}
 
 function publishHubSnapshot(next: HubStateSnapshot): void {
   hubSnapshot = next
@@ -128,10 +151,24 @@ export function draftRuntimeIsAdapter(hub: HubState | undefined, sessionId: stri
 
 /** 草稿配置或运行时变更成功后立即同步本地草稿快照，避免菜单与提交使用旧配置。 */
 export function applyHubDraftView(view: HubDraftSessionView): void {
+  const pending = localDrafts.get(view.sessionId)
+  if (pending !== undefined) {
+    localDrafts.set(view.sessionId, { draft: view, createdAt: pending.createdAt })
+  }
   const hub = hubSnapshot.hub
   if (hub === undefined) return
   const drafts = hub.drafts.map((draft) => (draft.sessionId === view.sessionId ? view : draft))
   publishHubSnapshot({ ...hubSnapshot, hub: { ...hub, drafts } })
+}
+
+/** 新建草稿成功后立即登记归属，避免打开 Hero 到权威快照到达之间按普通会话处理。 */
+export function rememberHubDraft(view: HubDraftSessionView): void {
+  const hub = hubSnapshot.hub
+  if (hub?.drafts.some((draft) => draft.sessionId === view.sessionId) === true) return
+  localDrafts.set(view.sessionId, { draft: view, createdAt: Date.now() })
+  if (hub !== undefined) {
+    publishHubSnapshot({ ...hubSnapshot, hub: mergeLocalDrafts(hub) })
+  }
 }
 
 function scheduleHubStateRefresh(delayMs: number): void {
@@ -155,7 +192,7 @@ function fetchHubStateNow(): Promise<void> {
     .then(
       (hub) => {
         if (hubFetchGeneration !== generation) return
-        publishHubSnapshot({ hub, error: undefined, loading: false })
+        publishHubSnapshot({ hub: mergeLocalDrafts(hub), error: undefined, loading: false })
       },
       (caught: unknown) => {
         if (controller.signal.aborted || hubFetchGeneration !== generation) return
@@ -208,6 +245,7 @@ export function installHubStateSync(): () => void {
     hubFetchController = undefined
     hubFetchInFlight = undefined
     hubFetchRerun = false
+    localDrafts.clear()
     if (hubSnapshot.loading) publishHubSnapshot({ ...hubSnapshot, loading: false })
   }
 }
@@ -244,6 +282,14 @@ export function mainViewSessionIds(state: SessionListState): ReadonlySet<string>
     if ((row.retainedBy.mainView ?? 0) > 0) ids.add(id)
   }
   return ids
+}
+
+/** 当前主视图会话：优先返回 blank 会话，匹配 Hero 区域的实际渲染对象。 */
+export function mainViewSessionId(state: SessionListState): string | undefined {
+  for (const [id, row] of Object.entries(state.byId)) {
+    if ((row.retainedBy.mainView ?? 0) > 0 && row.blank) return id
+  }
+  return [...mainViewSessionIds(state)][0]
 }
 
 function projectedString(values: object | undefined, key: string): string | undefined {

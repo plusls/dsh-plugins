@@ -15,7 +15,7 @@
    - `SessionLifecycle`（`src/host/session-lifecycle.ts`）：负责原生与外部会话的创建、外部历史导入、同适配器分叉、消息级回退，以及冷会话恢复校验与按 `sessionId` 的单飞去重。
    - `SessionOperations`（`src/host/session-operations.ts`）：负责在线与冷态会话快照枚举、归属过滤、活动流裁剪、单次前置 `describe()` 配置变更、跨会话消息投递与受管会话取消。
 3. **单会话翻译引擎层**：`HubAgent`（`src/host/agent.ts`）实现标准 DSH `Agent` 接口，内部由 `HarnessConnection`、`HubTurnDriver`、`HubTurnStream`、`HubToolHost`、`HubToolClaims`、`HubInteractions` 与 `HubInbox` 协作，将外部进程协议实时映射为 DSH 会话事件。
-4. **受控宿主桥接层**：由于 DSH 上游暂未内置多运行时工厂路由、草稿首条消息分流与归档级联钩子，插件将必要的方法包装集中隔离在 `src/host/dsh-compat/` 目录中；客户端对应的提交与命令可见性包装隔离在 `src/client/dsh-compat/`。所有动态宿主服务（`workspaceRegistry`、`sessionController`、`commands`、`workingDirectory`、`worktrees`）均在调用时动态获取，禁止在构造函数缓存死引用，保证插件热重载安全。
+4. **受控宿主桥接层**：由于 DSH 上游暂未内置多运行时工厂路由、草稿首条消息分流与归档级联钩子，插件将必要的方法包装集中隔离在 `src/host/dsh-compat/` 目录中；客户端对应的提交、命令可见性、侧栏过滤与空白页归属查询包装隔离在 `src/client/dsh-compat/`。所有动态宿主服务（`workspaceRegistry`、`sessionController`、`commands`、`workingDirectory`、`worktrees`）均在调用时动态获取，禁止在构造函数缓存死引用，保证插件热重载安全。
 
 ## 二、关键技术决策与取舍原因
 
@@ -27,12 +27,13 @@
 - **原因**：Workspace 成员关系是 DSH 原生概念，由 `workspaceRegistry` 拥有；Hub 只额外表达“由哪个 Agent 管辖”。把路径和环境重复存进 Hub 会与 DSH 的 Workspace 环境及 worktree 状态形成第二份真相。
 - **owner 解析与更换**：共享 `SessionOwner` 类型为 `{ kind: 'agent', sessionId }` 或 `{ kind: 'workspace', workspaceId }`。Hub 创建下级默认 owner 为调用者 Agent；只有 owner 为 Workspace 时才 attach 到 Workspace，owner 为 Agent 时会写入或更新归属行并在必要时 detach Workspace。换 owner 与提升统一为 `changeOwner`：目标为 Agent 时更新归属行并 detach Workspace，目标为 Workspace 时删除归属行并 attach 到沿 owner 链继承的 Workspace。同一 Workspace 内保持单父无环；跨 Workspace 换 owner、挂到自身或下级、自身或目标存在归档祖先、会话自身已归档时明确报错。插件不新增 ownership 权限模型。
 - **环境继承**：下级 Agent 的 cwd 按正常 DSH Session 语义沿 owner 链解析继承 Workspace 环境的主目录；如果 worktree 插件存在且父会话在插件管理的 worktree 中，则 cwd 使用该 worktree 路径。Hub 不保存路径、不伪造环境，也不对原生环境变更做额外防御检查。
+- **客户端归属视图**：`src/client/ownership.ts` 从 `describe()` 的 `sessionGroups`、`workspaces` 与草稿 owner 解析归属链路；`src/client/dsh-compat/hub-view-bridge.ts` 包装客户端 `sessions.list` 与 `workspaces.list` 快照，保留完整 `ids` 与 `blank`，仅把被隐藏会话的客户端摘要 `origin` 视为 `subagent` 让原生侧栏列表与搜索结果不显示它们，并仅为 DSH 空白页与归属查询的 `sessionIds.includes` 补充继承 Workspace 的匹配。Workspace 成员数组的迭代、长度和 Host 数据均不变，子 Agent 仍不会 attach 到 Workspace；桥接用 `sessions.list.set` 拦截把视图写回底层 store 的引用计数更新，并通过底层 store 的变更通知热重载前后所有订阅者；`HubWorkspacePicker` 按 Hero 所属实例的 `data-conversation-session` 识别会话，用只读归属标签替换子 Agent 草稿的原生工作区选择器并隐藏 worktree 选项，Workspace 标题优先读取原生 `workspaces` 列表。新建草稿成功后先在客户端记住待确认归属，避免打开到权威快照到达之间闪回普通会话。
 - **数据迁移**：存储域版本 v9 兼容 v7 与 v8。旧 `checkouts` 中的成员关系以 `firstSessionId` 为根（缺失时取最早成员）写入 `session_group_members`，其余成员作为根的直接下级；旧 `sessions` 的 adapter 元数据转入 `adapter_sessions`；旧 `checkout_archive_batches` 按根写入 `session_archive_batches`。迁移同时修正 Workspace 成员关系：根保留或加入原 Checkout 对应的现存 Workspace，非根成员从 Workspace detach。旧表数据在迁移末尾清空。旧 schema 仅保留在 `src/host/legacy-storage.ts` 供迁移读取。
 
 ### 2. 草稿会话、创建提交与 Forge 工作树时序
 
 - **运行时在草稿输入框选定**：新建入口不弹出提前选择运行时的菜单，只创建一个空白 DSH 会话作为草稿占位，并在 `DraftCoordinator` 登记 owner、运行时与配置。占位始终属于目标 owner 解析出的环境，不写入归属树。输入框右下角的运行时控件是可切换下拉框：原生运行时使用 DSH 原生模型菜单，adapter 运行时由 Hub 调用 `describeCatalog()` 渲染模型、推理强度与权限菜单；切换运行时只更新内存草稿和目标配置，不创建 adapter 会话或进程。adapter 的 `providerOptions` 通过客户端插槽 `agentHub.draft.providerOptions` 由 adapter 插件自己渲染编辑界面。浏览器端同一会话的运行时、配置、标题和提交经 `src/client/draft-session.ts` 的串行队列依次执行。同一 owner 已有未提交草稿时直接复用该会话，adapter 提交后仍空白的占位也按 owner 复用，避免连续新建累积空白会话。
-- **原生 Workspace 新建入口**：客户端 `src/client/dsh-compat/workspace-new-session-bridge.ts` 包装 `uiWorkspace.startSession`，把普通新建转成 Workspace owner 的 `beginDraftSession` 草稿并打开；带初始内容、预设或显式草稿替换语义的调用保留原生实现。管理页的原生会话导入使用 Workspace owner。
+- **原生 Workspace 新建入口**：客户端 `src/client/dsh-compat/workspace-new-session-bridge.ts` 包装 `uiWorkspace.startSession`，把普通新建转成 Workspace owner 的 `beginDraftSession` 草稿并立即登记待确认归属后打开，客户端归属视图在宿主成员更新到达前也能识别该草稿所属 Workspace 并预填原生工作区控件；带初始内容、预设或显式草稿替换语义的调用保留原生实现。管理页的原生会话导入使用 Workspace owner。
 - **发送前不创建 adapter 会话**：点新建后不写 Hub SQLite 的 `adapter_sessions` 记录，也不启动任何 adapter 进程或生成 `hub-*` 壳；内存草稿记录 owner、运行时与 adapter 草稿配置。之所以先有一个空白 DSH 会话，是因为 DSH 的输入框、模型与权限插槽和 Forge 选项必须挂在 Session 上；它只是界面占位，未启动轮次时 DSH 自己会隐藏并复用。进程若在此时重启，Hub 草稿作废，没有归属记录的空白会话仍由 DSH 管理。
 - **命令可见性**：adapter 会话与 adapter 草稿只保留 adapter 自己声明的命令与 skill；DSH 宿主命令和客户端斜杠命令在宿主 `commands` 过滤层与客户端命令守卫两处隐藏，草稿阶段不执行斜杠命令，正式 adapter 会话中 adapter 命令仍按 DSH 命令路径交给 adapter。
 - **回车时按运行时分流**：浏览器端草稿发送在进入 DSH 前检查草稿运行时。原生运行时直接交给 DSH 原有 `turn/start` 路径提交归属；adapter 运行时经 Hub HTTP `submitDraftPrompt` 创建正式 adapter 会话，把草稿配置、首条消息（含附件引用）以及 `rpcId` 与规范化后的 `clientTimeZone` 转交新会话，HTTP 响应返回新 Session 身份，发送页面在 Composer 结算后切到新会话，原空白 DSH 占位不经过 DSH 的 prompt 接受流程，因此保持空白、不产生回显并继续留给 DSH 复用。宿主仍在 `sessionController.prompt` 上安装桥接作为兜底：原生调用保留请求级 `this.ctx.invocation` 上下文，adapter 调用同样按原生方式构造消息来源，并从 invocation 读取 `principal` 写入来源。adapter 正式会话在创建提交时即完成归属绑定，不再由 `HubTurnDriver` 在首轮补提交。

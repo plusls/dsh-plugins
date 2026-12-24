@@ -17,6 +17,7 @@ import { timelineNodeDefinition } from './timeline-definition.ts'
 import { HubModelSelect } from './HubModelSelect.tsx'
 import { HubPermissionSelect } from './HubPermissionSelect.tsx'
 import { RuntimeSelect } from './RuntimeSelect.tsx'
+import { HubWorkspacePicker } from './HubWorkspacePicker.tsx'
 import {
   currentHubState,
   draftOfSession,
@@ -34,6 +35,7 @@ import { createMessageRevertController } from './message-revert.ts'
 import {
   installAdapterCommandGuard,
   installDraftSendBridge,
+  installHubViewBridge,
   installWorkspaceNewSessionBridge,
 } from './dsh-compat/index.ts'
 import {
@@ -95,6 +97,7 @@ export function apply(ctx: Context): void {
   const workspaces = ctx.workspaces
   const contextMenus: ContextMenus = ctx.contextMenus
   ctx.effect(() => installHubStateSync(), 'agentHub:stateSync')
+  ctx.effect(() => installHubViewBridge(sessions, workspaces), 'agentHub:hubViewBridge')
   ctx.effect(() => locale.register(NS, 'zh', zh), 'agentHub:zh dictionary')
   ctx.effect(() => locale.register(NS, 'en', en), 'agentHub:en dictionary')
   const t = locale.bind(NS)
@@ -248,6 +251,16 @@ export function apply(ctx: Context): void {
         locale: NS,
       },
       RuntimeSelect,
+    ),
+  )
+  exposeSlot('conversation.hero.workspace', () =>
+    slots.register(
+      {
+        name: 'conversation.hero.workspace',
+        priority: -1,
+        locale: NS,
+      },
+      HubWorkspacePicker,
     ),
   )
   // Hub adapter 会话与 adapter 草稿由 Hub 自己渲染模型与权限控件。

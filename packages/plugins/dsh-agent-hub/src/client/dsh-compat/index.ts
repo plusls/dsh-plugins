@@ -2,4 +2,5 @@
 
 export * from './command-guard.ts'
 export * from './draft-send-bridge.ts'
+export * from './hub-view-bridge.ts'
 export * from './workspace-new-session-bridge.ts'
