@@ -10,7 +10,11 @@ import {
   persistenceSchema,
   providerOptionsValueSchema,
 } from '../shared/schema/adapter.ts'
-import { sessionOwnerSchema, type SessionOwner } from '../shared/schema/hub.ts'
+import {
+  hubWorktreeRequestSchema,
+  sessionOwnerSchema,
+  type SessionOwner,
+} from '../shared/schema/hub.ts'
 import type { AgentHubService } from './service.ts'
 import {
   projectAdapterCatalog,
@@ -222,7 +226,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_start_agent',
       description:
-        'Start a new peer agent with an initial message. Omit owner to place it under the calling Agent; pass owner to place it under another Agent or a Workspace. Child agents inherit the owner environment and are not added to a Workspace. Choose runtime kind dsh for a native DSH session, or kind adapter with adapterId for a registered harness adapter.',
+        'Start a new peer agent with an initial message. Omit owner to place it under the calling Agent; pass owner to place it under another Agent or a Workspace. Child agents inherit the owner environment and are not added to a Workspace. Choose runtime kind dsh for a native DSH session, or kind adapter with adapterId for a registered harness adapter. When worktree is supplied, this call waits for the requested worktree to be created (or fails) before returning; creation can take longer because it may fetch a base branch and check out files. Omit worktree to use the owner Workspace directory, or the owner worktree when the owner works in a managed worktree.',
       parameters: {
         runtime: runtimeParameter,
         message: {
@@ -250,6 +254,23 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
           description:
             'Initial adapter mode id; omit to let the adapter resolve its default mode. For dsh runtime, a DSH permission preset name.',
         },
+        worktree: {
+          type: 'object',
+          additionalProperties: false,
+          description:
+            'Optional new worktree for the new agent. When present, this call waits for the worktree to be created (or fails) before returning; requires the host worktree service. name is the new branch name; omit it to generate one. from is the full base branch ref such as refs/heads/main or refs/remotes/origin/main; omit it to use HEAD. Omit worktree to use the owner Workspace directory, or the owner worktree when the owner works in a managed worktree.',
+          properties: {
+            name: {
+              type: 'string',
+              description: 'New branch name for the worktree; omit to generate one.',
+            },
+            from: {
+              type: 'string',
+              description:
+                'Full base branch ref such as refs/heads/main or refs/remotes/origin/main; omit to use HEAD.',
+            },
+          },
+        },
       },
       output: stringOutput(),
       async execute(args, exec) {
@@ -262,9 +283,14 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
           'reasoningEffort',
           'agentPreset',
           'mode',
+          'worktree',
         ])
         const runtime = parseSchema(toolRuntimeSchema, args.runtime, 'runtime')
         const owner = parseOwner(args.owner)
+        const worktree =
+          args.worktree === undefined
+            ? undefined
+            : parseSchema(hubWorktreeRequestSchema, args.worktree, 'worktree')
         const common = {
           message: args.message,
           ...(args.title === undefined ? {} : { title: args.title }),
@@ -272,6 +298,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
           ...(args.model === undefined ? {} : { model: args.model }),
           ...(args.reasoningEffort === undefined ? {} : { reasoningEffort: args.reasoningEffort }),
           ...(args.agentPreset === undefined ? {} : { agentPreset: args.agentPreset }),
+          ...(worktree === undefined ? {} : { worktree }),
           ...(exec.agent === undefined
             ? {}
             : { createdBy: String(exec.agent.id), callerSessionId: String(exec.agent.id) }),

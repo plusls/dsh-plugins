@@ -2,7 +2,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionStartSource } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import {
   type Session,
   type SessionEvent,
@@ -137,6 +137,7 @@ export class LiveAgentPublisher {
         ? {}
         : { handshakePersistence: input.handshakePersistence }),
       ...(input.beforeCommit === undefined ? {} : { beforeCommit: input.beforeCommit }),
+      ...(input.beforeLaunch === undefined ? {} : { beforeLaunch: input.beforeLaunch }),
       ...(input.title === undefined ? {} : { title: input.title }),
       ...(input.setup === undefined ? {} : { setup: input.setup }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
@@ -146,17 +147,12 @@ export class LiveAgentPublisher {
   /** 记录出生关系，并在需要时发送首条用户消息。 */
   async completeStarted(
     hub: HubAgent,
-    input: { readonly message?: string; readonly createdBy?: string | undefined },
+    input: { readonly message?: UserMessage; readonly createdBy?: string | undefined },
   ): Promise<HubAgentSummary> {
     if (input.createdBy !== undefined)
       await this.deps.relations.recordBirth(input.createdBy, String(hub.id))
     if (input.message !== undefined) {
-      hub.followup(
-        createUserMessage({
-          content: [{ type: 'text', text: input.message }],
-          source: { kind: 'user' },
-        }),
-      )
+      hub.followup(input.message)
     }
     return hubAgentSummaryOf(
       hub,
@@ -303,6 +299,9 @@ export class LiveAgentPublisher {
         const commit = await setup?.(hub.ctx, hub)
         commit?.commit()
         this.assertAdapterRegistered(adapter)
+        if (params.mode === 'create' && params.beforeLaunch !== undefined) {
+          await params.beforeLaunch(hub)
+        }
         await hub.initializeHarness(params.signal)
         this.assertAdapterRegistered(adapter)
         // model/selection 与标题在握手期间写入；提交主记录前先刷新到日志。

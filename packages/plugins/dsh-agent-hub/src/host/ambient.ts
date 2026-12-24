@@ -49,10 +49,39 @@ export interface WorkspaceRegistryLike {
   }
 }
 
+export interface WorktreeCreationLike {
+  readonly path: string
+  readonly branch?: string
+  readonly from?: string | null
+  readonly baseCommit?: string
+  readonly repositoryRoot?: string
+}
+
+export interface WorktreeFailureLike {
+  readonly message: string
+}
+
+export interface WorktreeRequestStateLike {
+  readonly from?: string | null
+  readonly name?: string | null
+}
+
+export interface WorktreeSessionStateLike {
+  readonly request?: WorktreeRequestStateLike | null
+  readonly created?: WorktreeCreationLike | null
+  readonly failure?: WorktreeFailureLike | null
+}
+
 export interface WorktreeServiceLike {
-  readonly sessionState?: (session: import('@deepseek-ai/dsh-session').Session) => {
-    readonly created?: { readonly path?: string } | null
-  }
+  readonly sessionState?: (
+    session: import('@deepseek-ai/dsh-session').Session,
+  ) => WorktreeSessionStateLike
+  readonly request?: (
+    session: import('@deepseek-ai/dsh-session').Session,
+    from: string | null,
+    name: string | null,
+    signal: AbortSignal,
+  ) => Promise<void>
 }
 
 /** 读取 Workspace 默认环境的主目录；DSH 0.4 起工作区目录挂在环境上，Workspace 本身不再持有 path。 */
@@ -70,6 +99,9 @@ declare module '@deepseek-ai/dsh-workspace' {
 }
 
 declare module '@deepseek-ai/cordis' {
+  interface Events {
+    'worktree/session-changed': (session: import('@deepseek-ai/dsh-session').Session) => void
+  }
   interface Context {
     /** Web Host 的 connection 服务；Headless 组合没有这个属性。 */
     readonly connection: ConnectionServiceLike

@@ -41,6 +41,14 @@ export const sessionOwnerSchema = z.discriminatedUnion('kind', [
 ])
 export type SessionOwner = z.infer<typeof sessionOwnerSchema>
 
+export const hubWorktreeRequestSchema = z.strictObject({
+  /** 新分支名；省略时由 worktree 服务自动生成。 */
+  name: nonEmptyStringSchema.optional(),
+  /** 基点分支的完整 ref；省略时基于当前 HEAD。 */
+  from: nonEmptyStringSchema.optional(),
+})
+export type HubWorktreeRequest = z.infer<typeof hubWorktreeRequestSchema>
+
 export const hubDraftSessionCreatedSchema = z.strictObject({
   sessionId: nonEmptyStringSchema,
 })
@@ -247,6 +255,7 @@ const startSessionFields = {
   model: z.string().optional(),
   reasoningEffort: z.string().optional(),
   agentPreset: z.string().optional(),
+  worktree: hubWorktreeRequestSchema.optional(),
   createdBy: z.string().optional(),
 }
 

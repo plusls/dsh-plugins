@@ -39,7 +39,7 @@ Workspace（项目仓库）
 ### 4. 管理页与协作工具
 
 - **Agent Hub 管理页**：在左侧一级入口查看各外部适配器的可用状态、告警与实例信息、手动刷新探测结果，以及导入外部工具的历史原生会话。
-- **AI 跨会话管理工具（`hub_*`）**：向模型注册 `hub_start_agent`、`hub_list_agents`、`hub_list_workspaces`、`hub_change_owner`、`hub_session_state`、`hub_session_activity`、`hub_configure_agent`、`hub_send_message`、`hub_cancel_agent`、`hub_revert_agent`、`hub_import_session` 等 16 个工具。创建、导入与检查工具共享 `owner` 参数：传入 Agent 时由该 Agent 管辖并继承其环境，传入 Workspace 时加入该 Workspace。`hub_list_agents` 的 `parentSessionId` 省略时不过滤，传 `null` 列出 Workspace 级会话，传字符串列出该会话的直接下级。`hub_list_workspaces` 列出所有 Workspace（含空 Workspace）的 `workspaceId`、`title` 和 `defaultEnvironmentId`；会话与 Agent 归属继续通过 `hub_list_agents` 查询。`hub_inspect_adapter` 通过 adapter 提供的 `providerOptionsSchema` 说明可选配置结构；`hub_start_agent` 只在 adapter 运行时接受 `providerOptions` 对象。
+- **AI 跨会话管理工具（`hub_*`）**：向模型注册 `hub_start_agent`、`hub_list_agents`、`hub_list_workspaces`、`hub_change_owner`、`hub_session_state`、`hub_session_activity`、`hub_configure_agent`、`hub_send_message`、`hub_cancel_agent`、`hub_revert_agent`、`hub_import_session` 等 16 个工具。创建、导入与检查工具共享 `owner` 参数：传入 Agent 时由该 Agent 管辖并继承其环境，传入 Workspace 时加入该 Workspace。`hub_list_agents` 的 `parentSessionId` 省略时不过滤，传 `null` 列出 Workspace 级会话，传字符串列出该会话的直接下级。`hub_list_workspaces` 列出所有 Workspace（含空 Workspace）的 `workspaceId`、`title` 和 `defaultEnvironmentId`；会话与 Agent 归属继续通过 `hub_list_agents` 查询。`hub_start_agent` 支持 `worktree: { name?, from? }`：传入后按 DSH worktree 请求流程在首条消息前创建新工作树，并等待创建成功或失败后再返回；`name` 省略时自动生成分支名，`from` 省略时基于当前 HEAD，宿主未提供 worktree 服务时报错。`hub_inspect_adapter` 通过 adapter 提供的 `providerOptionsSchema` 说明可选配置结构；`hub_start_agent` 只在 adapter 运行时接受 `providerOptions` 对象。
 
 ## 安装与配置
 

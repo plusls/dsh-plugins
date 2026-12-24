@@ -129,6 +129,8 @@ export interface PublishCreateParams extends PublishBaseParams {
   readonly initialPersistence?: HarnessPersistence
   readonly handshakePersistence?: HarnessPersistence
   readonly beforeCommit?: () => Promise<void>
+  /** 会话创建后、初始化外部连接前运行的准备步骤，例如登记 worktree 请求。 */
+  readonly beforeLaunch?: (hub: HubAgent) => Promise<void> | void
   readonly title?: string
 }
 
@@ -156,6 +158,7 @@ export interface PublishCreatedInput {
   readonly initialPersistence?: HarnessPersistence | undefined
   readonly handshakePersistence?: HarnessPersistence | undefined
   readonly beforeCommit?: (() => Promise<void>) | undefined
+  readonly beforeLaunch?: ((hub: HubAgent) => Promise<void> | void) | undefined
   readonly title?: string | undefined
   readonly setup?: AgentSetup | undefined
   readonly signal?: AbortSignal | undefined
