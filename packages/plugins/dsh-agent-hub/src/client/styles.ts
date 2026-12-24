@@ -133,18 +133,55 @@ export const OWNERSHIP_CHIP_STYLES =
 export const HEADER_LINEAGE_STYLES =
   SESSION_MARK_STYLES +
   `
-.ahb-lineageSwitcherRoot { display: inline-flex; align-items: center; min-width: 0; margin-left: 2px; }
+.ahb-lineageRoot { position: relative; display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.ahb-lineageSwitcherRoot { min-width: 0; margin-left: 6px; }
 .ahb-lineageTrigger { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 244px; min-height: 28px; padding: 3px 2px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 20px; font-weight: 500; cursor: pointer; }
-.ahb-lineageTrigger.ahb-lineageAncestor { color: var(--dsw-alias-label-tertiary); font-weight: 400; }
+.ahb-lineageTrigger.ahb-lineageAncestorTrigger, .ahb-lineageTrigger.ahb-lineageAncestor { color: var(--dsw-alias-label-tertiary); font-weight: 400; }
 @media (hover: hover) { .ahb-lineageTrigger:hover { color: var(--dsw-alias-label-primary); } }
 .ahb-lineageTrigger:focus-visible { color: var(--dsw-alias-label-primary); }
-.ahb-lineageTrigger svg { flex: none; }
+.ahb-lineageTrigger svg { flex: none; transition: transform 120ms ease; }
+@media (prefers-reduced-motion: reduce) { .ahb-lineageTrigger svg { transition: none; } }
 .ahb-lineageTitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ahb-lineageCrumbCurrent { display: inline-block; max-width: 244px; overflow: hidden; padding: 4px 2px; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 20px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.ahb-lineageRow { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
-.ahb-lineageRowTitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ahb-lineageRowTitle[data-current] { font-weight: 500; }
-.ahb-lineageRowTime { flex: none; color: var(--dsw-alias-label-caption); font-size: 12px; line-height: 17px; }
+.ahb-lineageMenu { position: fixed; z-index: 100; box-sizing: border-box; display: flex; flex-direction: column; max-width: calc(100vw - 32px); max-height: min(560px, calc(100dvh - 140px)); padding: 6px; overflow: hidden; --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2); --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1); box-shadow: var(--dsw-elevation-prominent); --dsh-hub-agent-menu-width: min(360px, calc(100vw - 32px)); position-area: none; top: calc(anchor(bottom) + 5px); left: clamp(16px, anchor(left), calc(100vw - var(--dsh-hub-agent-menu-width) - 16px)); width: var(--dsh-hub-agent-menu-width); position-try-fallbacks: --dsh-hub-agents-above, --dsh-hub-agents-window; height: fit-content; min-height: 0; margin: 0; }
+.ahb-lineageMenuBody { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-gutter: stable; --dsh-scrollbar-track-margin: 6px; }
+@supports selector(::-webkit-scrollbar) { .ahb-lineageMenuBody { margin-right: calc(-1 * var(--dsh-scrollbar-width)); } }
+.ahb-lineageNode { position: relative; min-width: 0; }
+.ahb-lineageMenuBody > [role='tree'] > .ahb-lineageNode { margin-left: -2px; }
+.ahb-lineageRow { position: relative; display: flex; align-items: flex-start; gap: 7px; box-sizing: border-box; width: 100%; min-height: 40px; padding: 4px 6px 4px 9px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 17px; text-align: left; cursor: pointer; outline: none; }
+.ahb-lineageRow:focus-visible > .ahb-lineageClickarea { background: var(--dsw-alias-interactive-bg-hover); }
+@media (hover: hover) { .ahb-lineageClickarea:hover { background: var(--dsw-alias-interactive-bg-hover); } }
+.ahb-lineageClickarea { box-sizing: border-box; display: flex; flex: 1; align-self: stretch; align-items: flex-start; gap: 7px; min-width: 0; margin: -4px -6px -4px; padding: 4px 6px; border-radius: var(--dsw-radius-md); }
+.ahb-lineageRowActivitySlot { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 14px; height: 17px; }
+.ahb-lineageDisclosure, .ahb-lineageDisclosureSpace { flex: none; width: 14px; height: 17px; }
+.ahb-lineageDisclosure { position: static; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; background: transparent; color: var(--dsw-alias-label-tertiary); cursor: pointer; }
+.ahb-lineageDisclosure::after { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 28px; z-index: 1; }
+.ahb-lineageDisclosure svg { width: 12px; height: 12px; transition: transform 120ms ease; }
+@media (prefers-reduced-motion: reduce) { .ahb-lineageDisclosure svg { transition: none; } }
+@media (hover: hover) { .ahb-lineageDisclosure:hover { color: var(--dsw-alias-label-primary); } }
+.ahb-lineageDisclosureOpen svg { transform: rotate(90deg); }
+.ahb-lineageRowContent { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.ahb-lineageRowLabel, .ahb-lineageSecondaryLabel { overflow-wrap: anywhere; }
+.ahb-lineageRowLabel { color: inherit; font-size: 13px; font-weight: 400; }
+.ahb-lineageCurrentLabel { font-weight: 500; }
+.ahb-lineageSecondaryLabel { color: var(--dsw-alias-label-tertiary); }
+.ahb-lineageMetrics { display: grid; grid-template-rows: 17px 15px; flex: none; color: var(--dsw-alias-label-tertiary); font-size: 10px; line-height: 15px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.ahb-lineageMetricToken { grid-row: 1; line-height: 17px; }
+.ahb-lineageMetricDuration { grid-row: 2; }
+.ahb-lineageSidebarSpace { box-sizing: border-box; flex: none; width: 28px; height: 28px; margin: 4px 0; }
+.ahb-lineageCurrentCheck { display: grid; place-items: center; color: var(--dsw-alias-label-primary); }
+.ahb-lineageSidebarButton { box-sizing: border-box; display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; margin: 6px 2px; padding: 0; border: 0; border-radius: var(--dsw-radius-xs); background: transparent; color: var(--dsw-alias-label-tertiary); cursor: pointer; }
+.ahb-lineageSidebarButton:focus-visible, .ahb-lineageSidebarButton[data-hover] { color: var(--dsw-alias-label-primary); }
+@media (hover: hover) { .ahb-lineageSidebarButton:hover { color: var(--dsw-alias-label-primary); } }
+.ahb-lineageChildren { --branch-anchor-y: 12.5px; position: relative; margin-left: 16px; padding-left: 3px; }
+.ahb-lineageChildren::before, .ahb-lineageChildren > .ahb-lineageNode::before { content: ''; position: absolute; left: 0; border-left: 0.5px solid var(--dsw-alias-border-l3); }
+.ahb-lineageChildren::before { top: -23px; height: 23px; }
+.ahb-lineageChildren > .ahb-lineageNode::before { top: 0; bottom: 0; left: -3px; }
+.ahb-lineageChildren > .ahb-lineageNode:last-child::before { bottom: auto; height: var(--branch-anchor-y); }
+.ahb-lineageChildren > .ahb-lineageNode > .ahb-lineageRow::before { content: ''; position: absolute; top: calc(var(--branch-anchor-y) - 0.25px); left: -3px; width: 12px; border-top: 0.5px solid var(--dsw-alias-border-l3); }
+.ahb-lineageChildren > .ahb-lineageNode > .ahb-lineageRow:has(> .ahb-lineageDisclosureSpace)::before { width: 33px; }
+@position-try --dsh-hub-agents-above { top: auto; bottom: calc(anchor(top) + 5px); }
+@position-try --dsh-hub-agents-window { top: max(16px, var(--dsh-frame-overlay-top, 16px)); bottom: 16px; align-self: safe start; justify-self: safe start; }
 `
 
 /** 外部工具主线标准卡片样式；布局与字号参考 DSH ui-tool 的 ToolRow 与 BashRow。 */

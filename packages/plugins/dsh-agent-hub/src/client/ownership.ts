@@ -79,6 +79,15 @@ export interface OwnershipPath {
   readonly ancestorSessionIds: readonly string[]
 }
 
+/** 返回 Hub 归属树中的直接父会话；草稿以 Agent owner 为直接父级。 */
+export function hubParentOf(hub: HubState | undefined, sessionId: string): string | undefined {
+  if (hub === undefined) return undefined
+  const group = hub.sessionGroups.find((member) => member.sessionId === sessionId)
+  if (group !== undefined) return group.parentSessionId
+  const draft = hub.drafts.find((candidate) => candidate.sessionId === sessionId)
+  return draft?.owner.kind === 'agent' ? draft.owner.sessionId : undefined
+}
+
 /** 解析会话的归属链路；非 Agent 管辖会话返回包含 Workspace 的非锁定路径。 */
 export function ownershipPathOf(
   hub: HubState | undefined,
