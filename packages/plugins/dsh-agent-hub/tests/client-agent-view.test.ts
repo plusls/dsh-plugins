@@ -7,8 +7,16 @@ import type {
   SessionSummary,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type {
+  SessionStatus,
+  SessionStatusSnapshot,
+} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { HubState } from '../src/shared/schema/hub.ts'
+import {
+  deriveDescendantRunning,
+  installHubStatusBridge,
+} from '../src/client/dsh-compat/hub-status-bridge.ts'
 import { installHubViewBridge } from '../src/client/dsh-compat/hub-view-bridge.ts'
 import { buildOwnershipProjection, ownershipPathParts } from '../src/client/ownership.ts'
 
@@ -159,6 +167,7 @@ function createHubSource(initial: HubState) {
       hub = next
       for (const listener of Array.from(listeners)) listener()
     },
+    listenerCount: () => listeners.size,
   }
 }
 
@@ -175,6 +184,8 @@ describe('Hub client ownership view', () => {
     expect(projection.inheritedWorkspaceBySession.get('agent-draft')).toBe('ws-1')
     expect(projection.inheritedWorkspaceBySession.get('grandchild')).toBe('ws-1')
     expect(projection.workspaceDraftBySession.get('workspace-draft')).toBe('ws-1')
+    expect(projection.hubParentBySession.get('child')).toBe('root')
+    expect(projection.hubParentBySession.get('agent-draft')).toBe('grandchild')
 
     const titles = new Map([
       ['root', 'Root task'],
@@ -222,6 +233,9 @@ describe('Hub client ownership view', () => {
       for (const hidden of ['child', 'grandchild', 'blank-child', 'agent-draft']) {
         expect(sessionSnapshot.byId[id(hidden)]?.origin).toBe('subagent')
       }
+      expect(sessionSnapshot.byId[id('child')]?.parentId).toBe(id('root'))
+      expect(sessionSnapshot.byId[id('grandchild')]?.parentId).toBe(id('child'))
+      expect(sessionSnapshot.byId[id('agent-draft')]?.parentId).toBe(id('grandchild'))
       expect(sessionSnapshot.byId[id('agent-draft')]?.blank).toBe(true)
       expect(sessionSnapshot.byId[id('workspace-draft')]?.blank).toBe(true)
       expect(sessions.getSnapshot()).toBe(sessionSnapshot)
@@ -274,6 +288,7 @@ describe('Hub client ownership view', () => {
       'workspace-draft',
     ])
     expect(sessions.getSnapshot().byId[id('child')]?.origin).toBeUndefined()
+    expect(sessions.getSnapshot().byId[id('child')]?.parentId).toBeUndefined()
     expect(sessions.getSnapshot().byId[id('child')]?.retainedBy).toEqual({ testSource: 1 })
     expect(sessions.getSnapshot().byId[id('agent-draft')]?.blank).toBe(true)
     expect(workspaces.getSnapshot().items[0]!.sessionIds.includes(id('agent-draft'))).toBe(false)
@@ -315,6 +330,64 @@ describe('Hub client ownership view', () => {
       preWorkspaces()
       postSessions()
       postWorkspaces()
+    }
+  })
+
+  it('propagates running state to every Hub ancestor for sidebar and Agents panel', () => {
+    const idle: SessionStatus = {
+      running: false,
+      pendingInteraction: undefined,
+      completionUnread: false,
+      completionFailed: false,
+    }
+    const base: SessionStatusSnapshot = new Map([
+      [id('root'), idle],
+      [id('child'), { ...idle, completionUnread: true }],
+      [id('grandchild'), { ...idle, running: true }],
+    ])
+    const projection = buildOwnershipProjection(hubState())
+    const derived = deriveDescendantRunning(base, projection.hubParentBySession)
+    expect(derived.get(id('root'))?.running).toBe(true)
+    expect(derived.get(id('child'))?.running).toBe(true)
+    expect(derived.get(id('child'))?.completionUnread).toBe(true)
+    expect(derived.get(id('grandchild'))?.running).toBe(true)
+
+    const status = fakeStore(base, (value) => new Map(value))
+    const hub1 = createHubSource(hubState())
+    const events: boolean[] = []
+    const restore = installHubStatusBridge(status, hub1.source)
+    let reinstall: (() => void) | undefined
+    try {
+      expect(status.getSnapshot().get(id('root'))?.running).toBe(true)
+      const stopped = new Map(base)
+      stopped.set(id('grandchild'), idle)
+      status.set(stopped)
+      expect(status.getSnapshot().get(id('root'))?.running).toBe(false)
+      status.set(new Map(base))
+      expect(status.getSnapshot().get(id('root'))?.running).toBe(true)
+      const off = status.subscribe(() => {
+        events.push(status.getSnapshot().get(id('root'))?.running === true)
+      })
+      hub1.replace({ ...hubState() })
+      expect(events).toEqual([true])
+      restore()
+      expect(hub1.listenerCount()).toBe(0)
+      events.length = 0
+      status.set(new Map(base))
+      expect(events).toEqual([false])
+
+      const hub2 = createHubSource(hubState())
+      reinstall = installHubStatusBridge(status, hub2.source)
+      expect(status.getSnapshot().get(id('root'))?.running).toBe(true)
+      events.length = 0
+      hub2.replace({ ...hubState() })
+      expect(events).toEqual([true])
+      hub1.replace({ ...hubState() })
+      expect(events).toEqual([true])
+      off()
+    } finally {
+      restore()
+      reinstall?.()
     }
   })
 })

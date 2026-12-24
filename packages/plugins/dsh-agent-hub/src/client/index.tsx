@@ -18,6 +18,7 @@ import { HubModelSelect } from './HubModelSelect.tsx'
 import { HubPermissionSelect } from './HubPermissionSelect.tsx'
 import { RuntimeSelect } from './RuntimeSelect.tsx'
 import { HubWorkspacePicker } from './HubWorkspacePicker.tsx'
+import { HubHeaderLineage } from './HubHeaderLineage.tsx'
 import {
   currentHubState,
   draftOfSession,
@@ -26,6 +27,7 @@ import {
   mainViewSessionIds,
   subscribeHubStateSnapshot,
 } from './hub-data.ts'
+import { ownershipPathOf } from './ownership.ts'
 import { setHubDraftRuntime } from './api.ts'
 import { errorText } from '../shared/error-text.ts'
 import { en, zh } from './locales.ts'
@@ -35,6 +37,7 @@ import { createMessageRevertController } from './message-revert.ts'
 import {
   installAdapterCommandGuard,
   installDraftSendBridge,
+  installHubStatusBridge,
   installHubViewBridge,
   installWorkspaceNewSessionBridge,
 } from './dsh-compat/index.ts'
@@ -98,6 +101,7 @@ export function apply(ctx: Context): void {
   const contextMenus: ContextMenus = ctx.contextMenus
   ctx.effect(() => installHubStateSync(), 'agentHub:stateSync')
   ctx.effect(() => installHubViewBridge(sessions, workspaces), 'agentHub:hubViewBridge')
+  ctx.effect(() => installHubStatusBridge(ctx.uiSession.sessionStatus), 'agentHub:hubStatusBridge')
   ctx.effect(() => locale.register(NS, 'zh', zh), 'agentHub:zh dictionary')
   ctx.effect(() => locale.register(NS, 'en', en), 'agentHub:en dictionary')
   const t = locale.bind(NS)
@@ -269,6 +273,7 @@ export function apply(ctx: Context): void {
     let permissionSeat: (() => void) | undefined
     let userRevertSeat: (() => void) | undefined
     let assistantRevertSeat: (() => void) | undefined
+    let lineageSeat: (() => void) | undefined
     const closeSeats = (): void => {
       modelSeat?.()
       modelSeat = undefined
@@ -278,6 +283,8 @@ export function apply(ctx: Context): void {
       userRevertSeat = undefined
       assistantRevertSeat?.()
       assistantRevertSeat = undefined
+      lineageSeat?.()
+      lineageSeat = undefined
     }
     const syncHubSeats = (): void => {
       const active = [...mainViewSessionIds(sessions.list.getSnapshot())][0]
@@ -285,6 +292,25 @@ export function apply(ctx: Context): void {
       const hub = active !== undefined && isHubAdapterSession(state, active)
       const draftAdapter =
         active !== undefined && draftOfSession(state, active)?.runtime.kind === 'adapter'
+      const hubAgent = active !== undefined && ownershipPathOf(state, active)?.agentOwned === true
+      if (hubAgent) {
+        if (lineageSeat === undefined) {
+          lineageSeat = slots.inject('conversation.session.header.lineage', () =>
+            slots.register(
+              {
+                name: 'conversation.session.header.lineage',
+                priority: -1,
+                locale: NS,
+                inject: () => ({ openSession }),
+              },
+              HubHeaderLineage,
+            ),
+          )
+        }
+      } else if (lineageSeat !== undefined) {
+        lineageSeat()
+        lineageSeat = undefined
+      }
       if (hub || draftAdapter) {
         if (modelSeat === undefined) {
           modelSeat = slots.inject('conversation.input.model', () =>
