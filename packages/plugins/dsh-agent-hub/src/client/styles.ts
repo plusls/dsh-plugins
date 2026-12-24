@@ -119,9 +119,32 @@ export const COMPOSER_STYLES = `
 export const OWNERSHIP_CHIP_STYLES =
   SHARED_STYLES +
   `
-.ahb-ownerChip { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; max-width: min(100%, 420px); min-height: 28px; padding: 0 8px; border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 20px; font-weight: 500; }
+.ahb-ownerChip { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; min-width: 0; max-width: min(100%, 420px); min-height: 28px; padding: 0 8px; border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 20px; font-weight: 500; }
 .ahb-ownerChipIcon { flex: none; display: inline-flex; align-items: center; color: var(--dsw-alias-label-primary); }
-.ahb-ownerChipLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ahb-ownerChipLabel { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.ahb-ownerPart { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ahb-ownerPart[data-priority='workspace'] { max-width: 150px; color: var(--dsw-alias-label-tertiary); font-weight: 400; }
+.ahb-ownerPart[data-priority='ancestor'] { max-width: 120px; color: var(--dsw-alias-label-tertiary); font-weight: 400; }
+.ahb-ownerPart[data-priority='current'] { max-width: 260px; color: var(--dsw-alias-label-primary); }
+.ahb-ownerSep { flex: none; color: var(--dsw-alias-label-caption); font-size: 14px; line-height: 20px; }
+`
+
+/** 子 Agent 头部面包屑与 Agent 切换菜单样式。 */
+export const HEADER_LINEAGE_STYLES =
+  SESSION_MARK_STYLES +
+  `
+.ahb-lineageSwitcherRoot { display: inline-flex; align-items: center; min-width: 0; margin-left: 2px; }
+.ahb-lineageTrigger { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 244px; min-height: 28px; padding: 3px 2px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 20px; font-weight: 500; cursor: pointer; }
+.ahb-lineageTrigger.ahb-lineageAncestor { color: var(--dsw-alias-label-tertiary); font-weight: 400; }
+@media (hover: hover) { .ahb-lineageTrigger:hover { color: var(--dsw-alias-label-primary); } }
+.ahb-lineageTrigger:focus-visible { color: var(--dsw-alias-label-primary); }
+.ahb-lineageTrigger svg { flex: none; }
+.ahb-lineageTitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ahb-lineageCrumbCurrent { display: inline-block; max-width: 244px; overflow: hidden; padding: 4px 2px; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 20px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.ahb-lineageRow { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.ahb-lineageRowTitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ahb-lineageRowTitle[data-current] { font-weight: 500; }
+.ahb-lineageRowTime { flex: none; color: var(--dsw-alias-label-caption); font-size: 12px; line-height: 17px; }
 `
 
 /** 外部工具主线标准卡片样式；布局与字号参考 DSH ui-tool 的 ToolRow 与 BashRow。 */

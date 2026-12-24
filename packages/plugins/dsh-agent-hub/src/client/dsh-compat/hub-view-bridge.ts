@@ -32,7 +32,7 @@ export interface HubViewStateSource {
   readonly subscribe: (listener: () => void) => () => void
 }
 
-const defaultHubStateSource: HubViewStateSource = {
+export const defaultHubStateSource: HubViewStateSource = {
   current: currentHubState,
   subscribe: subscribeHubStateSnapshot,
 }
@@ -96,8 +96,17 @@ function deriveSessionsSnapshot(
   for (const hiddenId of projection.hiddenSessionIds) {
     const sessionId = brandString<SessionId>(hiddenId)
     const row = base.byId[sessionId]
-    if (row === undefined || row.origin === 'subagent' || row.origin === 'side') continue
-    byId[sessionId] = { ...row, origin: 'subagent' }
+    if (row === undefined) continue
+    const parentId = projection.hubParentBySession.get(hiddenId)
+    const nextParentId = parentId === undefined ? row.parentId : brandString<SessionId>(parentId)
+    if ((row.origin === 'subagent' || row.origin === 'side') && row.parentId === nextParentId) {
+      continue
+    }
+    byId[sessionId] = {
+      ...row,
+      origin: row.origin === 'side' ? 'side' : 'subagent',
+      ...(nextParentId === undefined ? {} : { parentId: nextParentId }),
+    }
     changed = true
   }
   return changed ? { ...base, byId } : base

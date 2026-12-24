@@ -9,12 +9,15 @@ export interface OwnershipProjection {
   readonly inheritedWorkspaceBySession: ReadonlyMap<string, string>
   /** Workspace 直属草稿的 Workspace；供空白页在成员更新到达前识别归属。 */
   readonly workspaceDraftBySession: ReadonlyMap<string, string>
+  /** 隐藏会话在 Hub 归属树中的直接父会话，用于客户端面包屑与切换。 */
+  readonly hubParentBySession: ReadonlyMap<string, string>
 }
 
 const EMPTY_PROJECTION: OwnershipProjection = {
   hiddenSessionIds: new Set(),
   inheritedWorkspaceBySession: new Map(),
   workspaceDraftBySession: new Map(),
+  hubParentBySession: new Map(),
 }
 
 export function buildOwnershipProjection(hub: HubState | undefined): OwnershipProjection {
@@ -29,9 +32,13 @@ export function buildOwnershipProjection(hub: HubState | undefined): OwnershipPr
     }
   }
   const workspaceDraftBySession = new Map<string, string>()
+  const hubParentBySession = new Map(parentBySession)
   for (const draft of hub.drafts) {
-    if (draft.owner.kind === 'workspace')
+    if (draft.owner.kind === 'workspace') {
       workspaceDraftBySession.set(draft.sessionId, draft.owner.workspaceId)
+    } else {
+      hubParentBySession.set(draft.sessionId, draft.owner.sessionId)
+    }
   }
   const resolveWorkspace = (sessionId: string): string | undefined => {
     const seen = new Set<string>()
@@ -61,6 +68,7 @@ export function buildOwnershipProjection(hub: HubState | undefined): OwnershipPr
     hiddenSessionIds,
     inheritedWorkspaceBySession,
     workspaceDraftBySession,
+    hubParentBySession,
   }
 }
 

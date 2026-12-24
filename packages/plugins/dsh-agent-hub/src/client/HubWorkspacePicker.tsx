@@ -1,6 +1,6 @@
 /** Hero 工作区控件：子 Agent 草稿显示只读归属链路并屏蔽原生工作区与 worktree 选项，其余委托原生选择器。 */
 
-import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { IconFolderOpenRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -97,7 +97,7 @@ export function HubWorkspacePicker(props: HubWorkspacePickerProps): ReactNode {
   const hideWorktree =
     sessionId === undefined
       ? ''
-      : `[data-conversation-session="${selectorAttributeValue(sessionId)}"] [data-forge-worktree] { display: none !important; }`
+      : `[data-conversation-session="${selectorAttributeValue(sessionId)}"] [data-forge-worktree] label { display: none !important; }`
   return (
     <>
       <style>{OWNERSHIP_CHIP_STYLES + '\n' + hideWorktree}</style>
@@ -105,7 +105,25 @@ export function HubWorkspacePicker(props: HubWorkspacePickerProps): ReactNode {
         <span className="ahb-ownerChipIcon" aria-hidden="true">
           <IconFolderOpenRegular size={16} />
         </span>
-        <span className="ahb-ownerChipLabel">{label}</span>
+        <span className="ahb-ownerChipLabel">
+          {parts.map((part, index) => (
+            <Fragment key={String(index) + ':' + part}>
+              {index > 0 ? (
+                <span className="ahb-ownerSep" aria-hidden="true">
+                  /
+                </span>
+              ) : null}
+              <span
+                className="ahb-ownerPart"
+                data-priority={
+                  index === parts.length - 1 ? 'current' : index === 0 ? 'workspace' : 'ancestor'
+                }
+              >
+                {part}
+              </span>
+            </Fragment>
+          ))}
+        </span>
       </span>
     </>
   )
