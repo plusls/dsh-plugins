@@ -1,6 +1,11 @@
 import net from 'node:net'
 import { describe, expect, it } from 'vitest'
-import type { HarnessLaunch, HarnessToolCall, HarnessToolDefinition, HarnessToolResult } from '@plusls/dsh-agent-hub'
+import type {
+  HarnessLaunch,
+  HarnessToolCall,
+  HarnessToolDefinition,
+  HarnessToolResult,
+} from '@plusls/dsh-agent-hub'
 import { bridgeParentMessageSchema, type BridgeParentMessage } from '../src/bridge-protocol.ts'
 import { LaunchToolBridge } from '../src/tools.ts'
 
@@ -16,7 +21,11 @@ function makeLaunch(
     systemPrompt: '',
     tools: { listTools: async () => tools, callTool },
     persistence: { read: async () => null, write: async () => undefined },
-    interactions: { request: async () => { throw new Error('unexpected interaction') } },
+    interactions: {
+      request: async () => {
+        throw new Error('unexpected interaction')
+      },
+    },
     attachments: {
       readImage: async (attachment) => ({ attachment, data: new Uint8Array() }),
       readFile: async () => new Uint8Array(),
@@ -34,7 +43,9 @@ interface BridgeClient {
 async function connect(address: { host: string; port: number }): Promise<BridgeClient> {
   const socket = net.connect({ host: address.host, port: address.port })
   await new Promise<void>((resolve, reject) => {
-    socket.once('connect', () => { resolve() })
+    socket.once('connect', () => {
+      resolve()
+    })
     socket.once('error', reject)
   })
   socket.setEncoding('utf8')
@@ -60,7 +71,9 @@ async function connect(address: { host: string; port: number }): Promise<BridgeC
   const nextLine = async (): Promise<string> => {
     if (lines.length > 0) return takeLine()
     return await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => { reject(new Error('timed out waiting for bridge response')) }, 2000)
+      const timer = setTimeout(() => {
+        reject(new Error('timed out waiting for bridge response'))
+      }, 2000)
       waiters.push(() => {
         clearTimeout(timer)
         resolve(takeLine())
@@ -69,7 +82,9 @@ async function connect(address: { host: string; port: number }): Promise<BridgeC
   }
   return {
     socket,
-    send: message => { socket.write(JSON.stringify(message) + '\n') },
+    send: (message) => {
+      socket.write(JSON.stringify(message) + '\n')
+    },
     nextMessage: async () => {
       const line = await nextLine()
       const raw: unknown = JSON.parse(line)
@@ -81,13 +96,20 @@ async function connect(address: { host: string; port: number }): Promise<BridgeC
 describe('Codex tools MCP bridge', () => {
   it('sends response envelopes accepted by the shared parent protocol', async () => {
     const tools: HarnessToolDefinition[] = [
-      { name: 'smoke_echo', description: 'Echo', parameters: { type: 'object', properties: { text: { type: 'string' } } } },
+      {
+        name: 'smoke_echo',
+        description: 'Echo',
+        parameters: { type: 'object', properties: { text: { type: 'string' } } },
+      },
       { name: 'fail_tool', description: 'Fail', parameters: { type: 'object', properties: {} } },
     ]
-    const bridge = new LaunchToolBridge(makeLaunch(tools, async request => {
-      if (request.name === 'fail_tool') throw new Error('')
-      return { content: [{ type: 'text', text: 'ok' }], isError: false }
-    }), () => undefined)
+    const bridge = new LaunchToolBridge(
+      makeLaunch(tools, async (request) => {
+        if (request.name === 'fail_tool') throw new Error('')
+        return { content: [{ type: 'text', text: 'ok' }], isError: false }
+      }),
+      () => undefined,
+    )
     bridge.setDshToolCallHandler(async () => undefined)
     const address = await bridge.start()
     const client = await connect(address)
@@ -97,7 +119,9 @@ describe('Codex tools MCP bridge', () => {
       const listed = await client.nextMessage()
       expect(listed.kind).toBe('result')
       if (listed.kind !== 'result') throw new Error('missing listTools result')
-      expect(listed.result).toMatchObject({ tools: [{ name: 'smoke_echo' }, { name: 'fail_tool' }] })
+      expect(listed.result).toMatchObject({
+        tools: [{ name: 'smoke_echo' }, { name: 'fail_tool' }],
+      })
 
       client.send({
         type: 'callTool',
@@ -110,7 +134,10 @@ describe('Codex tools MCP bridge', () => {
       const success = await client.nextMessage()
       expect(success.kind).toBe('result')
       if (success.kind !== 'result') throw new Error('missing callTool result')
-      expect(success.result).toMatchObject({ content: [{ type: 'text', text: 'ok' }], isError: false })
+      expect(success.result).toMatchObject({
+        content: [{ type: 'text', text: 'ok' }],
+        isError: false,
+      })
 
       client.send({
         type: 'callTool',

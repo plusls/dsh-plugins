@@ -11,7 +11,7 @@
 | `packages/plugins/dsh-human-tokens`        | 统计人类实际读入的 AI 文字、自己输入的字数和阅读停留，显示在侧边栏；数据只存本机，测量依赖聊天界面的 DOM 标记。                                                                                                                               |
 | `packages/plugins/dsh-hidden-plugins`      | 在插件页新增“隐藏插件”标签页，列出默认隐藏与 `HIDDEN_BUNDLES` 中可选的插件，并提供 Host 允许的启停开关。                                                                                                                                      |
 | `packages/plugins/dsh-agent-hub`           | 提供 Agent 归属树（session_group）与通用外部 harness 接入框架，将外部 Agent 接入为标准 DSH Session，统一支持模型与权限目录、进程内工具桥接、交互审批、消息级回退与跨会话管理工具。                                                            |
-| `packages/plugins/dsh-agent-codex` | 基于 Agent Hub 与本机 `codex app-server` 的 Codex adapter，把 Codex CLI 接入为普通 DSH Session，提供实例设置页、模型与模式目录、stdio MCP 工具桥、共享 `dsh` skill、权限与用户交互桥接、外部工具时间线、恢复/fork/revert 与原生会话导入。 |
+| `packages/plugins/dsh-agent-codex`         | 基于 Agent Hub 与本机 `codex app-server` 的 Codex adapter，把 Codex CLI 接入为普通 DSH Session，提供实例设置页、模型与模式目录、stdio MCP 工具桥、共享 `dsh` skill、权限与用户交互桥接、外部工具时间线、恢复/fork/revert 与原生会话导入。     |
 | `packages/plugins/dsh-mermaid-pretty`      | 在会话中把 Mermaid 代码块渲染成 ChatGPT 风格图表，提供复制图片、源码切换和全屏缩放；装上即生效，在 Plugins 里启用或停用插件即可开关。                                                                                                         |
 
 ## 仓库约定

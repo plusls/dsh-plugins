@@ -12,8 +12,19 @@ import type {
   HarnessToolResult,
 } from '@plusls/dsh-agent-hub'
 import type { CodexInstance } from '../src/instances.ts'
-import type { CodexAppServer, CodexExitInfo, CodexRuntime, CodexServerRequest, CodexStartOptions } from '../src/runtime.ts'
-import { CodexSession, nativePersistence, readNativeSession, readNativeThreadId } from '../src/session.ts'
+import type {
+  CodexAppServer,
+  CodexExitInfo,
+  CodexRuntime,
+  CodexServerRequest,
+  CodexStartOptions,
+} from '../src/runtime.ts'
+import {
+  CodexSession,
+  nativePersistence,
+  readNativeSession,
+  readNativeThreadId,
+} from '../src/session.ts'
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -50,7 +61,10 @@ class FakeServer implements CodexAppServer {
               displayName: 'Sol',
               description: 'fast',
               hidden: false,
-              supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }, { reasoningEffort: 'high', description: '' }],
+              supportedReasoningEfforts: [
+                { reasoningEffort: 'low', description: '' },
+                { reasoningEffort: 'high', description: '' },
+              ],
               defaultReasoningEffort: 'low',
               isDefault: true,
             },
@@ -74,9 +88,15 @@ class FakeServer implements CodexAppServer {
         }
         return {}
       case 'thread/start':
-        return { thread: { id: this.threadStartId }, model: typeof p['model'] === 'string' ? p['model'] : 'gpt-6.2-sol' }
+        return {
+          thread: { id: this.threadStartId },
+          model: typeof p['model'] === 'string' ? p['model'] : 'gpt-6.2-sol',
+        }
       case 'thread/fork':
-        return { thread: { id: this.forkId }, model: typeof p['model'] === 'string' ? p['model'] : 'gpt-6.2-sol' }
+        return {
+          thread: { id: this.forkId },
+          model: typeof p['model'] === 'string' ? p['model'] : 'gpt-6.2-sol',
+        }
       case 'thread/resume':
         return {
           thread: { id: typeof p['threadId'] === 'string' ? p['threadId'] : 'thread-1' },
@@ -94,7 +114,9 @@ class FakeServer implements CodexAppServer {
           this.failNextTurnSteer = false
           throw new Error('turn/steer failed')
         }
-        return { turnId: typeof p['expectedTurnId'] === 'string' ? p['expectedTurnId'] : 'native-1' }
+        return {
+          turnId: typeof p['expectedTurnId'] === 'string' ? p['expectedTurnId'] : 'native-1',
+        }
       default:
         return {}
     }
@@ -104,17 +126,23 @@ class FakeServer implements CodexAppServer {
 
   onNotification(handler: (method: string, params: unknown) => void): () => void {
     this.notificationHandler = handler
-    return () => { if (this.notificationHandler === handler) this.notificationHandler = undefined }
+    return () => {
+      if (this.notificationHandler === handler) this.notificationHandler = undefined
+    }
   }
 
   onServerRequest(handler: (request: CodexServerRequest) => Promise<unknown>): () => void {
     this.serverRequestHandler = handler
-    return () => { if (this.serverRequestHandler === handler) this.serverRequestHandler = undefined }
+    return () => {
+      if (this.serverRequestHandler === handler) this.serverRequestHandler = undefined
+    }
   }
 
   onExit(handler: (info: CodexExitInfo) => void): () => void {
     this.exitHandler = handler
-    return () => { if (this.exitHandler === handler) this.exitHandler = undefined }
+    return () => {
+      if (this.exitHandler === handler) this.exitHandler = undefined
+    }
   }
 
   async close(): Promise<void> {
@@ -188,7 +216,7 @@ function makePersistence(initial: HarnessPersistence | null = null): Persistence
   return {
     store: {
       read: async () => state,
-      write: async next => {
+      write: async (next) => {
         state = next
         writes.push(next)
       },
@@ -215,11 +243,13 @@ function makeLaunch(options: {
     origin: options.origin ?? { kind: 'create' },
     systemPrompt: 'dsh prompt',
     tools: {
-      listTools: async () => [{
-        name: 'smoke_echo',
-        description: 'Echo text',
-        parameters: { type: 'object', properties: { text: { type: 'string' } } },
-      }],
+      listTools: async () => [
+        {
+          name: 'smoke_echo',
+          description: 'Echo text',
+          parameters: { type: 'object', properties: { text: { type: 'string' } } },
+        },
+      ],
       callTool: async (_request: HarnessToolCall): Promise<HarnessToolResult> => ({
         content: [{ type: 'text', text: 'ok' }],
         isError: false,
@@ -227,7 +257,10 @@ function makeLaunch(options: {
     },
     persistence: options.persistence,
     interactions: {
-      request: async (_request: HarnessInteractionRequest, _signal: AbortSignal): Promise<HarnessInteractionResponse> => ({
+      request: async (
+        _request: HarnessInteractionRequest,
+        _signal: AbortSignal,
+      ): Promise<HarnessInteractionResponse> => ({
         kind: 'permission',
         decision: 'rejected',
         actionId: null,
@@ -245,17 +278,19 @@ function makeLaunch(options: {
 function userInput(text: string, kind = 'user'): HarnessInput {
   return {
     type: 'message',
-    messages: [{
-      content: [{ type: 'text', text }],
-      source: { kind },
-    }],
+    messages: [
+      {
+        content: [{ type: 'text', text }],
+        source: { kind },
+      },
+    ],
   }
 }
 
 async function waitFor(check: () => boolean, label: string): Promise<void> {
   for (let index = 0; index < 500; index++) {
     if (check()) return
-    await new Promise(resolve => setTimeout(resolve, 2))
+    await new Promise((resolve) => setTimeout(resolve, 2))
   }
   throw new Error('timed out waiting for ' + label)
 }
@@ -272,7 +307,11 @@ async function openSession(
   runtime: FakeRuntime,
   launch: HarnessLaunch,
   instance: CodexInstance = makeInstance(),
-): Promise<{ readonly session: CodexSession; readonly events: HarnessEvent[]; readonly closed: Promise<void> }> {
+): Promise<{
+  readonly session: CodexSession
+  readonly events: HarnessEvent[]
+  readonly closed: Promise<void>
+}> {
   const session = await CodexSession.open({
     launch,
     runtime,
@@ -297,11 +336,20 @@ describe('Codex session', () => {
   it('opens a thread, emits translated turn events and cleans up on dispose', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    const { session, events } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const { session, events } = await openSession(
+      runtime,
+      makeLaunch({ persistence: persistence.store, mode: null }),
+    )
     const server = runtime.server
-    const methods = server.requests.map(request => request.method)
-    expect(methods).toEqual(['initialize', 'skills/extraRoots/set', 'config/read', 'model/list', 'thread/start'])
-    const startRequest = server.requests.find(request => request.method === 'thread/start')
+    const methods = server.requests.map((request) => request.method)
+    expect(methods).toEqual([
+      'initialize',
+      'skills/extraRoots/set',
+      'config/read',
+      'model/list',
+      'thread/start',
+    ])
+    const startRequest = server.requests.find((request) => request.method === 'thread/start')
     const startParams = paramsOf(startRequest?.params)
     expect(startParams).toMatchObject({
       cwd: '/tmp',
@@ -310,7 +358,10 @@ describe('Codex session', () => {
       sandbox: 'workspace-write',
     })
     const config = paramsOf(startParams['config'])
-    expect(config).toMatchObject({ agents: { enabled: false }, features: { multi_agent_v2: false } })
+    expect(config).toMatchObject({
+      agents: { enabled: false },
+      features: { multi_agent_v2: false },
+    })
     const mcpServers = paramsOf(config['mcp_servers'])
     const dsh = paramsOf(mcpServers['dsh'])
     expect(dsh).toMatchObject({ default_tools_approval_mode: 'approve' })
@@ -320,13 +371,25 @@ describe('Codex session', () => {
     if (Array.isArray(bridgeArgs)) expect(String(bridgeArgs[0])).toMatch(/mcp-bridge\.(js|ts)$/)
     expect(persistence.writes).toEqual([nativePersistence('thread-1')])
     expect(await session.describe()).toMatchObject({
-      config: { model: 'gpt-6.2-sol', reasoningEffort: 'high', mode: 'default', providerOptions: {} },
+      config: {
+        model: 'gpt-6.2-sol',
+        reasoningEffort: 'high',
+        mode: 'default',
+        providerOptions: {},
+      },
     })
     const info = await session.describe()
-    expect(info.catalog.modes.map(mode => mode.id)).toEqual(['default', 'read-only', 'full-access', 'plan'])
+    expect(info.catalog.modes.map((mode) => mode.id)).toEqual([
+      'default',
+      'read-only',
+      'full-access',
+      'plan',
+    ])
 
     await session.send(userInput('hello'), 'followup', { turnId: 'hub-turn-1' })
-    const turnStart = paramsOf(server.requests.find(request => request.method === 'turn/start')?.params)
+    const turnStart = paramsOf(
+      server.requests.find((request) => request.method === 'turn/start')?.params,
+    )
     expect(turnStart).toMatchObject({
       threadId: 'thread-1',
       model: 'gpt-6.2-sol',
@@ -348,7 +411,12 @@ describe('Codex session', () => {
       turnId: 'native-1',
       item: { type: 'agentMessage', id: 'msg-1', text: '', phase: 'commentary' },
     })
-    server.emit('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'native-1', itemId: 'msg-1', delta: 'work' })
+    server.emit('item/agentMessage/delta', {
+      threadId: 'thread-1',
+      turnId: 'native-1',
+      itemId: 'msg-1',
+      delta: 'work',
+    })
     server.emit('item/completed', {
       threadId: 'thread-1',
       turnId: 'native-1',
@@ -399,7 +467,12 @@ describe('Codex session', () => {
       turnId: 'native-1',
       item: { type: 'agentMessage', id: 'msg-2', text: '', phase: 'final_answer' },
     })
-    server.emit('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'native-1', itemId: 'msg-2', delta: 'done' })
+    server.emit('item/agentMessage/delta', {
+      threadId: 'thread-1',
+      turnId: 'native-1',
+      itemId: 'msg-2',
+      delta: 'done',
+    })
     server.emit('item/completed', {
       threadId: 'thread-1',
       turnId: 'native-1',
@@ -409,7 +482,7 @@ describe('Codex session', () => {
       threadId: 'thread-1',
       turn: { id: 'native-1', status: 'completed', error: null },
     })
-    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
+    await waitFor(() => events.some((event) => event.type === 'turn-end'), 'turn end')
 
     expect(events).toContainEqual({
       type: 'assistant-delta',
@@ -446,7 +519,7 @@ describe('Codex session', () => {
         data: { exitCode: 0 },
       },
     })
-    const finalAssistant = events.filter(event => event.type === 'assistant').at(-1)
+    const finalAssistant = events.filter((event) => event.type === 'assistant').at(-1)
     expect(finalAssistant).toEqual({
       type: 'assistant',
       turnId: 'hub-turn-1',
@@ -464,7 +537,9 @@ describe('Codex session', () => {
     })
     expect(events.at(-1)).toEqual({ type: 'turn-end', turnId: 'hub-turn-1', reason: 'completed' })
 
-    const skillRoot = paramsOf(server.requests.find(request => request.method === 'skills/extraRoots/set')?.params)['extraRoots']
+    const skillRoot = paramsOf(
+      server.requests.find((request) => request.method === 'skills/extraRoots/set')?.params,
+    )['extraRoots']
     const skillPath = extraRootsOf(skillRoot)[0]
     if (skillPath === undefined) throw new Error('missing skill root')
     await access(skillPath)
@@ -477,23 +552,40 @@ describe('Codex session', () => {
   it('buffers inject input, applies model and mode changes to the next turn, and supports steer', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    const { session, events } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const { session, events } = await openSession(
+      runtime,
+      makeLaunch({ persistence: persistence.store, mode: null }),
+    )
     const server = runtime.server
-    const turnStarts = (): number => server.requests.filter(request => request.method === 'turn/start').length
+    const turnStarts = (): number =>
+      server.requests.filter((request) => request.method === 'turn/start').length
 
     await session.send(userInput('context', 'runtime-context'), 'inject', { turnId: 'hub-turn-2' })
     expect(turnStarts()).toBe(0)
     await session.setModel('gpt-6.2-luna')
-    expect((await session.describe()).config).toMatchObject({ model: 'gpt-6.2-luna', reasoningEffort: null, mode: 'default' })
+    expect((await session.describe()).config).toMatchObject({
+      model: 'gpt-6.2-luna',
+      reasoningEffort: null,
+      mode: 'default',
+    })
     await session.configure({ mode: 'plan' })
     expect((await session.describe()).config.mode).toBe('plan')
 
-    await expect(session.send(userInput('no active'), 'steer', { turnId: 'hub-turn-2' })).rejects.toThrow(/requires an active turn/)
-    await expect(session.send({ type: 'command', name: 'x', arguments: '', attachments: [], source: { kind: 'user' } }, 'followup', { turnId: 'hub-turn-2' }))
-      .rejects.toThrow(/commands/)
+    await expect(
+      session.send(userInput('no active'), 'steer', { turnId: 'hub-turn-2' }),
+    ).rejects.toThrow(/requires an active turn/)
+    await expect(
+      session.send(
+        { type: 'command', name: 'x', arguments: '', attachments: [], source: { kind: 'user' } },
+        'followup',
+        { turnId: 'hub-turn-2' },
+      ),
+    ).rejects.toThrow(/commands/)
 
     await session.send(userInput('ask'), 'followup', { turnId: 'hub-turn-2' })
-    const firstTurnStart = paramsOf(server.requests.filter(request => request.method === 'turn/start').at(-1)?.params)
+    const firstTurnStart = paramsOf(
+      server.requests.filter((request) => request.method === 'turn/start').at(-1)?.params,
+    )
     expect(firstTurnStart['input']).toEqual([
       { type: 'text', text: 'context', text_elements: [] },
       { type: 'text', text: 'ask', text_elements: [] },
@@ -508,9 +600,13 @@ describe('Codex session', () => {
         settings: { model: 'gpt-6.2-luna', reasoning_effort: null, developer_instructions: null },
       },
     })
-    await expect(session.send(userInput('again'), 'followup', { turnId: 'hub-turn-3' })).rejects.toThrow(/already active/)
+    await expect(
+      session.send(userInput('again'), 'followup', { turnId: 'hub-turn-3' }),
+    ).rejects.toThrow(/already active/)
     await session.send(userInput('more'), 'steer', { turnId: 'hub-turn-2' })
-    expect(paramsOf(server.requests.find(request => request.method === 'turn/steer')?.params)).toEqual({
+    expect(
+      paramsOf(server.requests.find((request) => request.method === 'turn/steer')?.params),
+    ).toEqual({
       threadId: 'thread-1',
       input: [{ type: 'text', text: 'more', text_elements: [] }],
       expectedTurnId: 'native-1',
@@ -519,29 +615,40 @@ describe('Codex session', () => {
       threadId: 'thread-1',
       turn: { id: 'native-1', status: 'completed', error: null },
     })
-    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
-    expect(events.find(event => event.type === 'turn-end')).toEqual({
+    await waitFor(() => events.some((event) => event.type === 'turn-end'), 'turn end')
+    expect(events.find((event) => event.type === 'turn-end')).toEqual({
       type: 'turn-end',
       turnId: 'hub-turn-2',
       reason: 'completed',
     })
     await session.configure({ mode: 'default' })
     await session.send(userInput('next'), 'followup', { turnId: 'hub-turn-2b' })
-    const secondStart = paramsOf(server.requests.filter(request => request.method === 'turn/start').at(-1)?.params)
+    const secondStart = paramsOf(
+      server.requests.filter((request) => request.method === 'turn/start').at(-1)?.params,
+    )
     expect(secondStart).toMatchObject({
       collaborationMode: {
         mode: 'default',
         settings: { model: 'gpt-6.2-luna', reasoning_effort: null, developer_instructions: null },
       },
     })
-    server.emit('turn/completed', { threadId: 'thread-1', turn: { id: 'native-2', status: 'completed', error: null } })
-    await waitFor(() => events.filter(event => event.type === 'turn-end').length === 2, 'second turn end')
+    server.emit('turn/completed', {
+      threadId: 'thread-1',
+      turn: { id: 'native-2', status: 'completed', error: null },
+    })
+    await waitFor(
+      () => events.filter((event) => event.type === 'turn-end').length === 2,
+      'second turn end',
+    )
   })
 
   it('interrupts a running turn and reports partial output as interrupted', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    const { session, events } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const { session, events } = await openSession(
+      runtime,
+      makeLaunch({ persistence: persistence.store, mode: null }),
+    )
     const server = runtime.server
     await session.send(userInput('start'), 'followup', { turnId: 'hub-turn-3' })
     server.emit('turn/started', { threadId: 'thread-1', turn: { id: 'native-1' } })
@@ -556,14 +663,17 @@ describe('Codex session', () => {
       item: { type: 'agentMessage', id: 'msg-1', text: 'partial', phase: 'commentary' },
     })
     const interrupting = session.interrupt()
-    await waitFor(() => server.requests.some(request => request.method === 'turn/interrupt'), 'interrupt request')
+    await waitFor(
+      () => server.requests.some((request) => request.method === 'turn/interrupt'),
+      'interrupt request',
+    )
     server.emit('turn/completed', {
       threadId: 'thread-1',
       turn: { id: 'native-1', status: 'interrupted', error: null },
     })
     await interrupting
-    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
-    const assistant = events.find(event => event.type === 'assistant')
+    await waitFor(() => events.some((event) => event.type === 'turn-end'), 'turn end')
+    const assistant = events.find((event) => event.type === 'assistant')
     expect(assistant).toEqual({
       type: 'assistant',
       turnId: 'hub-turn-3',
@@ -576,15 +686,30 @@ describe('Codex session', () => {
 
   it('forks from a persisted thread for revert tokens and resumes threads', async () => {
     const runtime = new FakeRuntime()
-    const persistence = makePersistence({ version: 1, data: { threadId: 'parent-thread', models: [] } })
-    const { session } = await openSession(runtime, makeLaunch({
-      persistence: persistence.store,
-      origin: { kind: 'revert', parentSessionId: 'parent-session', token: { version: 1, lastTurnId: 'turn-5' } },
-      mode: null,
-    }))
+    const persistence = makePersistence({
+      version: 1,
+      data: { threadId: 'parent-thread', models: [] },
+    })
+    const { session } = await openSession(
+      runtime,
+      makeLaunch({
+        persistence: persistence.store,
+        origin: {
+          kind: 'revert',
+          parentSessionId: 'parent-session',
+          token: { version: 1, lastTurnId: 'turn-5' },
+        },
+        mode: null,
+      }),
+    )
     const server = runtime.server
-    const fork = paramsOf(server.requests.find(request => request.method === 'thread/fork')?.params)
-    expect(paramsOf(fork['config'])).toMatchObject({ agents: { enabled: false }, features: { multi_agent_v2: false } })
+    const fork = paramsOf(
+      server.requests.find((request) => request.method === 'thread/fork')?.params,
+    )
+    expect(paramsOf(fork['config'])).toMatchObject({
+      agents: { enabled: false },
+      features: { multi_agent_v2: false },
+    })
     expect(fork).toMatchObject({
       threadId: 'parent-thread',
       cwd: '/tmp',
@@ -594,35 +719,66 @@ describe('Codex session', () => {
       lastTurnId: 'turn-5',
     })
     expect(persistence.writes.at(-1)).toEqual(nativePersistence('fork-thread-1'))
-    expect(await session.describe()).toMatchObject({ config: { model: 'gpt-6.2-sol', reasoningEffort: 'high' } })
+    expect(await session.describe()).toMatchObject({
+      config: { model: 'gpt-6.2-sol', reasoningEffort: 'high' },
+    })
 
     const resumeRuntime = new FakeRuntime()
-    const resumePersistence = makePersistence({ version: 1, data: { threadId: 'existing-thread', models: ['gpt-6.2-luna'] } })
-    const { session: resumed } = await openSession(resumeRuntime, makeLaunch({
-      persistence: resumePersistence.store,
-      origin: { kind: 'resume' },
-      mode: null,
-    }))
-    const resumeRequest = paramsOf(resumeRuntime.server.requests.find(request => request.method === 'thread/resume')?.params)
+    const resumePersistence = makePersistence({
+      version: 1,
+      data: { threadId: 'existing-thread', models: ['gpt-6.2-luna'] },
+    })
+    const { session: resumed } = await openSession(
+      resumeRuntime,
+      makeLaunch({
+        persistence: resumePersistence.store,
+        origin: { kind: 'resume' },
+        mode: null,
+      }),
+    )
+    const resumeRequest = paramsOf(
+      resumeRuntime.server.requests.find((request) => request.method === 'thread/resume')?.params,
+    )
     expect(resumeRequest).toMatchObject({ threadId: 'existing-thread', cwd: '/tmp' })
-    expect(paramsOf(resumeRequest['config'])).toMatchObject({ agents: { enabled: false }, features: { multi_agent_v2: false } })
+    expect(paramsOf(resumeRequest['config'])).toMatchObject({
+      agents: { enabled: false },
+      features: { multi_agent_v2: false },
+    })
     expect((await resumed.describe()).config.model).toBe('gpt-6.2-sol')
-    expect(readNativeSession({ version: 1, data: { threadId: 't', models: [] } })).toEqual({ threadId: 't', explicitModels: [] })
+    expect(readNativeSession({ version: 1, data: { threadId: 't', models: [] } })).toEqual({
+      threadId: 't',
+      explicitModels: [],
+    })
     expect(readNativeThreadId({ version: 1, data: { threadId: 't', models: [] } })).toBe('t')
-    expect(readNativeSession({ version: 1, data: { threadId: 't' } })).toEqual({ threadId: 't', explicitModels: [] })
-    expect(readNativeSession({ version: 1, data: { threadId: 't', models: ['default', 'gpt-6.2-sol'] } }))
-      .toEqual({ threadId: 't', explicitModels: ['gpt-6.2-sol'] })
-    expect(readNativeSession({ version: 2, data: { threadId: 't', models: ['default'] } }))
-      .toEqual({ threadId: 't', explicitModels: ['default'] })
+    expect(readNativeSession({ version: 1, data: { threadId: 't' } })).toEqual({
+      threadId: 't',
+      explicitModels: [],
+    })
+    expect(
+      readNativeSession({
+        version: 1,
+        data: { threadId: 't', models: ['default', 'gpt-6.2-sol'] },
+      }),
+    ).toEqual({ threadId: 't', explicitModels: ['gpt-6.2-sol'] })
+    expect(readNativeSession({ version: 2, data: { threadId: 't', models: ['default'] } })).toEqual(
+      { threadId: 't', explicitModels: ['default'] },
+    )
     expect(() => readNativeSession(null)).toThrow(/missing/)
-    expect(() => readNativeSession({ version: 3, data: { threadId: 't', models: [] } })).toThrow(/invalid Codex native session handle/)
-    expect(() => readNativeSession({ version: 1, data: { threadId: 1, models: [] } })).toThrow(/invalid Codex native session handle/)
+    expect(() => readNativeSession({ version: 3, data: { threadId: 't', models: [] } })).toThrow(
+      /invalid Codex native session handle/,
+    )
+    expect(() => readNativeSession({ version: 1, data: { threadId: 1, models: [] } })).toThrow(
+      /invalid Codex native session handle/,
+    )
   })
 
   it('submits plan output and reasoning when no final answer exists', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    const { session, events } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const { session, events } = await openSession(
+      runtime,
+      makeLaunch({ persistence: persistence.store, mode: null }),
+    )
     const server = runtime.server
     await session.send(userInput('plan it'), 'followup', { turnId: 'hub-turn-plan' })
     server.emit('item/completed', {
@@ -644,8 +800,8 @@ describe('Codex session', () => {
       threadId: 'thread-1',
       turn: { id: 'native-1', status: 'completed', error: null },
     })
-    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
-    const assistant = events.find(event => event.type === 'assistant')
+    await waitFor(() => events.some((event) => event.type === 'turn-end'), 'turn end')
+    const assistant = events.find((event) => event.type === 'assistant')
     expect(assistant).toEqual({
       type: 'assistant',
       turnId: 'hub-turn-plan',
@@ -661,27 +817,35 @@ describe('Codex session', () => {
   it('emits an assistant revert token on a completed turn without output', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    const { session, events } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const { session, events } = await openSession(
+      runtime,
+      makeLaunch({ persistence: persistence.store, mode: null }),
+    )
     const server = runtime.server
     await session.send(userInput('nothing'), 'followup', { turnId: 'hub-turn-empty' })
     server.emit('turn/completed', {
       threadId: 'thread-1',
       turn: { id: 'native-1', status: 'completed', error: null },
     })
-    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
-    expect(events.filter(event => event.type === 'assistant')).toEqual([{
-      type: 'assistant',
-      turnId: 'hub-turn-empty',
-      content: [],
-      model: 'gpt-6.2-sol',
-      revertToken: { version: 1, lastTurnId: 'native-1' },
-    }])
+    await waitFor(() => events.some((event) => event.type === 'turn-end'), 'turn end')
+    expect(events.filter((event) => event.type === 'assistant')).toEqual([
+      {
+        type: 'assistant',
+        turnId: 'hub-turn-empty',
+        content: [],
+        model: 'gpt-6.2-sol',
+        revertToken: { version: 1, lastTurnId: 'native-1' },
+      },
+    ])
   })
 
   it('keeps the turn model snapshot when Hub switches model mid-turn', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    const { session, events } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const { session, events } = await openSession(
+      runtime,
+      makeLaunch({ persistence: persistence.store, mode: null }),
+    )
     const server = runtime.server
     await session.send(userInput('hello'), 'followup', { turnId: 'hub-turn-model' })
     await session.setModel('gpt-6.2-luna')
@@ -694,8 +858,8 @@ describe('Codex session', () => {
       threadId: 'thread-1',
       turn: { id: 'native-1', status: 'completed', error: null },
     })
-    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
-    expect(events.find(event => event.type === 'assistant')).toEqual({
+    await waitFor(() => events.some((event) => event.type === 'turn-end'), 'turn end')
+    expect(events.find((event) => event.type === 'assistant')).toEqual({
       type: 'assistant',
       turnId: 'hub-turn-model',
       content: [{ type: 'text', text: 'answer' }],
@@ -708,22 +872,33 @@ describe('Codex session', () => {
   it('restores buffered inject input when turn start or steer fails', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    const { session, events } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const { session, events } = await openSession(
+      runtime,
+      makeLaunch({ persistence: persistence.store, mode: null }),
+    )
     const server = runtime.server
     await session.send(userInput('context'), 'inject', { turnId: 'hub-turn-inject' })
     server.failNextTurnStart = true
-    await expect(session.send(userInput('ask'), 'followup', { turnId: 'hub-turn-inject' })).rejects.toThrow(/turn\/start failed/)
+    await expect(
+      session.send(userInput('ask'), 'followup', { turnId: 'hub-turn-inject' }),
+    ).rejects.toThrow(/turn\/start failed/)
     await session.send(userInput('ask again'), 'followup', { turnId: 'hub-turn-inject' })
-    const turnStart = paramsOf(server.requests.filter(request => request.method === 'turn/start').at(-1)?.params)
+    const turnStart = paramsOf(
+      server.requests.filter((request) => request.method === 'turn/start').at(-1)?.params,
+    )
     expect(turnStart['input']).toEqual([
       { type: 'text', text: 'context', text_elements: [] },
       { type: 'text', text: 'ask again', text_elements: [] },
     ])
     await session.send(userInput('later context'), 'inject', { turnId: 'hub-turn-inject' })
     server.failNextTurnSteer = true
-    await expect(session.send(userInput('more'), 'steer', { turnId: 'hub-turn-inject' })).rejects.toThrow(/turn\/steer failed/)
+    await expect(
+      session.send(userInput('more'), 'steer', { turnId: 'hub-turn-inject' }),
+    ).rejects.toThrow(/turn\/steer failed/)
     await session.send(userInput('more again'), 'steer', { turnId: 'hub-turn-inject' })
-    const steer = paramsOf(server.requests.filter(request => request.method === 'turn/steer').at(-1)?.params)
+    const steer = paramsOf(
+      server.requests.filter((request) => request.method === 'turn/steer').at(-1)?.params,
+    )
     expect(steer['input']).toEqual([
       { type: 'text', text: 'later context', text_elements: [] },
       { type: 'text', text: 'more again', text_elements: [] },
@@ -732,7 +907,7 @@ describe('Codex session', () => {
       threadId: 'thread-1',
       turn: { id: 'native-1', status: 'completed', error: null },
     })
-    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
+    await waitFor(() => events.some((event) => event.type === 'turn-end'), 'turn end')
   })
 
   it('keeps injected context when refreshing tools before a followup fails', async () => {
@@ -749,11 +924,13 @@ describe('Codex session', () => {
             failRefresh = false
             throw new Error('listTools failed')
           }
-          return [{
-            name: 'smoke_echo',
-            description: 'Echo text',
-            parameters: { type: 'object', properties: { text: { type: 'string' } } },
-          }]
+          return [
+            {
+              name: 'smoke_echo',
+              description: 'Echo text',
+              parameters: { type: 'object', properties: { text: { type: 'string' } } },
+            },
+          ]
         },
       },
     }
@@ -761,23 +938,36 @@ describe('Codex session', () => {
     const server = runtime.server
     await session.send(userInput('context'), 'inject', { turnId: 'hub-turn-refresh' })
     failRefresh = true
-    await expect(session.send(userInput('ask'), 'followup', { turnId: 'hub-turn-refresh' })).rejects.toThrow(/listTools failed/)
-    expect(server.requests.some(request => request.method === 'turn/start')).toBe(false)
+    await expect(
+      session.send(userInput('ask'), 'followup', { turnId: 'hub-turn-refresh' }),
+    ).rejects.toThrow(/listTools failed/)
+    expect(server.requests.some((request) => request.method === 'turn/start')).toBe(false)
     await session.send(userInput('ask again'), 'followup', { turnId: 'hub-turn-refresh' })
-    const turnStart = paramsOf(server.requests.find(request => request.method === 'turn/start')?.params)
+    const turnStart = paramsOf(
+      server.requests.find((request) => request.method === 'turn/start')?.params,
+    )
     expect(turnStart['input']).toEqual([
       { type: 'text', text: 'context', text_elements: [] },
       { type: 'text', text: 'ask again', text_elements: [] },
     ])
-    server.emit('turn/completed', { threadId: 'thread-1', turn: { id: 'native-1', status: 'completed', error: null } })
-    await waitFor(() => events.some(event => event.type === 'turn-end'), 'turn end')
+    server.emit('turn/completed', {
+      threadId: 'thread-1',
+      turn: { id: 'native-1', status: 'completed', error: null },
+    })
+    await waitFor(() => events.some((event) => event.type === 'turn-end'), 'turn end')
   })
 
   it('omits Codex subagent overrides when the instance allows native subagents', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }), makeInstance({ disableNativeSubagents: false }))
-    const startParams = paramsOf(runtime.server.requests.find(request => request.method === 'thread/start')?.params)
+    await openSession(
+      runtime,
+      makeLaunch({ persistence: persistence.store, mode: null }),
+      makeInstance({ disableNativeSubagents: false }),
+    )
+    const startParams = paramsOf(
+      runtime.server.requests.find((request) => request.method === 'thread/start')?.params,
+    )
     const config = paramsOf(startParams['config'])
     expect(config['agents']).toBeUndefined()
     expect(config['features']).toBeUndefined()
@@ -786,20 +976,28 @@ describe('Codex session', () => {
   it('rejects invalid launch reasoning before creating a native thread', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    await expect(openSession(runtime, makeLaunch({
-      persistence: persistence.store,
-      mode: null,
-      model: 'gpt-6.2-luna',
-      reasoningEffort: 'high',
-    }))).rejects.toThrow(/unknown Codex reasoning effort/)
+    await expect(
+      openSession(
+        runtime,
+        makeLaunch({
+          persistence: persistence.store,
+          mode: null,
+          model: 'gpt-6.2-luna',
+          reasoningEffort: 'high',
+        }),
+      ),
+    ).rejects.toThrow(/unknown Codex reasoning effort/)
     expect(runtime.servers).toHaveLength(1)
-    expect(runtime.server.requests.some(request => request.method === 'thread/start')).toBe(false)
+    expect(runtime.server.requests.some((request) => request.method === 'thread/start')).toBe(false)
   })
 
   it('closes the event stream on app-server exit so Hub can resume next turn', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    const { session, events, closed } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const { session, events, closed } = await openSession(
+      runtime,
+      makeLaunch({ persistence: persistence.store, mode: null }),
+    )
     const server = runtime.server
     await session.send(userInput('crash'), 'followup', { turnId: 'hub-turn-exit' })
     server.emitExit({ kind: 'exited', code: 1, signal: null })
@@ -814,7 +1012,10 @@ describe('Codex session', () => {
     openSessions.pop()
 
     const idleRuntime = new FakeRuntime()
-    const idle = await openSession(idleRuntime, makeLaunch({ persistence: makePersistence().store, mode: null }))
+    const idle = await openSession(
+      idleRuntime,
+      makeLaunch({ persistence: makePersistence().store, mode: null }),
+    )
     idleRuntime.server.emitExit({ kind: 'exited', code: 0, signal: null })
     await idle.closed
     expect(idle.events).toEqual([])
@@ -825,7 +1026,7 @@ describe('Codex session', () => {
   it('rejects malformed thread responses at the zod boundary', async () => {
     const bad = new FakeRuntime()
     const originalStart = bad.start.bind(bad)
-    bad.start = async options => {
+    bad.start = async (options) => {
       const server = await originalStart(options)
       const originalRequest = server.request.bind(server)
       server.request = async (method, params) => {
@@ -837,23 +1038,28 @@ describe('Codex session', () => {
       return server
     }
     const persistence = makePersistence()
-    await expect(CodexSession.open({
-      launch: makeLaunch({ persistence: persistence.store, mode: null }),
-      runtime: bad,
-      executable: '/fake/codex',
-      version: '0.170.0',
-      instance: makeInstance(),
-      warn: () => undefined,
-      baseEnv: process.env,
-      newId: () => 'test-id',
-      now: () => 0,
-    })).rejects.toThrow(/Codex session startup failed/)
+    await expect(
+      CodexSession.open({
+        launch: makeLaunch({ persistence: persistence.store, mode: null }),
+        runtime: bad,
+        executable: '/fake/codex',
+        version: '0.170.0',
+        instance: makeInstance(),
+        warn: () => undefined,
+        baseEnv: process.env,
+        newId: () => 'test-id',
+        now: () => 0,
+      }),
+    ).rejects.toThrow(/Codex session startup failed/)
   })
 
   it('fails the active turn when a notification cannot be parsed', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    const { session, events, closed } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const { session, events, closed } = await openSession(
+      runtime,
+      makeLaunch({ persistence: persistence.store, mode: null }),
+    )
     const server = runtime.server
     await session.send(userInput('hello'), 'followup', { turnId: 'hub-turn-bad' })
     server.emit('item/completed', {
@@ -874,14 +1080,21 @@ describe('Codex session', () => {
   it('fails interrupt without unhandled rejection and closes a desynced stream', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
-    const { session, events, closed } = await openSession(runtime, makeLaunch({ persistence: persistence.store, mode: null }))
+    const { session, events, closed } = await openSession(
+      runtime,
+      makeLaunch({ persistence: persistence.store, mode: null }),
+    )
     const server = runtime.server
     await session.send(userInput('run'), 'followup', { turnId: 'hub-turn-int-fail' })
     server.emit('turn/started', { threadId: 'thread-1', turn: { id: 'native-1' } })
     server.failNextInterrupt = true
     await expect(session.interrupt()).rejects.toThrow(/turn\/interrupt failed/)
     await closed
-    expect(events.at(-1)).toEqual({ type: 'turn-end', turnId: 'hub-turn-int-fail', reason: 'aborted' })
+    expect(events.at(-1)).toEqual({
+      type: 'turn-end',
+      turnId: 'hub-turn-int-fail',
+      reason: 'aborted',
+    })
     await session.dispose()
     openSessions.pop()
   })

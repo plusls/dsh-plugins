@@ -12,7 +12,11 @@ export interface CodexServerRequest {
 /** 进程结束原因；exited 分支的 code/signal 为 null 沿用 Node child_process exit 事件语义。 */
 export type CodexExitInfo =
   | { readonly kind: 'error'; readonly error: Error }
-  | { readonly kind: 'exited'; readonly code: number | null; readonly signal: NodeJS.Signals | null }
+  | {
+      readonly kind: 'exited'
+      readonly code: number | null
+      readonly signal: NodeJS.Signals | null
+    }
 
 export interface CodexAppServer {
   request: (method: string, params?: unknown) => Promise<unknown>
@@ -72,18 +76,24 @@ class ProcessCodexAppServer implements CodexAppServer {
     warn: (message: string) => void,
   ) {
     this.warn = warn
-    this.exitPromise = new Promise(resolve => {
+    this.exitPromise = new Promise((resolve) => {
       const finish = (info: CodexExitInfo): void => {
         if (this.exited) return
         this.exited = true
         this.lifetime.abort(new Error('Codex app-server closed'))
-        const failure = info.kind === 'error'
-          ? info.error
-          : new Error('Codex app-server exited' + (info.code === null ? '' : ' with code ' + String(info.code)))
+        const failure =
+          info.kind === 'error'
+            ? info.error
+            : new Error(
+                'Codex app-server exited' +
+                  (info.code === null ? '' : ' with code ' + String(info.code)),
+              )
         for (const pending of this.pending.values()) pending.reject(failure)
         this.pending.clear()
         for (const handler of this.exitHandlers) {
-          try { handler(info) } catch (error: unknown) {
+          try {
+            handler(info)
+          } catch (error: unknown) {
             this.warn('codex: exit handler failed: ' + messageOfUnknown(error))
           }
         }
@@ -91,7 +101,7 @@ class ProcessCodexAppServer implements CodexAppServer {
         resolve()
       }
       this.finishExit = finish
-      this.child.on('error', error => {
+      this.child.on('error', (error) => {
         finish({ kind: 'error', error })
       })
       this.child.on('exit', (code, signal) => {
@@ -99,12 +109,14 @@ class ProcessCodexAppServer implements CodexAppServer {
       })
     })
     this.child.stdout.setEncoding('utf8')
-    this.child.stdout.on('data', (chunk: string) => { this.consume(chunk) })
+    this.child.stdout.on('data', (chunk: string) => {
+      this.consume(chunk)
+    })
     this.child.stderr.setEncoding('utf8')
     this.child.stderr.on('data', (chunk: string) => {
       this.stderr = (this.stderr + chunk).slice(-STDERR_TAIL_LIMIT)
     })
-    this.child.stdin.on('error', error => {
+    this.child.stdin.on('error', (error) => {
       this.warn('codex: app-server stdin error: ' + messageOfUnknown(error))
     })
   }
@@ -131,17 +143,23 @@ class ProcessCodexAppServer implements CodexAppServer {
 
   onNotification(handler: (method: string, params: unknown) => void): () => void {
     this.notificationHandlers.add(handler)
-    return () => { this.notificationHandlers.delete(handler) }
+    return () => {
+      this.notificationHandlers.delete(handler)
+    }
   }
 
   onServerRequest(handler: (request: CodexServerRequest) => Promise<unknown>): () => void {
     this.serverRequestHandler = handler
-    return () => { if (this.serverRequestHandler === handler) this.serverRequestHandler = undefined }
+    return () => {
+      if (this.serverRequestHandler === handler) this.serverRequestHandler = undefined
+    }
   }
 
   onExit(handler: (info: CodexExitInfo) => void): () => void {
     this.exitHandlers.add(handler)
-    return () => { this.exitHandlers.delete(handler) }
+    return () => {
+      this.exitHandlers.delete(handler)
+    }
   }
 
   stderrTail(): string {
@@ -150,15 +168,21 @@ class ProcessCodexAppServer implements CodexAppServer {
 
   async close(): Promise<void> {
     if (this.exited) return
-    try { this.child.stdin.end() } catch (error: unknown) {
+    try {
+      this.child.stdin.end()
+    } catch (error: unknown) {
       this.warn('codex: app-server stdin close failed: ' + messageOfUnknown(error))
     }
-    try { this.child.kill('SIGTERM') } catch (error: unknown) {
+    try {
+      this.child.kill('SIGTERM')
+    } catch (error: unknown) {
       this.warn('codex: app-server terminate failed: ' + messageOfUnknown(error))
     }
     const timer = setTimeout(() => {
       if (!this.exited) {
-        try { this.child.kill('SIGKILL') } catch (error: unknown) {
+        try {
+          this.child.kill('SIGKILL')
+        } catch (error: unknown) {
           this.warn('codex: app-server kill failed: ' + messageOfUnknown(error))
         }
       }
@@ -195,20 +219,30 @@ class ProcessCodexAppServer implements CodexAppServer {
       try {
         value = JSON.parse(line)
       } catch (error: unknown) {
-        const failure = new Error('Codex app-server emitted invalid JSON: ' + messageOfUnknown(error), { cause: error })
+        const failure = new Error(
+          'Codex app-server emitted invalid JSON: ' + messageOfUnknown(error),
+          { cause: error },
+        )
         this.failProtocol(failure)
         return
       }
       const parsed = jsonRpcMessageSchema.safeParse(value)
       if (!parsed.success) {
-        const failure = new Error('Codex app-server emitted an invalid JSON-RPC message: ' + parsed.error.message, { cause: parsed.error })
+        const failure = new Error(
+          'Codex app-server emitted an invalid JSON-RPC message: ' + parsed.error.message,
+          { cause: parsed.error },
+        )
         this.failProtocol(failure)
         return
       }
       try {
         this.handleMessage(parsed.data)
       } catch (error: unknown) {
-        this.failProtocol(new Error('Codex app-server message handling failed: ' + messageOfUnknown(error), { cause: error }))
+        this.failProtocol(
+          new Error('Codex app-server message handling failed: ' + messageOfUnknown(error), {
+            cause: error,
+          }),
+        )
         return
       }
     }
@@ -221,7 +255,9 @@ class ProcessCodexAppServer implements CodexAppServer {
         return
       case 'notification':
         for (const handler of this.notificationHandlers) {
-          try { handler(parsed.method, parsed.params) } catch (error: unknown) {
+          try {
+            handler(parsed.method, parsed.params)
+          } catch (error: unknown) {
             this.warn('codex: notification handler failed: ' + messageOfUnknown(error))
           }
         }
@@ -241,15 +277,25 @@ class ProcessCodexAppServer implements CodexAppServer {
         const key = requestIdKey(parsed.id)
         const pending = this.pending.get(key)
         if (pending === undefined) {
-          this.failProtocol(new Error('Codex app-server returned an error for unknown request id ' + key))
+          this.failProtocol(
+            new Error('Codex app-server returned an error for unknown request id ' + key),
+          )
           return
         }
         this.pending.delete(key)
         const error: JsonRpcError = parsed.error
-        pending.reject(new Error(
-          'Codex app-server ' + pending.method + ' failed: ' + error.message + ' (code ' + String(error.code) + ')',
-          { cause: error },
-        ))
+        pending.reject(
+          new Error(
+            'Codex app-server ' +
+              pending.method +
+              ' failed: ' +
+              error.message +
+              ' (code ' +
+              String(error.code) +
+              ')',
+            { cause: error },
+          ),
+        )
         return
       }
       default: {
@@ -259,18 +305,30 @@ class ProcessCodexAppServer implements CodexAppServer {
     }
   }
 
-  private async handleServerRequest(id: number | string, method: string, params: unknown): Promise<void> {
+  private async handleServerRequest(
+    id: number | string,
+    method: string,
+    params: unknown,
+  ): Promise<void> {
     try {
       const handler = this.serverRequestHandler
       if (handler === undefined) {
-        this.write({ jsonrpc: '2.0', id, error: { code: -32601, message: 'unsupported Codex server request: ' + method } })
+        this.write({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32601, message: 'unsupported Codex server request: ' + method },
+        })
         return
       }
       try {
         const result = await handler({ method, params, signal: this.lifetime.signal })
         this.write({ jsonrpc: '2.0', id, result: result ?? null })
       } catch (error: unknown) {
-        this.write({ jsonrpc: '2.0', id, error: { code: -32603, message: messageOfUnknown(error) } })
+        this.write({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32603, message: messageOfUnknown(error) },
+        })
       }
     } catch (error: unknown) {
       this.warn('codex: failed to send server request response: ' + messageOfUnknown(error))
@@ -289,8 +347,14 @@ export function createCodexRuntime(): CodexRuntime {
         shell: false,
       })
       await new Promise<void>((resolve, reject) => {
-        const onSpawn = (): void => { cleanup(); resolve() }
-        const onError = (error: Error): void => { cleanup(); reject(error) }
+        const onSpawn = (): void => {
+          cleanup()
+          resolve()
+        }
+        const onError = (error: Error): void => {
+          cleanup()
+          reject(error)
+        }
         const cleanup = (): void => {
           child.off('spawn', onSpawn)
           child.off('error', onError)
@@ -337,7 +401,9 @@ export async function openCodexAppServer(
     await closeServer()
     throw initialAbort
   }
-  const onAbort = (): void => { void closeServer() }
+  const onAbort = (): void => {
+    void closeServer()
+  }
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
     await initializeCodexAppServer(server)

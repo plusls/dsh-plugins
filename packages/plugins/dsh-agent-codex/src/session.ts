@@ -66,7 +66,12 @@ import {
   type TurnCompletedNotification,
 } from './protocol.ts'
 import { queryCodexModels } from './query.ts'
-import { openCodexAppServer, type CodexAppServer, type CodexExitInfo, type CodexRuntime } from './runtime.ts'
+import {
+  openCodexAppServer,
+  type CodexAppServer,
+  type CodexExitInfo,
+  type CodexRuntime,
+} from './runtime.ts'
 import { LaunchToolBridge, type DshToolCall } from './tools.ts'
 import {
   addUsage,
@@ -85,30 +90,37 @@ import {
 
 const PERSISTENCE_VERSION = 2
 
-const legacyNativePersistenceSchema = z.object({
-  version: z.literal(1),
-  data: z.object({
-    threadId: z.string().min(1),
-    models: z.array(z.string().min(1)).optional(),
-  }),
-}).transform(state => ({
-  threadId: state.data.threadId,
-  /** 旧版 v1 句柄缺失 models 表示无额外模型；'default' 是旧版默认模型别名，迁移时丢弃。 */
-  explicitModels: (state.data.models ?? []).filter(model => model !== 'default'),
-}))
+const legacyNativePersistenceSchema = z
+  .object({
+    version: z.literal(1),
+    data: z.object({
+      threadId: z.string().min(1),
+      models: z.array(z.string().min(1)).optional(),
+    }),
+  })
+  .transform((state) => ({
+    threadId: state.data.threadId,
+    /** 旧版 v1 句柄缺失 models 表示无额外模型；'default' 是旧版默认模型别名，迁移时丢弃。 */
+    explicitModels: (state.data.models ?? []).filter((model) => model !== 'default'),
+  }))
 
-const nativePersistenceSchema = z.object({
-  version: z.literal(PERSISTENCE_VERSION),
-  data: z.strictObject({
-    threadId: z.string().min(1),
-    models: z.array(z.string().min(1)),
-  }),
-}).transform(state => ({
-  threadId: state.data.threadId,
-  explicitModels: state.data.models,
-}))
+const nativePersistenceSchema = z
+  .object({
+    version: z.literal(PERSISTENCE_VERSION),
+    data: z.strictObject({
+      threadId: z.string().min(1),
+      models: z.array(z.string().min(1)),
+    }),
+  })
+  .transform((state) => ({
+    threadId: state.data.threadId,
+    explicitModels: state.data.models,
+  }))
 
-const nativePersistenceSchemaUnion = z.union([legacyNativePersistenceSchema, nativePersistenceSchema])
+const nativePersistenceSchemaUnion = z.union([
+  legacyNativePersistenceSchema,
+  nativePersistenceSchema,
+])
 
 const revertTokenSchema = z.strictObject({
   version: z.literal(1),
@@ -127,7 +139,9 @@ async function mountSharedSkill(skill: HarnessSharedSkill): Promise<MountedShare
     throw new TypeError('invalid shared DSH skill name: ' + JSON.stringify(skill.name))
   }
   const root = await mkdtemp(join(tmpdir(), 'dsh-agent-codex-skill-'))
-  const dispose = async (): Promise<void> => { await rm(root, { recursive: true, force: true }) }
+  const dispose = async (): Promise<void> => {
+    await rm(root, { recursive: true, force: true })
+  }
   try {
     await mkdir(join(root, skill.name), { recursive: true })
     await writeFile(join(root, skill.name, 'SKILL.md'), skill.content)
@@ -144,7 +158,10 @@ export interface NativeSessionHandle {
 }
 
 /** 写入 Hub 持久化句柄；models 始终为数组，空数组表示没有额外的目录外模型。 */
-export function nativePersistence(threadId: string, explicitModels: readonly string[] = []): HarnessPersistence {
+export function nativePersistence(
+  threadId: string,
+  explicitModels: readonly string[] = [],
+): HarnessPersistence {
   return {
     version: PERSISTENCE_VERSION,
     data: { threadId, models: [...explicitModels] },
@@ -157,7 +174,9 @@ export function readNativeSession(state: HarnessPersistence | null): NativeSessi
   }
   const parsed = nativePersistenceSchemaUnion.safeParse(state)
   if (!parsed.success) {
-    throw new TypeError('invalid Codex native session handle: ' + parsed.error.message, { cause: parsed.error })
+    throw new TypeError('invalid Codex native session handle: ' + parsed.error.message, {
+      cause: parsed.error,
+    })
   }
   return parsed.data
 }
@@ -169,7 +188,9 @@ export function readNativeThreadId(state: HarnessPersistence | null): string {
 function readRevertToken(raw: unknown): RevertToken {
   const parsed = revertTokenSchema.safeParse(raw)
   if (!parsed.success) {
-    throw new TypeError('invalid Codex revert token: ' + parsed.error.message, { cause: parsed.error })
+    throw new TypeError('invalid Codex revert token: ' + parsed.error.message, {
+      cause: parsed.error,
+    })
   }
   return parsed.data
 }
@@ -187,7 +208,11 @@ export interface CodexConfigState extends HarnessConfigState {
   readonly mode: CodexModeId
 }
 
-export function buildConfig(model: string, reasoningEffort: string | null, mode: CodexModeId): CodexConfigState {
+export function buildConfig(
+  model: string,
+  reasoningEffort: string | null,
+  mode: CodexModeId,
+): CodexConfigState {
   return {
     model,
     providerOptions: {},
@@ -302,7 +327,9 @@ class AsyncQueue<T> implements AsyncIterableIterator<T> {
     const item = this.items.shift()
     if (item !== undefined) return Promise.resolve({ value: item, done: false })
     if (this.closed) return Promise.resolve({ value: undefined, done: true })
-    return new Promise(resolve => { this.waiters.push(resolve) })
+    return new Promise((resolve) => {
+      this.waiters.push(resolve)
+    })
   }
 
   return(): Promise<IteratorResult<T>> {
@@ -310,17 +337,24 @@ class AsyncQueue<T> implements AsyncIterableIterator<T> {
     return Promise.resolve({ value: undefined, done: true })
   }
 
-  [Symbol.asyncIterator](): AsyncIterableIterator<T> { return this }
+  [Symbol.asyncIterator](): AsyncIterableIterator<T> {
+    return this
+  }
 }
 
 function extensionOfMediaType(mediaType: string): string {
   switch (mediaType.toLowerCase()) {
-    case 'image/png': return 'png'
+    case 'image/png':
+      return 'png'
     case 'image/jpeg':
-    case 'image/jpg': return 'jpg'
-    case 'image/gif': return 'gif'
-    case 'image/webp': return 'webp'
-    default: return 'img'
+    case 'image/jpg':
+      return 'jpg'
+    case 'image/gif':
+      return 'gif'
+    case 'image/webp':
+      return 'webp'
+    default:
+      return 'img'
   }
 }
 
@@ -329,7 +363,10 @@ type OriginSource =
   | { readonly kind: 'resume' | 'import' | 'fork'; readonly handle: NativeSessionHandle }
   | { readonly kind: 'revert'; readonly handle: NativeSessionHandle; readonly lastTurnId: string }
 
-function resolveOriginSource(origin: HarnessLaunch['origin'], stored: HarnessPersistence | null): OriginSource {
+function resolveOriginSource(
+  origin: HarnessLaunch['origin'],
+  stored: HarnessPersistence | null,
+): OriginSource {
   switch (origin.kind) {
     case 'create':
       return { kind: 'create' }
@@ -362,7 +399,9 @@ export class CodexSession implements HarnessSession {
   private readonly nativeThreadId: string
   private readonly defaultMode: CodexModeId
   private readonly newId: () => string
-  private readonly lifetimeAbort = (): void => { void this.dispose() }
+  private readonly lifetimeAbort = (): void => {
+    void this.dispose()
+  }
   private readonly warnedMessages = new Set<string>()
   private catalog: HarnessSessionInfo['catalog']
   private configValue: CodexConfigState
@@ -401,9 +440,15 @@ export class CodexSession implements HarnessSession {
     this.defaultMode = init.defaultMode
     this.newId = init.newId
     this.reportedCwd = init.launch.cwd
-    this.server.onNotification((method, params) => { this.handleNotification(method, params) })
-    this.server.onExit(info => { this.handleServerExit(info) })
-    this.toolBridge.setDshToolCallHandler(async call => { await this.handleDshToolCall(call) })
+    this.server.onNotification((method, params) => {
+      this.handleNotification(method, params)
+    })
+    this.server.onExit((info) => {
+      this.handleServerExit(info)
+    })
+    this.toolBridge.setDshToolCallHandler(async (call) => {
+      await this.handleDshToolCall(call)
+    })
     if (this.launch.signal.aborted) void this.dispose()
     else this.launch.signal.addEventListener('abort', this.lifetimeAbort, { once: true })
   }
@@ -411,15 +456,20 @@ export class CodexSession implements HarnessSession {
   /** 打开一个原生 Codex thread，读取目录并应用 launch 的选择。 */
   static async open(init: CodexSessionStart): Promise<CodexSession> {
     const { launch, runtime, executable, version, instance, warn } = init
-    if (launch.config.providerOptions !== undefined && Object.keys(launch.config.providerOptions).length > 0) {
+    if (
+      launch.config.providerOptions !== undefined &&
+      Object.keys(launch.config.providerOptions).length > 0
+    ) {
       throw new TypeError('Codex adapter does not support provider options')
     }
     const initialMode = resolveModeId(launch.config.mode, instance.defaultMode)
     const modeDef = modeDefinitionOf(initialMode)
     const stored = await launch.persistence.read()
     const source = resolveOriginSource(launch.origin, stored)
-    const writeHandle = source.kind === 'create' || source.kind === 'fork' || source.kind === 'revert'
-    const preservedModels: readonly string[] = source.kind === 'create' ? [] : source.handle.explicitModels
+    const writeHandle =
+      source.kind === 'create' || source.kind === 'fork' || source.kind === 'revert'
+    const preservedModels: readonly string[] =
+      source.kind === 'create' ? [] : source.handle.explicitModels
     if (launch.signal.aborted) {
       throw new Error('Codex session start was aborted', { cause: launch.signal.reason })
     }
@@ -446,15 +496,21 @@ export class CodexSession implements HarnessSession {
       const skill = await mountSharedSkill(readSharedSkill())
       mountedSkill = skill
       launch.signal.throwIfAborted()
-      const appServer = await openCodexAppServer(runtime, {
-        executable,
-        env: instanceEnvironment(instance, baseEnv),
-        cwd: launch.cwd,
-        warn,
-      }, launch.signal)
+      const appServer = await openCodexAppServer(
+        runtime,
+        {
+          executable,
+          env: instanceEnvironment(instance, baseEnv),
+          cwd: launch.cwd,
+          warn,
+        },
+        launch.signal,
+      )
       server = appServer
-      appServer.onServerRequest(async ({ method, params, signal }) =>
-        await handleCodexServerRequest(launch, method, params, signal, now))
+      appServer.onServerRequest(
+        async ({ method, params, signal }) =>
+          await handleCodexServerRequest(launch, method, params, signal, now),
+      )
       await appServer.request('skills/extraRoots/set', { extraRoots: [skill.path] })
       launch.signal.throwIfAborted()
       const { entries, defaults: configDefaults } = await queryCodexModels(appServer, launch.cwd)
@@ -467,7 +523,7 @@ export class CodexSession implements HarnessSession {
       const modelDefaults: ReasoningDefaults = prepared.defaults
       const explicitModels = new Set<string>()
       let explicitModelsChanged = false
-      if (!parsedCatalog.models.some(model => model.id === modelDefaults.defaultModel)) {
+      if (!parsedCatalog.models.some((model) => model.id === modelDefaults.defaultModel)) {
         explicitModels.add(modelDefaults.defaultModel)
         explicitModelsChanged = true
       }
@@ -496,13 +552,20 @@ export class CodexSession implements HarnessSession {
         addExplicitModel(requestedEffective)
       }
       if (requestedEffective !== null) {
-        const target = modelCatalog.models.find(model => model.id === requestedEffective)
+        const target = modelCatalog.models.find((model) => model.id === requestedEffective)
         if (target === undefined) {
-          throw new Error('Codex model ' + JSON.stringify(requestedEffective) + ' is missing from the catalog')
+          throw new Error(
+            'Codex model ' + JSON.stringify(requestedEffective) + ' is missing from the catalog',
+          )
         }
         if (launch.reasoningEffort !== undefined) {
           if (!target.reasoningEfforts.includes(launch.reasoningEffort)) {
-            throw new TypeError('unknown Codex reasoning effort ' + JSON.stringify(launch.reasoningEffort) + ' for model ' + JSON.stringify(requestedEffective))
+            throw new TypeError(
+              'unknown Codex reasoning effort ' +
+                JSON.stringify(launch.reasoningEffort) +
+                ' for model ' +
+                JSON.stringify(requestedEffective),
+            )
           }
         } else {
           defaultReasoningEffortOf(modelDefaults, target)
@@ -512,64 +575,72 @@ export class CodexSession implements HarnessSession {
         mcp_servers: { dsh: toolBridge.mcpServerConfig() },
         ...(instance.disableNativeSubagents
           ? {
-            agents: { enabled: false },
-            features: { multi_agent_v2: false },
-          }
+              agents: { enabled: false },
+              features: { multi_agent_v2: false },
+            }
           : {}),
       }
       let nativeThreadId: string
       let nativeModel: string
       switch (source.kind) {
         case 'create': {
-          const response = threadStartResponseSchema.parse(await appServer.request('thread/start', {
-            cwd: launch.cwd,
-            ...(requestedEffective === null ? {} : { model: requestedEffective }),
-            approvalPolicy: modeDef.approvalPolicy,
-            sandbox: modeDef.sandbox,
-            config: sharedConfig,
-          }))
+          const response = threadStartResponseSchema.parse(
+            await appServer.request('thread/start', {
+              cwd: launch.cwd,
+              ...(requestedEffective === null ? {} : { model: requestedEffective }),
+              approvalPolicy: modeDef.approvalPolicy,
+              sandbox: modeDef.sandbox,
+              config: sharedConfig,
+            }),
+          )
           nativeThreadId = response.thread.id
           nativeModel = response.model
           break
         }
         case 'resume':
         case 'import': {
-          const response = threadResumeResponseSchema.parse(await appServer.request('thread/resume', {
-            threadId: source.handle.threadId,
-            cwd: launch.cwd,
-            ...(requestedEffective === null ? {} : { model: requestedEffective }),
-            approvalPolicy: modeDef.approvalPolicy,
-            sandbox: modeDef.sandbox,
-            config: sharedConfig,
-            excludeTurns: true,
-          }))
+          const response = threadResumeResponseSchema.parse(
+            await appServer.request('thread/resume', {
+              threadId: source.handle.threadId,
+              cwd: launch.cwd,
+              ...(requestedEffective === null ? {} : { model: requestedEffective }),
+              approvalPolicy: modeDef.approvalPolicy,
+              sandbox: modeDef.sandbox,
+              config: sharedConfig,
+              excludeTurns: true,
+            }),
+          )
           nativeThreadId = response.thread.id
           nativeModel = response.model
           break
         }
         case 'fork': {
-          const response = threadForkResponseSchema.parse(await appServer.request('thread/fork', {
-            threadId: source.handle.threadId,
-            cwd: launch.cwd,
-            ...(requestedEffective === null ? {} : { model: requestedEffective }),
-            approvalPolicy: modeDef.approvalPolicy,
-            sandbox: modeDef.sandbox,
-            config: sharedConfig,
-          }))
+          const response = threadForkResponseSchema.parse(
+            await appServer.request('thread/fork', {
+              threadId: source.handle.threadId,
+              cwd: launch.cwd,
+              ...(requestedEffective === null ? {} : { model: requestedEffective }),
+              approvalPolicy: modeDef.approvalPolicy,
+              sandbox: modeDef.sandbox,
+              config: sharedConfig,
+            }),
+          )
           nativeThreadId = response.thread.id
           nativeModel = response.model
           break
         }
         case 'revert': {
-          const response = threadForkResponseSchema.parse(await appServer.request('thread/fork', {
-            threadId: source.handle.threadId,
-            cwd: launch.cwd,
-            ...(requestedEffective === null ? {} : { model: requestedEffective }),
-            approvalPolicy: modeDef.approvalPolicy,
-            sandbox: modeDef.sandbox,
-            config: sharedConfig,
-            lastTurnId: source.lastTurnId,
-          }))
+          const response = threadForkResponseSchema.parse(
+            await appServer.request('thread/fork', {
+              threadId: source.handle.threadId,
+              cwd: launch.cwd,
+              ...(requestedEffective === null ? {} : { model: requestedEffective }),
+              approvalPolicy: modeDef.approvalPolicy,
+              sandbox: modeDef.sandbox,
+              config: sharedConfig,
+              lastTurnId: source.lastTurnId,
+            }),
+          )
           nativeThreadId = response.thread.id
           nativeModel = response.model
           break
@@ -584,13 +655,23 @@ export class CodexSession implements HarnessSession {
       effectiveModel = resolveRequestedModel(modelCatalog, effectiveModel)
       addExplicitModel(effectiveModel)
       const catalog = buildHubCatalog(modelCatalog, modelDefaults)
-      const chosen = catalog.models.find(model => model.id === effectiveModel)
-      if (chosen === undefined) throw new Error('Codex model ' + JSON.stringify(effectiveModel) + ' is missing from the catalog')
+      const chosen = catalog.models.find((model) => model.id === effectiveModel)
+      if (chosen === undefined)
+        throw new Error(
+          'Codex model ' + JSON.stringify(effectiveModel) + ' is missing from the catalog',
+        )
       let reasoningEffort: string | null
       if (launch.reasoningEffort !== undefined) {
-        const supported = chosen.reasoningEfforts.some(effort => effort.id === launch.reasoningEffort)
+        const supported = chosen.reasoningEfforts.some(
+          (effort) => effort.id === launch.reasoningEffort,
+        )
         if (!supported) {
-          throw new TypeError('unknown Codex reasoning effort ' + JSON.stringify(launch.reasoningEffort) + ' for model ' + JSON.stringify(effectiveModel))
+          throw new TypeError(
+            'unknown Codex reasoning effort ' +
+              JSON.stringify(launch.reasoningEffort) +
+              ' for model ' +
+              JSON.stringify(effectiveModel),
+          )
         }
         reasoningEffort = launch.reasoningEffort
       } else {
@@ -630,7 +711,9 @@ export class CodexSession implements HarnessSession {
         if (createdThreadId !== null && server !== null) {
           await archiveCreatedThread(server, warn, createdThreadId)
         }
-        try { await session.dispose() } catch (cleanupError: unknown) {
+        try {
+          await session.dispose()
+        } catch (cleanupError: unknown) {
           warn('codex: session cleanup failed: ' + messageOfError(cleanupError))
         }
       } else {
@@ -638,22 +721,31 @@ export class CodexSession implements HarnessSession {
           await archiveCreatedThread(server, warn, createdThreadId)
         }
         if (server !== null) {
-          try { await server.close() } catch (cleanupError: unknown) {
+          try {
+            await server.close()
+          } catch (cleanupError: unknown) {
             warn('codex: app-server cleanup failed: ' + messageOfError(cleanupError))
           }
         }
       }
-      try { await toolBridge.close() } catch (cleanupError: unknown) {
+      try {
+        await toolBridge.close()
+      } catch (cleanupError: unknown) {
         warn('codex: MCP bridge cleanup failed: ' + messageOfError(cleanupError))
       }
       if (mountedSkill !== null) {
-        try { await mountedSkill.dispose() } catch (cleanupError: unknown) {
+        try {
+          await mountedSkill.dispose()
+        } catch (cleanupError: unknown) {
           warn('codex: shared skill cleanup failed: ' + messageOfError(cleanupError))
         }
       }
       const tail = serverStderr(server)
-      const diagnostic = messageOfError(error) + (tail.length === 0 ? '' : '\nCodex stderr:\n' + tail.slice(-2000))
-      throw new Error(`Codex session startup failed (${executable}, ${version}): ${diagnostic}`, { cause: error })
+      const diagnostic =
+        messageOfError(error) + (tail.length === 0 ? '' : '\nCodex stderr:\n' + tail.slice(-2000))
+      throw new Error(`Codex session startup failed (${executable}, ${version}): ${diagnostic}`, {
+        cause: error,
+      })
     }
   }
 
@@ -664,19 +756,24 @@ export class CodexSession implements HarnessSession {
     }
   }
 
-  async send(input: HarnessInput, mode: HarnessInputMode, context: HarnessSendContext): Promise<void> {
+  async send(
+    input: HarnessInput,
+    mode: HarnessInputMode,
+    context: HarnessSendContext,
+  ): Promise<void> {
     if (this.disposed) throw new Error('Codex session is disposed')
     if (input.type !== 'message') throw new Error('Codex adapter does not support commands')
     const active = this.activeTurn
     if (mode === 'followup' && active !== null) throw new Error('a Codex turn is already active')
     if (mode === 'steer') {
       if (active === null) throw new Error('Codex steer input requires an active turn')
-      if (active.turnId !== context.turnId) throw new Error('Codex steer input belongs to another turn')
+      if (active.turnId !== context.turnId)
+        throw new Error('Codex steer input belongs to another turn')
     }
     if (mode === 'inject' && active !== null && active.turnId !== context.turnId) {
       throw new Error('Codex inject input belongs to another turn')
     }
-    const blocks = input.messages.flatMap(message => [...message.content])
+    const blocks = input.messages.flatMap((message) => [...message.content])
     const userInputs = await this.buildUserInputs(blocks, this.launch.signal)
     if (this.disposed) throw new Error('Codex session is disposed')
     if (mode === 'inject') {
@@ -706,7 +803,9 @@ export class CodexSession implements HarnessSession {
       this.activeTurn = turn
       const params = this.turnStartParams(turn, combined)
       try {
-        const response = turnStartResponseSchema.parse(await this.server.request('turn/start', params))
+        const response = turnStartResponseSchema.parse(
+          await this.server.request('turn/start', params),
+        )
         this.setNativeTurnId(turn, response.turn.id)
       } catch (error: unknown) {
         if (this.activeTurn === turn) this.clearActiveTurn(turn)
@@ -724,11 +823,13 @@ export class CodexSession implements HarnessSession {
       if (nativeTurnId === null || this.activeTurn !== active) {
         throw new Error('Codex active turn ended before steer was delivered')
       }
-      const response = turnSteerResponseSchema.parse(await this.server.request('turn/steer', {
-        threadId: this.nativeThreadId,
-        input: combined,
-        expectedTurnId: nativeTurnId,
-      }))
+      const response = turnSteerResponseSchema.parse(
+        await this.server.request('turn/steer', {
+          threadId: this.nativeThreadId,
+          input: combined,
+          expectedTurnId: nativeTurnId,
+        }),
+      )
       if (response.turnId !== nativeTurnId) {
         throw new Error('Codex returned an invalid steer acknowledgement')
       }
@@ -739,10 +840,12 @@ export class CodexSession implements HarnessSession {
   }
 
   async setModel(model: string, reasoningEffort?: string): Promise<HarnessSessionInfo> {
-    const target = this.catalog.models.find(candidate => candidate.id === model)
+    const target = this.catalog.models.find((candidate) => candidate.id === model)
     if (target === undefined) throw new Error('unknown Codex model ' + JSON.stringify(model))
-    if (reasoningEffort !== undefined
-      && !target.reasoningEfforts.some(effort => effort.id === reasoningEffort)) {
+    if (
+      reasoningEffort !== undefined &&
+      !target.reasoningEfforts.some((effort) => effort.id === reasoningEffort)
+    ) {
       throw new Error('unknown Codex reasoning effort ' + JSON.stringify(reasoningEffort))
     }
     const nextEffort = reasoningEffort ?? target.defaultReasoningEffort
@@ -770,7 +873,11 @@ export class CodexSession implements HarnessSession {
       return
     }
     const deferred = Promise.withResolvers<void>()
-    const cancel: CancelState = { settled: deferred.promise, resolve: deferred.resolve, error: null }
+    const cancel: CancelState = {
+      settled: deferred.promise,
+      resolve: deferred.resolve,
+      error: null,
+    }
     turn.cancel = cancel
     const nativeTurnId = await this.waitNativeTurnId(turn)
     if (this.activeTurn !== turn) {
@@ -785,12 +892,20 @@ export class CodexSession implements HarnessSession {
       throw error
     }
     try {
-      await this.server.request('turn/interrupt', { threadId: this.nativeThreadId, turnId: nativeTurnId })
+      await this.server.request('turn/interrupt', {
+        threadId: this.nativeThreadId,
+        turnId: nativeTurnId,
+      })
     } catch (error: unknown) {
       cancel.error = { value: error }
       if (this.activeTurn === turn) {
         this.flushPendingAssistant(turn, { interrupted: true })
-        this.settleExternalToolCalls(turn, { status: 'cancelled', output: null, error: null, truncated: false })
+        this.settleExternalToolCalls(turn, {
+          status: 'cancelled',
+          output: null,
+          error: null,
+          truncated: false,
+        })
         this.eventQueue.push({ type: 'turn-end', turnId: turn.turnId, reason: 'aborted' })
         this.clearActiveTurn(turn)
       } else {
@@ -825,14 +940,20 @@ export class CodexSession implements HarnessSession {
     this.launch.signal.removeEventListener('abort', this.lifetimeAbort)
     const turn = this.activeTurn
     if (turn !== null) this.clearActiveTurn(turn)
-    try { await this.server.close() } catch (error: unknown) {
+    try {
+      await this.server.close()
+    } catch (error: unknown) {
       this.warn('codex: app-server close failed: ' + messageOfError(error))
     }
-    try { await this.toolBridge.close() } catch (error: unknown) {
+    try {
+      await this.toolBridge.close()
+    } catch (error: unknown) {
       this.warn('codex: MCP bridge close failed: ' + messageOfError(error))
     }
     this.eventQueue.close()
-    try { await this.disposeSharedSkill() } catch (error: unknown) {
+    try {
+      await this.disposeSharedSkill()
+    } catch (error: unknown) {
       this.warn('codex: shared skill cleanup failed: ' + messageOfError(error))
     }
     if (this.mediaDirPromise !== null) {
@@ -853,7 +974,10 @@ export class CodexSession implements HarnessSession {
     return await this.mediaDirPromise
   }
 
-  private async buildUserInputs(blocks: readonly ContentBlock[], signal: AbortSignal): Promise<CodexUserInput[]> {
+  private async buildUserInputs(
+    blocks: readonly ContentBlock[],
+    signal: AbortSignal,
+  ): Promise<CodexUserInput[]> {
     const inputs: CodexUserInput[] = []
     for (const block of blocks) {
       switch (block.type) {
@@ -865,7 +989,10 @@ export class CodexSession implements HarnessSession {
           if (this.disposed) throw new Error('Codex session is disposed')
           const dir = await this.ensureMediaDir()
           if (this.disposed) throw new Error('Codex session is disposed')
-          const path = join(dir, this.newId() + '.' + extensionOfMediaType(image.attachment.mediaType))
+          const path = join(
+            dir,
+            this.newId() + '.' + extensionOfMediaType(image.attachment.mediaType),
+          )
           await writeFile(path, image.data)
           if (this.disposed) {
             await rm(path, { force: true })
@@ -883,7 +1010,10 @@ export class CodexSession implements HarnessSession {
     return inputs
   }
 
-  private turnStartParams(turn: ActiveTurn, input: readonly CodexUserInput[]): CodexTurnStartParams {
+  private turnStartParams(
+    turn: ActiveTurn,
+    input: readonly CodexUserInput[],
+  ): CodexTurnStartParams {
     const modeDef = modeDefinitionOf(this.configValue.mode)
     return {
       threadId: this.nativeThreadId,
@@ -937,7 +1067,9 @@ export class CodexSession implements HarnessSession {
   private waitNativeTurnId(turn: ActiveTurn): Promise<string | null> {
     if (turn.nativeTurnId !== null) return Promise.resolve(turn.nativeTurnId)
     if (this.activeTurn !== turn) return Promise.resolve(null)
-    return new Promise(resolve => { turn.turnWaiters.push(resolve) })
+    return new Promise((resolve) => {
+      turn.turnWaiters.push(resolve)
+    })
   }
 
   private clearActiveTurn(turn: ActiveTurn): void {
@@ -951,7 +1083,12 @@ export class CodexSession implements HarnessSession {
     turn.nextStreamIndex = 0
   }
 
-  private pushDelta(turn: ActiveTurn, block: 'text' | 'reasoning', key: string, text: string): void {
+  private pushDelta(
+    turn: ActiveTurn,
+    block: 'text' | 'reasoning',
+    key: string,
+    text: string,
+  ): void {
     if (text.length === 0) return
     const mapKey = block + '|' + key
     let index = turn.streamBlocks.get(mapKey)
@@ -963,16 +1100,20 @@ export class CodexSession implements HarnessSession {
     this.eventQueue.push({ type: 'assistant-delta', turnId: turn.turnId, block, index, text })
   }
 
-  private flushPendingAssistant(turn: ActiveTurn, options?: {
-    readonly interrupted?: boolean
-    readonly revertToken?: RevertToken
-    readonly includeReasoning?: boolean
-  }): boolean {
+  private flushPendingAssistant(
+    turn: ActiveTurn,
+    options?: {
+      readonly interrupted?: boolean
+      readonly revertToken?: RevertToken
+      readonly includeReasoning?: boolean
+    },
+  ): boolean {
     const pending = turn.pendingAssistant
     const reasoning = options?.includeReasoning === false ? [] : turn.pendingReasoning.splice(0)
     if (pending === null && reasoning.length === 0) return false
     const blocks: ContentBlock[] = [...reasoning]
-    if (pending !== null && pending.text.length > 0) blocks.push({ type: 'text', text: pending.text })
+    if (pending !== null && pending.text.length > 0)
+      blocks.push({ type: 'text', text: pending.text })
     turn.pendingAssistant = null
     if (blocks.length === 0) return false
     if (pending !== null && pending.phase !== 'commentary') turn.emittedFinalAnswer = true
@@ -985,14 +1126,19 @@ export class CodexSession implements HarnessSession {
       model: turn.model,
       ...(usage === null ? {} : { usage: hubUsage(usage) }),
       ...(options?.interrupted === true ? { interrupted: true } : {}),
-      ...(options?.interrupted !== true && options?.revertToken !== undefined ? { revertToken: options.revertToken } : {}),
+      ...(options?.interrupted !== true && options?.revertToken !== undefined
+        ? { revertToken: options.revertToken }
+        : {}),
     }
     this.eventQueue.push(event)
     this.resetStreamState(turn)
     return true
   }
 
-  private ensureExternalToolCall(turn: ActiveTurn, item: CodexThreadItem): ExternalToolCallState | null {
+  private ensureExternalToolCall(
+    turn: ActiveTurn,
+    item: CodexThreadItem,
+  ): ExternalToolCallState | null {
     const existing = turn.externalToolCalls.get(item.id)
     if (existing !== undefined) return existing
     const call = toolCallFromItem(item)
@@ -1036,7 +1182,10 @@ export class CodexSession implements HarnessSession {
         const params = mcpServerStatusUpdatedNotificationSchema.parse(rawParams)
         if (params.status === 'failed') {
           const error = params.error ?? params.failureReason ?? 'startup failed'
-          this.warnOnce('mcp:' + params.name + ':' + error, 'codex: MCP server ' + params.name + ' failed to start: ' + error)
+          this.warnOnce(
+            'mcp:' + params.name + ':' + error,
+            'codex: MCP server ' + params.name + ' failed to start: ' + error,
+          )
         }
         return
       }
@@ -1072,14 +1221,24 @@ export class CodexSession implements HarnessSession {
         const params = reasoningSummaryDeltaNotificationSchema.parse(rawParams)
         const turn = this.matchingTurn(params)
         if (turn === null || turn.cancel !== null) return
-        this.pushDelta(turn, 'reasoning', params.itemId + '|summary|' + String(params.summaryIndex), params.delta)
+        this.pushDelta(
+          turn,
+          'reasoning',
+          params.itemId + '|summary|' + String(params.summaryIndex),
+          params.delta,
+        )
         return
       }
       case 'item/reasoning/textDelta': {
         const params = reasoningTextDeltaNotificationSchema.parse(rawParams)
         const turn = this.matchingTurn(params)
         if (turn === null || turn.cancel !== null) return
-        this.pushDelta(turn, 'reasoning', params.itemId + '|content|' + String(params.contentIndex), params.delta)
+        this.pushDelta(
+          turn,
+          'reasoning',
+          params.itemId + '|content|' + String(params.contentIndex),
+          params.delta,
+        )
         return
       }
       case 'thread/tokenUsage/updated':
@@ -1102,11 +1261,21 @@ export class CodexSession implements HarnessSession {
     if (turn !== null) {
       if (turn.cancel !== null) {
         this.flushPendingAssistant(turn, { interrupted: true })
-        this.settleExternalToolCalls(turn, { status: 'cancelled', output: null, error: null, truncated: false })
+        this.settleExternalToolCalls(turn, {
+          status: 'cancelled',
+          output: null,
+          error: null,
+          truncated: false,
+        })
         this.eventQueue.push({ type: 'turn-end', turnId: turn.turnId, reason: 'aborted' })
       } else {
         this.flushPendingAssistant(turn)
-        this.settleExternalToolCalls(turn, { status: 'failed', output: null, error: 'Codex protocol error', truncated: false })
+        this.settleExternalToolCalls(turn, {
+          status: 'failed',
+          output: null,
+          error: 'Codex protocol error',
+          truncated: false,
+        })
         this.eventQueue.push({
           type: 'turn-end',
           turnId: turn.turnId,
@@ -1140,7 +1309,10 @@ export class CodexSession implements HarnessSession {
     this.reportCwd(params.threadSettings.cwd)
   }
 
-  private matchingTurn(params: { readonly threadId: string; readonly turnId: string }): ActiveTurn | null {
+  private matchingTurn(params: {
+    readonly threadId: string
+    readonly turnId: string
+  }): ActiveTurn | null {
     if (params.threadId !== this.nativeThreadId) return null
     const turn = this.activeTurn
     if (turn === null) return null
@@ -1153,19 +1325,22 @@ export class CodexSession implements HarnessSession {
     switch (item.type) {
       case 'agentMessage':
       case 'plan':
-        if (turn.pendingAssistant !== null) this.flushPendingAssistant(turn, { includeReasoning: false })
+        if (turn.pendingAssistant !== null)
+          this.flushPendingAssistant(turn, { includeReasoning: false })
         return
       case 'commandExecution':
       case 'fileChange':
       case 'mcpToolCall':
       case 'webSearch':
       case 'dynamicToolCall':
-        if (turn.pendingAssistant !== null || turn.pendingReasoning.length > 0) this.flushPendingAssistant(turn)
+        if (turn.pendingAssistant !== null || turn.pendingReasoning.length > 0)
+          this.flushPendingAssistant(turn)
         this.ensureExternalToolCall(turn, item)
         return
       case 'reasoning':
       case 'userMessage':
-        if (turn.pendingAssistant !== null || turn.pendingReasoning.length > 0) this.flushPendingAssistant(turn)
+        if (turn.pendingAssistant !== null || turn.pendingReasoning.length > 0)
+          this.flushPendingAssistant(turn)
         return
       default: {
         const exhaustive: never = item
@@ -1227,16 +1402,23 @@ export class CodexSession implements HarnessSession {
     if (outcome === null) return
     if (turn.cancel !== null) {
       this.flushPendingAssistant(turn, { interrupted: true })
-      this.settleExternalToolCalls(turn, { status: 'cancelled', output: null, error: null, truncated: false })
+      this.settleExternalToolCalls(turn, {
+        status: 'cancelled',
+        output: null,
+        error: null,
+        truncated: false,
+      })
       this.eventQueue.push({ type: 'turn-end', turnId: turn.turnId, reason: 'aborted' })
       this.clearActiveTurn(turn)
       return
     }
     if (outcome.reason === 'completed') {
       if (!turn.emittedFinalAnswer) {
-        const pendingIsFinal = turn.pendingAssistant !== null && turn.pendingAssistant.phase !== 'commentary'
+        const pendingIsFinal =
+          turn.pendingAssistant !== null && turn.pendingAssistant.phase !== 'commentary'
         if (!pendingIsFinal && turn.planText !== null) {
-          if (turn.pendingAssistant !== null) this.flushPendingAssistant(turn, { includeReasoning: false })
+          if (turn.pendingAssistant !== null)
+            this.flushPendingAssistant(turn, { includeReasoning: false })
           turn.pendingAssistant = { itemId: 'plan', text: turn.planText, phase: 'final_answer' }
         }
       }
@@ -1255,21 +1437,36 @@ export class CodexSession implements HarnessSession {
     } else {
       this.flushPendingAssistant(turn)
     }
-    this.settleExternalToolCalls(turn, outcome.reason === 'aborted'
-      ? { status: 'cancelled', output: null, error: null, truncated: false }
-      : { status: 'failed', output: null, error: 'Tool result was not reported', truncated: false })
-    this.eventQueue.push(outcome.reason === 'error'
-      ? { type: 'turn-end', turnId: turn.turnId, reason: 'error', error: outcome.error }
-      : { type: 'turn-end', turnId: turn.turnId, reason: outcome.reason })
+    this.settleExternalToolCalls(
+      turn,
+      outcome.reason === 'aborted'
+        ? { status: 'cancelled', output: null, error: null, truncated: false }
+        : {
+            status: 'failed',
+            output: null,
+            error: 'Tool result was not reported',
+            truncated: false,
+          },
+    )
+    this.eventQueue.push(
+      outcome.reason === 'error'
+        ? { type: 'turn-end', turnId: turn.turnId, reason: 'error', error: outcome.error }
+        : { type: 'turn-end', turnId: turn.turnId, reason: outcome.reason },
+    )
     this.clearActiveTurn(turn)
   }
 
   private handleServerExit(info: CodexExitInfo): void {
     if (this.disposed) return
     const tail = this.server.stderrTail().trim()
-    const reason = info.kind === 'error'
-      ? 'Codex app-server process failed: ' + messageOfError(info.error)
-      : 'Codex app-server exited before the turn completed (code ' + String(info.code) + ', signal ' + String(info.signal) + ')'
+    const reason =
+      info.kind === 'error'
+        ? 'Codex app-server process failed: ' + messageOfError(info.error)
+        : 'Codex app-server exited before the turn completed (code ' +
+          String(info.code) +
+          ', signal ' +
+          String(info.signal) +
+          ')'
     const message = tail.length === 0 ? reason : reason + '\nCodex stderr:\n' + tail.slice(-2000)
     const turn = this.activeTurn
     if (turn === null) {
@@ -1278,14 +1475,24 @@ export class CodexSession implements HarnessSession {
     }
     if (turn.cancel !== null) {
       this.flushPendingAssistant(turn, { interrupted: true })
-      this.settleExternalToolCalls(turn, { status: 'cancelled', output: null, error: null, truncated: false })
+      this.settleExternalToolCalls(turn, {
+        status: 'cancelled',
+        output: null,
+        error: null,
+        truncated: false,
+      })
       this.eventQueue.push({ type: 'turn-end', turnId: turn.turnId, reason: 'aborted' })
       this.clearActiveTurn(turn)
       this.eventQueue.close()
       return
     }
     this.flushPendingAssistant(turn)
-    this.settleExternalToolCalls(turn, { status: 'failed', output: null, error: 'Codex process failed', truncated: false })
+    this.settleExternalToolCalls(turn, {
+      status: 'failed',
+      output: null,
+      error: 'Codex process failed',
+      truncated: false,
+    })
     this.eventQueue.push({
       type: 'turn-end',
       turnId: turn.turnId,
@@ -1307,7 +1514,11 @@ function serverStderr(server: CodexAppServer | null): string {
   return server === null ? '' : server.stderrTail().trim()
 }
 
-async function archiveCreatedThread(server: CodexAppServer, warn: (message: string) => void, threadId: string): Promise<void> {
+async function archiveCreatedThread(
+  server: CodexAppServer,
+  warn: (message: string) => void,
+  threadId: string,
+): Promise<void> {
   try {
     await server.request('thread/archive', { threadId })
   } catch (error: unknown) {

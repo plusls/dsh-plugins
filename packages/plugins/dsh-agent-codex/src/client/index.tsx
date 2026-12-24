@@ -27,13 +27,25 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => locale.register(NS, 'zh', zh), 'codexSettings:zh dictionary')
   ctx.effect(() => locale.register(NS, 'en', en), 'codexSettings:en dictionary')
   const t = locale.bind(NS)
-  const form: ConfigForm<CodexConfigValue> = ctx.configForms.get<CodexConfigValue>(SETTINGS_NAMESPACE)
-  ctx.effect(() => ctx.configForms.whileServed([SETTINGS_NAMESPACE], () => slots.inject('settings.section', () => slots.register({
-    name: 'settings.section',
-    id: 'codex',
-    order: 100,
-    label: () => t('title'),
-    locale: NS,
-    inject: () => ({ form }),
-  }, CodexSettings))), 'codexSettings: page')
+  const form: ConfigForm<CodexConfigValue> =
+    ctx.configForms.get<CodexConfigValue>(SETTINGS_NAMESPACE)
+  ctx.effect(
+    () =>
+      ctx.configForms.whileServed([SETTINGS_NAMESPACE], () =>
+        slots.inject('settings.section', () =>
+          slots.register(
+            {
+              name: 'settings.section',
+              id: 'codex',
+              order: 100,
+              label: () => t('title'),
+              locale: NS,
+              inject: () => ({ form }),
+            },
+            CodexSettings,
+          ),
+        ),
+      ),
+    'codexSettings: page',
+  )
 }

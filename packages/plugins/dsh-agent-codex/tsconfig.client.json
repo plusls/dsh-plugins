@@ -3,13 +3,7 @@
   "compilerOptions": {
     "noEmit": true,
     "jsx": "react-jsx",
-    "lib": [
-      "es2024",
-      "DOM",
-      "DOM.Iterable"
-    ]
+    "lib": ["es2024", "DOM", "DOM.Iterable"]
   },
-  "include": [
-    "src/client"
-  ]
+  "include": ["src/client"]
 }

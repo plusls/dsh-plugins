@@ -33,15 +33,21 @@ class TestHost implements InstanceHost {
 
   onVolatileUpdate(listener: () => void | Promise<void>): () => void {
     this.updateListener = listener
-    return () => { if (this.updateListener === listener) this.updateListener = undefined }
+    return () => {
+      if (this.updateListener === listener) this.updateListener = undefined
+    }
   }
 
   onDispose(dispose: () => Promise<void>, _label: string): void {
     this.disposeCallback = dispose
   }
 
-  warn(message: string): void { this.warnings.push(message) }
-  error(message: string): void { this.errors.push(message) }
+  warn(message: string): void {
+    this.warnings.push(message)
+  }
+  error(message: string): void {
+    this.errors.push(message)
+  }
 
   async volatileUpdate(): Promise<void> {
     await this.updateListener?.()
@@ -92,7 +98,9 @@ function mutableSource(initial: Record<string, InstanceOptions>): {
   let current = initial
   return {
     read: () => current,
-    set: (next) => { current = next },
+    set: (next) => {
+      current = next
+    },
   }
 }
 
@@ -161,15 +169,29 @@ describe('Codex plugin instance registration', () => {
     expect(host.adapters.get('codex-main')).toBe(first)
     expect(host.unregistered).toEqual([])
     const status = await first.status()
-    expect(status.info).toContainEqual({ label: '默认模型', value: 'gpt-6.2-luna', description: null })
+    expect(status.info).toContainEqual({
+      label: '默认模型',
+      value: 'gpt-6.2-luna',
+      description: null,
+    })
     expect(status.info).toContainEqual({ label: '默认权限模式', value: 'plan', description: null })
 
-    source.set({ 'codex-main': options({ defaultMode: 'plan', defaultModel: 'gpt-6.2-luna', configDir: '/tmp/codex-ds' }) })
+    source.set({
+      'codex-main': options({
+        defaultMode: 'plan',
+        defaultModel: 'gpt-6.2-luna',
+        configDir: '/tmp/codex-ds',
+      }),
+    })
     await host.volatileUpdate()
     expect(host.refreshed).toEqual(['codex-main', 'codex-main'])
     expect(host.adapters.get('codex-main')).toBe(first)
     expect(host.unregistered).toEqual([])
-    expect((await first.status()).info).toContainEqual({ label: '配置目录', value: '/tmp/codex-ds', description: null })
+    expect((await first.status()).info).toContainEqual({
+      label: '配置目录',
+      value: '/tmp/codex-ds',
+      description: null,
+    })
 
     source.set({ 'codex-main': options({ displayName: 'Renamed' }) })
     await host.volatileUpdate()

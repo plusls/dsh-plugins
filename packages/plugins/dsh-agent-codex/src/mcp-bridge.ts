@@ -23,7 +23,9 @@ interface ParentPending {
 
 const parsedEnv = bridgeEnvSchema.safeParse(process.env)
 if (!parsedEnv.success) {
-  process.stderr.write('dsh-agent-codex MCP bridge: invalid environment: ' + parsedEnv.error.message + '\n')
+  process.stderr.write(
+    'dsh-agent-codex MCP bridge: invalid environment: ' + parsedEnv.error.message + '\n',
+  )
   process.exit(1)
 }
 const env = parsedEnv.data
@@ -104,7 +106,9 @@ function callToolParent(payload: {
   })
 }
 
-async function handleMcpRequest(message: Extract<McpIncomingMessage, { readonly kind: 'request' }>): Promise<void> {
+async function handleMcpRequest(
+  message: Extract<McpIncomingMessage, { readonly kind: 'request' }>,
+): Promise<void> {
   const { id, method, params } = message
   try {
     switch (method) {
@@ -163,13 +167,17 @@ function handleMcpLine(line: string): void {
   try {
     value = JSON.parse(line) as unknown
   } catch (error: unknown) {
-    process.stderr.write('dsh-agent-codex MCP bridge: invalid JSON from Codex: ' + String(error) + '\n')
+    process.stderr.write(
+      'dsh-agent-codex MCP bridge: invalid JSON from Codex: ' + String(error) + '\n',
+    )
     writeMcpError(null, -32700, 'Parse error')
     return
   }
   const parsed = mcpIncomingMessageSchema.safeParse(value)
   if (!parsed.success) {
-    process.stderr.write('dsh-agent-codex MCP bridge: invalid MCP request: ' + parsed.error.message + '\n')
+    process.stderr.write(
+      'dsh-agent-codex MCP bridge: invalid MCP request: ' + parsed.error.message + '\n',
+    )
     writeMcpError(null, -32600, 'Invalid Request')
     return
   }
@@ -181,7 +189,12 @@ function handleMcpLine(line: string): void {
   try {
     handleMcpNotification(message.method, message.params)
   } catch (error: unknown) {
-    failBridge('invalid MCP notification ' + message.method + ': ' + (error instanceof Error ? error.message : String(error)))
+    failBridge(
+      'invalid MCP notification ' +
+        message.method +
+        ': ' +
+        (error instanceof Error ? error.message : String(error)),
+    )
   }
 }
 
@@ -237,8 +250,10 @@ function connect(): void {
     flushQueued()
   })
   socket.setEncoding('utf8')
-  socket.on('data', (chunk: string) => { consumeSocket(chunk) })
-  socket.on('error', error => {
+  socket.on('data', (chunk: string) => {
+    consumeSocket(chunk)
+  })
+  socket.on('error', (error) => {
     failBridge('bridge socket error: ' + error.message)
   })
   socket.on('close', () => {
@@ -248,7 +263,9 @@ function connect(): void {
 }
 
 process.stdin.setEncoding('utf8')
-process.stdin.on('data', (chunk: string) => { consumeStdin(chunk) })
+process.stdin.on('data', (chunk: string) => {
+  consumeStdin(chunk)
+})
 process.stdin.on('end', () => {
   ending = true
   process.exit(0)

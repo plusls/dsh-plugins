@@ -3,11 +3,6 @@
   "compilerOptions": {
     "noEmit": true
   },
-  "include": [
-    "src",
-    "tests"
-  ],
-  "exclude": [
-    "src/client"
-  ]
+  "include": ["src", "tests"],
+  "exclude": ["src/client"]
 }

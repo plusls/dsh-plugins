@@ -39,7 +39,10 @@ export interface TokenUsageTotals {
 
 export type TranslatedTurnEnd =
   | { readonly reason: 'completed' | 'aborted' | 'max-tokens' | 'refusal' }
-  | { readonly reason: 'error'; readonly error: { readonly message: string; readonly code: string | null } }
+  | {
+      readonly reason: 'error'
+      readonly error: { readonly message: string; readonly code: string | null }
+    }
 
 export function messageOfError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -61,22 +64,30 @@ export function toolCallFromItem(item: CodexThreadItem): ExternalToolCall | null
         },
       }
     case 'fileChange': {
-      const diffs = item.changes.map(change => change.diff).filter(diff => diff.trim().length > 0)
-      const paths = [...new Set(item.changes.flatMap(change =>
-        change.kind.type === 'update' && change.kind.move_path !== null
-          ? [change.path, change.kind.move_path]
-          : [change.path]))]
+      const diffs = item.changes
+        .map((change) => change.diff)
+        .filter((diff) => diff.trim().length > 0)
+      const paths = [
+        ...new Set(
+          item.changes.flatMap((change) =>
+            change.kind.type === 'update' && change.kind.move_path !== null
+              ? [change.path, change.kind.move_path]
+              : [change.path],
+          ),
+        ),
+      ]
       if (diffs.length === 0) {
         return {
           id: item.id,
           kind: 'adapter_custom',
           adapterCustomKindVersion: 1,
           name: 'fileChange',
-          data: item.changes.map(change => ({
+          data: item.changes.map((change) => ({
             path: change.path,
-            kind: change.kind.type === 'update'
-              ? { type: 'update', move_path: change.kind.move_path }
-              : { type: change.kind.type },
+            kind:
+              change.kind.type === 'update'
+                ? { type: 'update', move_path: change.kind.move_path }
+                : { type: change.kind.type },
             diff: change.diff,
           })),
         }
@@ -101,7 +112,13 @@ export function toolCallFromItem(item: CodexThreadItem): ExternalToolCall | null
     }
     case 'webSearch':
       if (item.query.length === 0) return null
-      return { id: item.id, kind: 'web_search', kindVersion: 1, name: 'webSearch', data: { query: item.query } }
+      return {
+        id: item.id,
+        kind: 'web_search',
+        kindVersion: 1,
+        name: 'webSearch',
+        data: { query: item.query },
+      }
     case 'dynamicToolCall': {
       const namespace = item.namespace !== null && item.namespace.length > 0 ? item.namespace : null
       return {
@@ -166,20 +183,24 @@ export function externalToolResultFor(
 function mcpResultText(result: McpToolCallResult | null): string {
   if (result === null) return ''
   return result.content
-    .map(block => block.kind === 'text' ? block.text : '[' + block.type + ']')
-    .filter(text => text.length > 0)
+    .map((block) => (block.kind === 'text' ? block.text : '[' + block.type + ']'))
+    .filter((text) => text.length > 0)
     .join('\n')
 }
 
 function dynamicToolText(contentItems: readonly string[] | null): string {
   if (contentItems === null) return ''
-  return contentItems.filter(text => text.length > 0).join('\n')
+  return contentItems.filter((text) => text.length > 0).join('\n')
 }
 
 function changesSummary(changes: readonly FileUpdateChange[]): string {
-  return changes.map(change => change.kind.type === 'update' && change.kind.move_path !== null
-    ? change.kind.type + ' ' + change.path + ' -> ' + change.kind.move_path
-    : change.kind.type + ' ' + change.path).join('\n')
+  return changes
+    .map((change) =>
+      change.kind.type === 'update' && change.kind.move_path !== null
+        ? change.kind.type + ' ' + change.path + ' -> ' + change.kind.move_path
+        : change.kind.type + ' ' + change.path,
+    )
+    .join('\n')
 }
 
 function commandOutcome(item: CommandExecutionItem): ExternalToolOutcome | null {
@@ -187,16 +208,30 @@ function commandOutcome(item: CommandExecutionItem): ExternalToolOutcome | null 
     case 'inProgress':
       return null
     case 'completed':
-      return { status: 'completed', output: item.aggregatedOutput ?? '', error: null, truncated: false }
+      return {
+        status: 'completed',
+        output: item.aggregatedOutput ?? '',
+        error: null,
+        truncated: false,
+      }
     case 'declined': {
-      const output = item.aggregatedOutput === null || item.aggregatedOutput.length === 0 ? null : item.aggregatedOutput
+      const output =
+        item.aggregatedOutput === null || item.aggregatedOutput.length === 0
+          ? null
+          : item.aggregatedOutput
       return { status: 'failed', output, error: 'Command was declined', truncated: false }
     }
     case 'failed': {
-      const output = item.aggregatedOutput === null || item.aggregatedOutput.length === 0 ? null : item.aggregatedOutput
-      const error = output !== null && output.trim().length > 0
-        ? output
-        : (item.exitCode === null ? 'Command execution failed' : 'Command exited with code ' + String(item.exitCode))
+      const output =
+        item.aggregatedOutput === null || item.aggregatedOutput.length === 0
+          ? null
+          : item.aggregatedOutput
+      const error =
+        output !== null && output.trim().length > 0
+          ? output
+          : item.exitCode === null
+            ? 'Command execution failed'
+            : 'Command exited with code ' + String(item.exitCode)
       return { status: 'failed', output, error, truncated: false }
     }
     default: {
@@ -211,11 +246,26 @@ function fileChangeOutcome(item: FileChangeItem): ExternalToolOutcome | null {
     case 'inProgress':
       return null
     case 'completed':
-      return { status: 'completed', output: changesSummary(item.changes), error: null, truncated: false }
+      return {
+        status: 'completed',
+        output: changesSummary(item.changes),
+        error: null,
+        truncated: false,
+      }
     case 'declined':
-      return { status: 'failed', output: null, error: 'File changes were declined', truncated: false }
+      return {
+        status: 'failed',
+        output: null,
+        error: 'File changes were declined',
+        truncated: false,
+      }
     case 'failed':
-      return { status: 'failed', output: null, error: 'File changes failed to apply', truncated: false }
+      return {
+        status: 'failed',
+        output: null,
+        error: 'File changes failed to apply',
+        truncated: false,
+      }
     default: {
       const unreachable: never = item.status
       throw new TypeError('unexpected file change status ' + JSON.stringify(unreachable))
@@ -228,7 +278,12 @@ function mcpToolOutcome(item: McpToolCallItem): ExternalToolOutcome | null {
     case 'inProgress':
       return null
     case 'completed':
-      return { status: 'completed', output: mcpResultText(item.result), error: null, truncated: false }
+      return {
+        status: 'completed',
+        output: mcpResultText(item.result),
+        error: null,
+        truncated: false,
+      }
     case 'failed': {
       const output = mcpResultText(item.result)
       return {
@@ -261,7 +316,10 @@ function dynamicToolOutcome(item: DynamicToolCallItem): ExternalToolOutcome | nu
 }
 
 /** 在 item/completed 时生成外部工具结果；null 表示该 item 尚未完成或不需要外部工具结果。 */
-export function toolResultFromItem(call: ExternalToolCall, item: CodexThreadItem): ExternalToolResult | null {
+export function toolResultFromItem(
+  call: ExternalToolCall,
+  item: CodexThreadItem,
+): ExternalToolResult | null {
   switch (item.type) {
     case 'commandExecution': {
       const outcome = commandOutcome(item)
@@ -278,7 +336,12 @@ export function toolResultFromItem(call: ExternalToolCall, item: CodexThreadItem
     }
     case 'webSearch': {
       const output = item.results === null ? '' : JSON.stringify(item.results)
-      return externalToolResultFor(call, { status: 'completed', output, error: null, truncated: false })
+      return externalToolResultFor(call, {
+        status: 'completed',
+        output,
+        error: null,
+        truncated: false,
+      })
     }
     case 'dynamicToolCall': {
       const outcome = dynamicToolOutcome(item)
@@ -310,7 +373,8 @@ export function translateTurnEnd(turn: TurnCompleted): TranslatedTurnEnd | null 
       return { reason: 'aborted' }
     case 'failed': {
       const error = turn.error
-      const message = error !== null && error.message.trim().length > 0 ? error.message : 'Codex turn failed'
+      const message =
+        error !== null && error.message.trim().length > 0 ? error.message : 'Codex turn failed'
       return { reason: 'error', error: { message, code: error === null ? null : error.code } }
     }
     default: {

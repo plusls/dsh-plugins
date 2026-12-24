@@ -47,55 +47,72 @@ export async function apply(ctx: Context, config: CodexConfig): Promise<void> {
   }
   ctx.inject(['connection'], (scope) => {
     const connection = scope.connection
-    scope.effect(() => connection.fetch.register({
-      path: CATALOG_ROUTE,
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: async (request) => {
-        let body: unknown
-        try {
-          body = await request.json()
-        } catch {
-          return Response.json(
-            { error: 'request body is not JSON' },
-            { status: 400, headers: { 'cache-control': 'no-store' } },
-          )
-        }
-        let query: CodexCatalogQuery
-        try {
-          query = parseCatalogQuery(body, ambient.home)
-        } catch (error: unknown) {
-          return Response.json(
-            { error: messageOfError(error) },
-            { status: 400, headers: { 'cache-control': 'no-store' } },
-          )
-        }
-        try {
-          const result = await queryCodexCatalog(query, request.signal, {
-            cwd: ambient.cwd(),
-            warn: message => { ctx.logger.warn(message) },
-            baseEnv: ambient.baseEnv,
-            home: ambient.home,
-          })
-          return Response.json(result, { headers: { 'cache-control': 'no-store' } })
-        } catch (error: unknown) {
-          return Response.json(
-            { error: messageOfError(error) },
-            { status: 500, headers: { 'cache-control': 'no-store' } },
-          )
-        }
-      },
-    }), 'agentCodex.catalogRoute')
+    scope.effect(
+      () =>
+        connection.fetch.register({
+          path: CATALOG_ROUTE,
+          methods: ['POST'],
+          requestBody: 'buffered',
+          fetch: async (request) => {
+            let body: unknown
+            try {
+              body = await request.json()
+            } catch {
+              return Response.json(
+                { error: 'request body is not JSON' },
+                { status: 400, headers: { 'cache-control': 'no-store' } },
+              )
+            }
+            let query: CodexCatalogQuery
+            try {
+              query = parseCatalogQuery(body, ambient.home)
+            } catch (error: unknown) {
+              return Response.json(
+                { error: messageOfError(error) },
+                { status: 400, headers: { 'cache-control': 'no-store' } },
+              )
+            }
+            try {
+              const result = await queryCodexCatalog(query, request.signal, {
+                cwd: ambient.cwd(),
+                warn: (message) => {
+                  ctx.logger.warn(message)
+                },
+                baseEnv: ambient.baseEnv,
+                home: ambient.home,
+              })
+              return Response.json(result, { headers: { 'cache-control': 'no-store' } })
+            } catch (error: unknown) {
+              return Response.json(
+                { error: messageOfError(error) },
+                { status: 500, headers: { 'cache-control': 'no-store' } },
+              )
+            }
+          },
+        }),
+      'agentCodex.catalogRoute',
+    )
   })
-  await installInstances({
-    registerAdapter: adapter => hub.registerAdapter(adapter),
-    refreshAdapterStatus: async id => {
-      await hub.adapterStatus(id)
-      ctx.emit('agent-hub/adapters-changed')
+  await installInstances(
+    {
+      registerAdapter: (adapter) => hub.registerAdapter(adapter),
+      refreshAdapterStatus: async (id) => {
+        await hub.adapterStatus(id)
+        ctx.emit('agent-hub/adapters-changed')
+      },
+      onVolatileUpdate: (listener) => ctx.on('loader/volatile-update', listener),
+      onDispose: (dispose, label) => {
+        ctx.effect(() => dispose, label)
+      },
+      warn: (message) => {
+        ctx.logger.warn(message)
+      },
+      error: (message) => {
+        ctx.logger.error(message)
+      },
     },
-    onVolatileUpdate: listener => ctx.on('loader/volatile-update', listener),
-    onDispose: (dispose, label) => { ctx.effect(() => dispose, label) },
-    warn: message => { ctx.logger.warn(message) },
-    error: message => { ctx.logger.error(message) },
-  }, () => config.instances.get(), (instance, warn) => new CodexAdapter({ instance, warn, ambient }), ambient.home)
+    () => config.instances.get(),
+    (instance, warn) => new CodexAdapter({ instance, warn, ambient }),
+    ambient.home,
+  )
 }

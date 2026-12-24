@@ -1,6 +1,6 @@
 # @plusls/dsh-agent-codex
 
-基于 `@plusls/dsh-agent-hub` 的 Codex adapter。插件面向 DSH 0.3.0-rc.1（`engines.dsh` 为 `^0.3.0-0`，与 Hub 使用相同的 cordis ~4.2.0、dsh-brand ^0.3.0-0 与 schemastery ^3.20.0），通过本机 Codex CLI 的 `codex app-server` JSON-RPC 协议把 Codex 接入为普通 DSH Session：Codex 保持原生工具、原生 system prompt 与 AGENTS.md/配置加载，负责本地工具执行与审批；DSH 负责 Session 日志、模型与模式选择、Checkout、分支和生命周期，并通过标准输入输出的 MCP 工具桥与 Hub 共享 `dsh` skill 提供 DSH 侧能力；Codex 原生工具调用及其结果通过 Hub 的 `externalTools` 契约以 `external-tool-call`/`external-tool-result` 事件写入统一 timeline 插件记录并渲染在会话主线。
+基于 `@plusls/dsh-agent-hub` 的 Codex adapter。插件面向 DSH 0.4.0-alpha.1（`engines.dsh` 为 `^0.4.0-0`，与 Hub 使用相同的 cordis ~4.2.2-alpha.3、dsh-brand ^0.4.0-0 与 schemastery ~3.20.2-alpha.3），通过本机 Codex CLI 的 `codex app-server` JSON-RPC 协议把 Codex 接入为普通 DSH Session：Codex 保持原生工具、原生 system prompt 与 AGENTS.md/配置加载，负责本地工具执行与审批；DSH 负责 Session 日志、模型与模式选择、Checkout、分支和生命周期，并通过标准输入输出的 MCP 工具桥与 Hub 共享 `dsh` skill 提供 DSH 侧能力；Codex 原生工具调用及其结果通过 Hub 的 `externalTools` 契约以 `external-tool-call`/`external-tool-result` 事件写入统一 timeline 插件记录并渲染在会话主线。
 
 ## 安装
 

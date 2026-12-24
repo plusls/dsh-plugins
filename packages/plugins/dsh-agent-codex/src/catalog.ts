@@ -1,7 +1,13 @@
 /** Codex 会话目录：模型、权限模式与 effort 归一化。 */
 
 import { z } from 'zod'
-import type { HarnessCatalog, HarnessMode, HarnessModel, HarnessReasoningEffort, ProviderOptionsSchema } from '@plusls/dsh-agent-hub'
+import type {
+  HarnessCatalog,
+  HarnessMode,
+  HarnessModel,
+  HarnessReasoningEffort,
+  ProviderOptionsSchema,
+} from '@plusls/dsh-agent-hub'
 import type { CodexModelEntry } from './protocol.ts'
 
 export const EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const
@@ -85,12 +91,12 @@ export type CodexSandboxPolicy =
   | { readonly type: 'readOnly'; readonly networkAccess: boolean }
   | { readonly type: 'dangerFullAccess' }
   | {
-    readonly type: 'workspaceWrite'
-    readonly writableRoots: readonly string[]
-    readonly networkAccess: boolean
-    readonly excludeTmpdirEnvVar: boolean
-    readonly excludeSlashTmp: boolean
-  }
+      readonly type: 'workspaceWrite'
+      readonly writableRoots: readonly string[]
+      readonly networkAccess: boolean
+      readonly excludeTmpdirEnvVar: boolean
+      readonly excludeSlashTmp: boolean
+    }
 
 export function sandboxPolicyFor(mode: CodexModeDefinition): CodexSandboxPolicy {
   switch (mode.sandbox) {
@@ -141,8 +147,9 @@ function modelFromEntry(entry: CodexModelEntry): CodexModel {
     id: entry.id,
     name: entry.displayName,
     description: entry.description,
-    reasoningEfforts: entry.supportedReasoningEfforts.map(option => option.reasoningEffort),
-    defaultReasoningEffort: entry.supportedReasoningEfforts.length === 0 ? null : entry.defaultReasoningEffort,
+    reasoningEfforts: entry.supportedReasoningEfforts.map((option) => option.reasoningEffort),
+    defaultReasoningEffort:
+      entry.supportedReasoningEfforts.length === 0 ? null : entry.defaultReasoningEffort,
   }
 }
 
@@ -155,16 +162,18 @@ export function catalogFromModelEntries(
   const models: CodexModel[] = []
   let catalogDefaultId: string | null = null
   for (const entry of entries) {
-    if (seen.has(entry.id)) throw new TypeError('Codex advertised duplicate model ' + JSON.stringify(entry.id))
+    if (seen.has(entry.id))
+      throw new TypeError('Codex advertised duplicate model ' + JSON.stringify(entry.id))
     seen.add(entry.id)
     if (entry.isDefault && catalogDefaultId === null) catalogDefaultId = entry.id
     if (!entry.hidden) models.push(modelFromEntry(entry))
   }
   const configuredModel = configDefaults.model
-  if (configuredModel !== null && !models.some(model => model.id === configuredModel)) {
+  if (configuredModel !== null && !models.some((model) => model.id === configuredModel)) {
     const configuredEffort = configDefaults.reasoningEffort
     const efforts: string[] = [...EFFORT_LEVELS]
-    if (configuredEffort !== null && !efforts.includes(configuredEffort)) efforts.push(configuredEffort)
+    if (configuredEffort !== null && !efforts.includes(configuredEffort))
+      efforts.push(configuredEffort)
     models.push({
       id: configuredModel,
       name: configuredModel,
@@ -181,7 +190,7 @@ export function catalogFromModelEntries(
 }
 
 export function resolveCodexModelId(catalog: CodexModelCatalog, modelId: string): string | null {
-  return catalog.models.some(model => model.id === modelId) ? modelId : null
+  return catalog.models.some((model) => model.id === modelId) ? modelId : null
 }
 
 /** 解析调用方请求的模型 id：目录内返回原 id，目录外保留原 id 以便显式补进目录。 */
@@ -191,16 +200,19 @@ export function resolveRequestedModel(catalog: CodexModelCatalog, requested: str
 
 /** 把不在目录中的显式模型补进目录；目录外模型使用标准档位且没有默认档位。 */
 export function withExplicitModel(catalog: CodexModelCatalog, modelId: string): CodexModelCatalog {
-  if (catalog.models.some(model => model.id === modelId)) return catalog
+  if (catalog.models.some((model) => model.id === modelId)) return catalog
   return {
     ...catalog,
-    models: [...catalog.models, {
-      id: modelId,
-      name: modelId,
-      description: '',
-      reasoningEfforts: [...EFFORT_LEVELS],
-      defaultReasoningEffort: null,
-    }],
+    models: [
+      ...catalog.models,
+      {
+        id: modelId,
+        name: modelId,
+        description: '',
+        reasoningEfforts: [...EFFORT_LEVELS],
+        defaultReasoningEffort: null,
+      },
+    ],
   }
 }
 
@@ -215,7 +227,10 @@ export interface ReasoningDefaults {
   readonly defaultReasoningEfforts: Readonly<Record<string, EffortLevelName>>
 }
 
-function resolveConfiguredDefaultModel(catalog: CodexModelCatalog, configured: string | null): string {
+function resolveConfiguredDefaultModel(
+  catalog: CodexModelCatalog,
+  configured: string | null,
+): string {
   if (configured !== null) return resolveCodexModelId(catalog, configured) ?? configured
   if (catalog.defaultModelId === null) {
     throw new TypeError('Codex config does not specify a default model')
@@ -248,19 +263,32 @@ export function defaultReasoningEffortOf(
   const override = defaults.defaultReasoningEfforts[model.id]
   if (override !== undefined) {
     if (!model.reasoningEfforts.includes(override)) {
-      throw new TypeError('Codex model ' + JSON.stringify(model.id) + ' does not support default reasoning effort ' + JSON.stringify(override))
+      throw new TypeError(
+        'Codex model ' +
+          JSON.stringify(model.id) +
+          ' does not support default reasoning effort ' +
+          JSON.stringify(override),
+      )
     }
     return override
   }
   if (model.id === defaults.defaultModel) {
-    if (model.defaultReasoningEffort !== null && model.reasoningEfforts.includes(model.defaultReasoningEffort)) {
+    if (
+      model.defaultReasoningEffort !== null &&
+      model.reasoningEfforts.includes(model.defaultReasoningEffort)
+    ) {
       return model.defaultReasoningEffort
     }
-    throw new TypeError('Codex default model ' + JSON.stringify(model.id) + ' requires a default reasoning effort')
+    throw new TypeError(
+      'Codex default model ' + JSON.stringify(model.id) + ' requires a default reasoning effort',
+    )
   }
   const inherited = defaults.defaultReasoningEfforts[defaults.defaultModel]
   if (inherited !== undefined && model.reasoningEfforts.includes(inherited)) return inherited
-  if (model.defaultReasoningEffort !== null && model.reasoningEfforts.includes(model.defaultReasoningEffort)) {
+  if (
+    model.defaultReasoningEffort !== null &&
+    model.reasoningEfforts.includes(model.defaultReasoningEffort)
+  ) {
     return model.defaultReasoningEffort
   }
   const firstEffort = model.reasoningEfforts[0]
@@ -271,7 +299,7 @@ export function defaultReasoningEffortOf(
 }
 
 function hubModelOf(defaults: ReasoningDefaults, model: CodexModel): HarnessModel {
-  const reasoningEfforts: HarnessReasoningEffort[] = model.reasoningEfforts.map(id => ({ id }))
+  const reasoningEfforts: HarnessReasoningEffort[] = model.reasoningEfforts.map((id) => ({ id }))
   return {
     id: model.id,
     name: model.name,
@@ -289,9 +317,12 @@ export const PROVIDER_OPTIONS_SCHEMA: ProviderOptionsSchema = {
 }
 
 /** 由内部模型目录与实例默认值生成 Hub 可用的完整目录。 */
-export function buildHubCatalog(catalog: CodexModelCatalog, defaults: ReasoningDefaults): HarnessCatalog {
+export function buildHubCatalog(
+  catalog: CodexModelCatalog,
+  defaults: ReasoningDefaults,
+): HarnessCatalog {
   return {
-    models: catalog.models.map(model => hubModelOf(defaults, model)),
+    models: catalog.models.map((model) => hubModelOf(defaults, model)),
     modes: modeCatalog(),
     providerOptionsSchema: PROVIDER_OPTIONS_SCHEMA,
   }
