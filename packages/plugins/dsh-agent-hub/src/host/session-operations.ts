@@ -131,6 +131,12 @@ export interface AgentListFilter {
   readonly includeArchived?: boolean
 }
 
+export interface HubWorkspaceSummary {
+  readonly workspaceId: string
+  readonly title: string
+  readonly defaultEnvironmentId: string
+}
+
 export class SessionOperations {
   constructor(private readonly deps: SessionOperationsDeps) {}
 
@@ -277,6 +283,17 @@ export class SessionOperations {
       snapshots.push(snapshot)
     }
     return snapshots
+  }
+
+  /** 列出全部 Workspace（含空 Workspace）。 */
+  listWorkspaces(): readonly HubWorkspaceSummary[] {
+    const registry = this.registry()
+    if (registry === undefined) return []
+    return registry.list().map((workspace) => ({
+      workspaceId: workspace.id,
+      title: workspace.title,
+      defaultEnvironmentId: String(workspace.defaultEnvironmentId),
+    }))
   }
 
   private async storedAgentSnapshot(
