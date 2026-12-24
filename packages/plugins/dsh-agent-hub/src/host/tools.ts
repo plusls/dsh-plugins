@@ -373,6 +373,19 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   )
   ctx.tools.register(
     defineTool({
+      name: 'hub_list_workspaces',
+      description:
+        'List every Agent Hub Workspace, including empty ones, with workspaceId, title, and defaultEnvironmentId. Use hub_list_agents to list sessions and their Workspace or Agent ownership.',
+      parameters: {},
+      output: stringOutput(),
+      async execute(args) {
+        assertKnownArguments('hub_list_workspaces', args, [])
+        return JSON.stringify({ workspaces: hub.listWorkspaces() })
+      },
+    }),
+  )
+  ctx.tools.register(
+    defineTool({
       name: 'hub_session_state',
       description:
         'Read one managed session identity, status, working directory, owner, timestamps, and current configuration. Native DSH sessions report adapterId null and their model and permission preset.',

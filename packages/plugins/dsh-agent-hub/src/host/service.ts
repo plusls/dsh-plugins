@@ -39,6 +39,7 @@ import {
   SessionOperations,
   type AgentListFilter,
   type AgentSnapshot,
+  type HubWorkspaceSummary,
   type SessionSnapshot,
 } from './session-operations.ts'
 import { registerArchiveHooks } from './archive-hooks.ts'
@@ -348,6 +349,10 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
 
   listAgentSnapshots(options: AgentListFilter = {}): Promise<readonly AgentSnapshot[]> {
     return this.requireOperations().listAgentSnapshots(options)
+  }
+
+  listWorkspaces(): readonly HubWorkspaceSummary[] {
+    return this.requireOperations().listWorkspaces()
   }
 
   describeCatalog(options: DescribeHubCatalogOptions): Promise<HarnessCatalogInfo> {

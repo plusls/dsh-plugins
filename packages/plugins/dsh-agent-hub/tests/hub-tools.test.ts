@@ -14,6 +14,7 @@ import {
   liveAgent,
   mount,
   startHangingNativeAgent,
+  testWorkspaceRegistry,
   waitFor,
   workspaceOwner,
   workspaceDir,
@@ -405,6 +406,36 @@ describe('agent hub tools', () => {
       expect(secondAdapter.launches).toHaveLength(0)
     } finally {
       await second.ctx.fiber.dispose()
+    }
+  })
+
+  it('lists workspaces with titles and default environment ids, including empty workspaces', async () => {
+    const root = await workspaceDir()
+    const cwdA = await workspaceDir()
+    const cwdEmpty = await workspaceDir()
+    const registry = testWorkspaceRegistry({
+      workspaces: [
+        { id: 'workspace-a', path: cwdA, title: 'Workspace A' },
+        { id: 'workspace-empty', path: cwdEmpty, title: 'Empty Workspace' },
+      ],
+    })
+    const mounted = await mount(root, new FakeAdapter('fake'), { workspaceRegistry: registry })
+    try {
+      const listed = expectRecord(await callHubTool(mounted.ctx, 'hub_list_workspaces', {}))
+      const workspaces = expectRecords(listed['workspaces'], 'workspaces')
+      expect(workspaces).toEqual(
+        registry.workspaces.map((workspace) => ({
+          workspaceId: workspace.id,
+          title: workspace.title,
+          defaultEnvironmentId: String(workspace.defaultEnvironmentId),
+        })),
+      )
+      for (const workspace of workspaces) {
+        expect(workspace).not.toHaveProperty('path')
+        expect(workspace).not.toHaveProperty('sessions')
+      }
+    } finally {
+      await mounted.ctx.fiber.dispose()
     }
   })
 
@@ -1340,6 +1371,7 @@ describe('agent hub tools', () => {
           'hub_start_agent',
           { runtime: { kind: 'dsh' }, message: 'x', providerOptions: { fast: true } },
         ],
+        ['hub_list_workspaces', { statuses: ['idle'] }],
         ['hub_inspect_adapter', { adapterId: 'fake', cwd: root }],
         ['hub_inspect_adapter', { adapterId: 'fake', checkoutId: 'checkout' }],
         [
