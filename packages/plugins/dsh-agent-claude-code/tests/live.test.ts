@@ -63,6 +63,10 @@ describe.skipIf(!live)('live Claude Code plugin', () => {
         attachSession: async (sessionId: string) => {
           if (!workspace.sessionIds.includes(sessionId)) workspace.sessionIds.push(sessionId)
         },
+        detachSession: async (sessionId: string) => {
+          const index = workspace.sessionIds.indexOf(sessionId)
+          if (index !== -1) workspace.sessionIds.splice(index, 1)
+        },
       }
       return workspace
     }
@@ -135,7 +139,7 @@ describe.skipIf(!live)('live Claude Code plugin', () => {
     try {
       const catalog = await ctx.agentHub.describeCatalog({
         adapterId: 'claude-code',
-        target: { kind: 'new-checkout', cwd: root },
+        owner: { kind: 'workspace', workspaceId: 'workspace-live' },
         config: { mode: null },
       })
       expect(catalog.catalog.models.length).toBeGreaterThan(0)
@@ -143,7 +147,7 @@ describe.skipIf(!live)('live Claude Code plugin', () => {
       expect(catalog.commands).toEqual([])
       await ctx.agentHub.startAgent({
         runtime: { kind: 'adapter', adapterId: 'claude-code' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: { kind: 'workspace', workspaceId: 'workspace-live' },
         message:
           'Call the smoke_echo tool with text OK, then reply with the single word DONE and no other text.',
       })
