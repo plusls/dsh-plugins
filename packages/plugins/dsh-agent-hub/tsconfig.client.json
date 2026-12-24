@@ -8,6 +8,7 @@
   "include": [
     "src/client",
     "src/shared",
+    "tests/client-agent-view.test.ts",
     "tests/client-session-store.test.ts",
     "tests/client-draft-send.test.ts",
     "tests/client-workspace-new.test.ts",

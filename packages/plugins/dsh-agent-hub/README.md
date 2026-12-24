@@ -16,8 +16,9 @@ Workspace（项目仓库）
 
 ### 1. 会话归属与新建流程
 
-- **原生侧栏**：插件不再接管 DSH 侧栏，Workspace 与 Session 的导航、新建、右键菜单、归档与恢复均使用 DSH 原生界面。
-- **新建会话**：从 Workspace 原生新建入口新建时，Hub 会为该 Workspace 登记一张空白 DSH 草稿会话并打开，会话归属该 Workspace；通过 Hub 工具或右侧 Agents 面板新建下级时，会话默认由调用方 Agent 管辖，不加入 Workspace 成员列表。
+- **原生侧栏**：插件不再接管 DSH 侧栏，Workspace 与 Session 的导航、新建、右键菜单、归档与恢复均使用 DSH 原生界面；由 Agent 管辖的下级会话和 Agent 直属草稿不出现在原生侧栏的未分组或 Workspace 列表中，提交后的下级会话在右侧 Agents 面板按归属树展示，草稿在提交前通过同一上级再次新建复用。
+- **新建会话**：从 Workspace 原生新建入口新建时，Hub 会为该 Workspace 登记一张空白 DSH 草稿会话并打开，会话打开时预填所属 Workspace；通过 Hub 工具或右侧 Agents 面板新建下级时，会话默认由调用方 Agent 管辖，不加入 Workspace 成员列表。
+- **子 Agent 新建页**：下级 Agent 的空白草稿页屏蔽原生工作区选择器和 worktree 选项，在 Hero 工作区位置显示只读归属链路（Workspace 标题与沿 owner 链的上级会话标题，用 `/` 分隔）。
 - **运行时选择**：新建入口先创建一个空白 DSH 会话作为草稿占位，不提前创建 adapter 会话或进程。输入框右下角的运行时下拉框可在原生 DSH 与已注册 adapter 之间切换：选原生时使用 DSH 原生模型菜单，选 adapter 时通过 `describeCatalog()` 展示模型、推理强度与模式目录。首条消息发送时，原生运行时直接提交当前空白会话，adapter 运行时才创建正式 adapter 会话，并把草稿配置与首条消息交给它。正式会话创建后运行时固定。
 - **环境与 worktree 继承**：下级 Agent 不单独保存工作目录，沿 owner 链继承 Workspace 环境并使用环境主目录；如果 worktree 插件存在且父会话位于插件管理的 worktree 中，子会话在对应 worktree 中创建。会话在创建提交时已完成归属绑定；首轮 Forge 创建 worktree 后只更新当前目录并重开外部连接。
 - **更换归属（`changeOwner`）**：可以把会话提升到 Workspace，也可以移动到另一个 Agent 下；跨 Workspace 换 owner、挂到自身或自己的下级、目标或自身存在归档祖先时明确报错。已有归档状态的会话不接受换 owner。

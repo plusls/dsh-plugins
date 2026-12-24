@@ -3,6 +3,7 @@
 import type { StartSessionOptions } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { methodOf, replaceInstanceMethod } from '../../shared/prototype-method.ts'
 import { beginHubDraftSession } from '../api.ts'
+import { rememberHubDraft } from '../hub-data.ts'
 
 interface NewSessionRowLike {
   readonly retainedBy?: { readonly mainView?: number }
@@ -158,6 +159,12 @@ export function installWorkspaceNewSessionBridge<WorkspaceKey extends string>(
     void beginHubDraftSession({ kind: 'workspace', workspaceId: target }).then(
       (created) => {
         try {
+          rememberHubDraft({
+            sessionId: created.sessionId,
+            runtime: { kind: 'dsh' },
+            owner: { kind: 'workspace', workspaceId: target },
+            config: null,
+          })
           openSession(created.sessionId)
         } catch (caught: unknown) {
           hooks.onError(caught)

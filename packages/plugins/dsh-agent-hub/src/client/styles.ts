@@ -115,6 +115,15 @@ export const COMPOSER_STYLES = `
 }
 `
 
+/** Hero 归属链路标签：子 Agent 草稿替代原生工作区选择器的只读展示。 */
+export const OWNERSHIP_CHIP_STYLES =
+  SHARED_STYLES +
+  `
+.ahb-ownerChip { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; max-width: min(100%, 420px); min-height: 28px; padding: 0 8px; border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 20px; font-weight: 500; }
+.ahb-ownerChipIcon { flex: none; display: inline-flex; align-items: center; color: var(--dsw-alias-label-primary); }
+.ahb-ownerChipLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+`
+
 /** 外部工具主线标准卡片样式；布局与字号参考 DSH ui-tool 的 ToolRow 与 BashRow。 */
 export const EXTERNAL_TOOL_STYLES = `
 .ahb-extTool { display: flex; flex-direction: column; min-width: 0; }

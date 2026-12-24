@@ -20,7 +20,14 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { beginHubDraftSession } from './api.ts'
 import { ErrorBanner } from './ErrorBanner.tsx'
-import { hubSessionCold, hubSessionAdapter, sessionDirectoryOf, useHubData } from './hub-data.ts'
+import {
+  draftOfSession,
+  hubSessionAdapter,
+  hubSessionCold,
+  rememberHubDraft,
+  sessionDirectoryOf,
+  useHubData,
+} from './hub-data.ts'
 import { hubSessionMenuTarget, type ContextMenuOpenerHooks } from './context-menu-targets.ts'
 import {
   pendingKindLabel,
@@ -206,7 +213,16 @@ export function AgentsPanel(props: AgentsPanelProps): ReactNode {
     children.set(member.parentSessionId, list)
   }
   const currentSummary = sessions.byId[brandString<SessionId>(sessionId)]
-  if (currentSummary?.origin === 'subagent' || currentSummary?.origin === 'side') return null
+  const hubOwned =
+    data.hub !== undefined &&
+    (draftOfSession(data.hub, sessionId) !== undefined ||
+      data.hub.sessionGroups.some((member) => member.sessionId === sessionId))
+  if (
+    currentSummary?.origin === 'side' ||
+    (currentSummary?.origin === 'subagent' && currentSummary.parentId !== undefined && !hubOwned)
+  ) {
+    return null
+  }
   if (data.hub === undefined) {
     return (
       <div className="ahb-agentsSection">
@@ -253,7 +269,14 @@ export function AgentsPanel(props: AgentsPanelProps): ReactNode {
     setBusy(true)
     setError(undefined)
     try {
-      const created = await beginHubDraftSession({ kind: 'agent', sessionId })
+      const owner = { kind: 'agent' as const, sessionId }
+      const created = await beginHubDraftSession(owner)
+      rememberHubDraft({
+        sessionId: created.sessionId,
+        runtime: { kind: 'dsh' },
+        owner,
+        config: null,
+      })
       openSession(created.sessionId)
     } catch (caught: unknown) {
       setError(t('createSessionFailed') + ': ' + errorText(caught))
