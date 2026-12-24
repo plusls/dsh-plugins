@@ -11,10 +11,13 @@ export const bridgeJsonObjectSchema = z.record(z.string(), jsonValueSchema)
 
 export const bridgeEnvSchema = z.object({
   DSH_CODEX_BRIDGE_HOST: nonEmptyString,
-  DSH_CODEX_BRIDGE_PORT: z.string().regex(/^\d+$/).refine(value => {
-    const port = Number(value)
-    return Number.isInteger(port) && port >= 1 && port <= 65535
-  }, 'port must be an integer between 1 and 65535'),
+  DSH_CODEX_BRIDGE_PORT: z
+    .string()
+    .regex(/^\d+$/)
+    .refine((value) => {
+      const port = Number(value)
+      return Number.isInteger(port) && port >= 1 && port <= 65535
+    }, 'port must be an integer between 1 and 65535'),
   DSH_CODEX_BRIDGE_TOKEN: nonEmptyString,
 })
 export type BridgeEnv = z.infer<typeof bridgeEnvSchema>
@@ -30,25 +33,31 @@ const mcpEnvelopeBase = {
   params: z.unknown().optional(),
 }
 
-const mcpRequestSchema = z.object({
-  ...mcpEnvelopeBase,
-  id: mcpRequestIdSchema,
-  method: nonEmptyString,
-}).strict().transform(message => ({
-  kind: 'request' as const,
-  id: message.id,
-  method: message.method,
-  params: message.params,
-}))
+const mcpRequestSchema = z
+  .object({
+    ...mcpEnvelopeBase,
+    id: mcpRequestIdSchema,
+    method: nonEmptyString,
+  })
+  .strict()
+  .transform((message) => ({
+    kind: 'request' as const,
+    id: message.id,
+    method: message.method,
+    params: message.params,
+  }))
 
-const mcpNotificationSchema = z.object({
-  ...mcpEnvelopeBase,
-  method: nonEmptyString,
-}).strict().transform(message => ({
-  kind: 'notification' as const,
-  method: message.method,
-  params: message.params,
-}))
+const mcpNotificationSchema = z
+  .object({
+    ...mcpEnvelopeBase,
+    method: nonEmptyString,
+  })
+  .strict()
+  .transform((message) => ({
+    kind: 'notification' as const,
+    method: message.method,
+    params: message.params,
+  }))
 
 export const mcpIncomingMessageSchema = z.union([mcpRequestSchema, mcpNotificationSchema])
 export type McpIncomingMessage = z.infer<typeof mcpIncomingMessageSchema>
@@ -58,14 +67,19 @@ export const mcpInitializeParamsSchema = z.object({
 })
 export type McpInitializeParams = z.infer<typeof mcpInitializeParamsSchema>
 
-export const mcpToolCallParamsSchema = z.object({
-  name: nonEmptyString,
-  /** MCP tools/call 的 arguments 是可选字段；省略时按协议等价于空对象，null 仍视为非法。 */
-  arguments: z.record(z.string(), jsonValueSchema).optional().transform(value => value ?? {}),
-  _meta: z.object({
-    callId: nonEmptyString,
-  }),
-}).transform(({ _meta: rawMeta, ...rest }) => ({ ...rest, meta: rawMeta }))
+export const mcpToolCallParamsSchema = z
+  .object({
+    name: nonEmptyString,
+    /** MCP tools/call 的 arguments 是可选字段；省略时按协议等价于空对象，null 仍视为非法。 */
+    arguments: z
+      .record(z.string(), jsonValueSchema)
+      .optional()
+      .transform((value) => value ?? {}),
+    _meta: z.object({
+      callId: nonEmptyString,
+    }),
+  })
+  .transform(({ _meta: rawMeta, ...rest }) => ({ ...rest, meta: rawMeta }))
 export type McpToolCallParams = z.infer<typeof mcpToolCallParamsSchema>
 
 export const mcpCancelledNotificationSchema = z.object({
@@ -103,37 +117,45 @@ export const bridgeChildMessageSchema = z.discriminatedUnion('type', [
 export type BridgeChildMessage = z.infer<typeof bridgeChildMessageSchema>
 
 export const bridgeParentMessageSchema = z.union([
-  z.strictObject({
-    type: z.literal('toolsChanged'),
-  }).transform(() => ({ kind: 'toolsChanged' as const })),
-  z.strictObject({
-    type: z.literal('response'),
-    requestId: requestIdSchema,
-    result: jsonValueSchema,
-  }).transform(message => ({
-    kind: 'result' as const,
-    requestId: message.requestId,
-    result: message.result,
-  })),
-  z.strictObject({
-    type: z.literal('response'),
-    requestId: requestIdSchema,
-    error: nonEmptyString,
-  }).transform(message => ({
-    kind: 'error' as const,
-    requestId: message.requestId,
-    message: message.error,
-  })),
+  z
+    .strictObject({
+      type: z.literal('toolsChanged'),
+    })
+    .transform(() => ({ kind: 'toolsChanged' as const })),
+  z
+    .strictObject({
+      type: z.literal('response'),
+      requestId: requestIdSchema,
+      result: jsonValueSchema,
+    })
+    .transform((message) => ({
+      kind: 'result' as const,
+      requestId: message.requestId,
+      result: message.result,
+    })),
+  z
+    .strictObject({
+      type: z.literal('response'),
+      requestId: requestIdSchema,
+      error: nonEmptyString,
+    })
+    .transform((message) => ({
+      kind: 'error' as const,
+      requestId: message.requestId,
+      message: message.error,
+    })),
 ])
 export type BridgeParentMessage = z.infer<typeof bridgeParentMessageSchema>
 export type BridgeParentWireMessage = z.input<typeof bridgeParentMessageSchema>
 
 export const bridgeToolsListResultSchema = z.object({
-  tools: z.array(z.object({
-    name: nonEmptyString,
-    description: z.string(),
-    inputSchema: z.record(z.string(), jsonValueSchema),
-  })),
+  tools: z.array(
+    z.object({
+      name: nonEmptyString,
+      description: z.string(),
+      inputSchema: z.record(z.string(), jsonValueSchema),
+    }),
+  ),
 })
 export type BridgeToolsListResult = z.infer<typeof bridgeToolsListResultSchema>
 

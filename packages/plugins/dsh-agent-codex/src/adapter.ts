@@ -22,7 +22,11 @@ import {
   resolveRequestedModel,
   withExplicitModel,
 } from './catalog.ts'
-import type { CodexCatalogQuery, CodexCatalogQueryModel, CodexCatalogQueryResult } from './catalog-route.ts'
+import type {
+  CodexCatalogQuery,
+  CodexCatalogQueryModel,
+  CodexCatalogQueryResult,
+} from './catalog-route.ts'
 import { instanceEnvironment, type CodexInstance } from './instances.ts'
 import {
   parseKnownItem,
@@ -32,8 +36,19 @@ import {
   threadReadTurnsResponseSchema,
 } from './protocol.ts'
 import { queryCodexModels } from './query.ts'
-import { createCodexRuntime, openCodexAppServer, type CodexAppServer, type CodexRuntime } from './runtime.ts'
-import { buildConfig, CodexSession, nativePersistence, readNativeThreadId, resolveModeId } from './session.ts'
+import {
+  createCodexRuntime,
+  openCodexAppServer,
+  type CodexAppServer,
+  type CodexRuntime,
+} from './runtime.ts'
+import {
+  buildConfig,
+  CodexSession,
+  nativePersistence,
+  readNativeThreadId,
+  resolveModeId,
+} from './session.ts'
 import { agentMessageText, messageOfError, userMessageText } from './translate.ts'
 
 const DISCOVERY_CACHE_MS = 10_000
@@ -78,13 +93,20 @@ function nonEmpty(value: string | null | undefined): string | undefined {
 
 async function withAppServer<T>(
   runtime: CodexRuntime,
-  options: { readonly executable: string; readonly env: NodeJS.ProcessEnv; readonly cwd: string; readonly warn: (message: string) => void },
+  options: {
+    readonly executable: string
+    readonly env: NodeJS.ProcessEnv
+    readonly cwd: string
+    readonly warn: (message: string) => void
+  },
   signal: AbortSignal | undefined,
   fn: (server: CodexAppServer) => Promise<T>,
 ): Promise<T> {
   signal?.throwIfAborted()
   const server = await openCodexAppServer(runtime, options, signal)
-  const onAbort = (): void => { void server.close() }
+  const onAbort = (): void => {
+    void server.close()
+  }
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
     return await fn(server)
@@ -113,27 +135,33 @@ export async function queryCodexCatalog(
     home: context.home,
   })
   signal.throwIfAborted()
-  return await withAppServer(runtime, {
-    executable: discovered.executable,
-    env,
-    cwd: context.cwd,
-    warn,
-  }, signal, async server => {
-    const { entries, defaults } = await queryCodexModels(server, context.cwd)
-    const catalog = catalogFromModelEntries(entries, defaults)
-    const models: CodexCatalogQueryModel[] = catalog.models.map(model => ({
-      id: model.id,
-      name: model.name,
-      description: model.description,
-      reasoningEfforts: [...model.reasoningEfforts],
-      defaultReasoningEffort: model.defaultReasoningEffort,
-    }))
-    return { models, defaultModel: catalog.defaultModelId }
-  })
+  return await withAppServer(
+    runtime,
+    {
+      executable: discovered.executable,
+      env,
+      cwd: context.cwd,
+      warn,
+    },
+    signal,
+    async (server) => {
+      const { entries, defaults } = await queryCodexModels(server, context.cwd)
+      const catalog = catalogFromModelEntries(entries, defaults)
+      const models: CodexCatalogQueryModel[] = catalog.models.map((model) => ({
+        id: model.id,
+        name: model.name,
+        description: model.description,
+        reasoningEfforts: [...model.reasoningEfforts],
+        defaultReasoningEffort: model.defaultReasoningEffort,
+      }))
+      return { models, defaultModel: catalog.defaultModelId }
+    },
+  )
 }
 
 export class CodexAdapter implements HarnessAdapter {
-  private static readonly EXPERIMENTAL_FEATURES_WARNING = '会话 fork 与对话回退目前为实验性能力，语义尚未最终确定，后续可能调整。'
+  private static readonly EXPERIMENTAL_FEATURES_WARNING =
+    '会话 fork 与对话回退目前为实验性能力，语义尚未最终确定，后续可能调整。'
   readonly type = 'codex'
   readonly id: string
   private instance: CodexInstance
@@ -142,7 +170,13 @@ export class CodexAdapter implements HarnessAdapter {
   private readonly customDiscover: CodexAdapterOptions['discover']
   private readonly ambient: CodexRuntimeAmbient
   private generation = 0
-  private cached: { readonly expiresAt: number; readonly generation: number; readonly promise: Promise<DiscoveredCodex> } | undefined
+  private cached:
+    | {
+        readonly expiresAt: number
+        readonly generation: number
+        readonly promise: Promise<DiscoveredCodex>
+      }
+    | undefined
 
   constructor(options: CodexAdapterOptions) {
     this.id = options.instance.id
@@ -156,7 +190,12 @@ export class CodexAdapter implements HarnessAdapter {
   /** 已注册的 adapter 在配置热更新时原地替换实例配置，无需重新注册。 */
   updateInstance(instance: CodexInstance): void {
     if (instance.id !== this.id) {
-      throw new TypeError('cannot change Codex adapter id from ' + JSON.stringify(this.id) + ' to ' + JSON.stringify(instance.id))
+      throw new TypeError(
+        'cannot change Codex adapter id from ' +
+          JSON.stringify(this.id) +
+          ' to ' +
+          JSON.stringify(instance.id),
+      )
     }
     this.instance = instance
     this.generation++
@@ -167,7 +206,10 @@ export class CodexAdapter implements HarnessAdapter {
     const instance = this.instance
     try {
       const discovered = await this.discover(instance)
-      const configuredDir = instance.configDir ?? instanceEnvironment(instance, this.ambient.baseEnv)['CODEX_HOME'] ?? 'Codex 默认'
+      const configuredDir =
+        instance.configDir ??
+        instanceEnvironment(instance, this.ambient.baseEnv)['CODEX_HOME'] ??
+        'Codex 默认'
       return {
         available: true,
         warnings: [CodexAdapter.EXPERIMENTAL_FEATURES_WARNING],
@@ -175,7 +217,12 @@ export class CodexAdapter implements HarnessAdapter {
           { label: '可执行文件', value: discovered.executable, description: null },
           { label: '版本', value: discovered.version, description: null },
           { label: '配置目录', value: configuredDir, description: null },
-          { label: '默认模型', value: instance.defaultModel === null ? 'Codex 默认（按配置解析）' : instance.defaultModel, description: null },
+          {
+            label: '默认模型',
+            value:
+              instance.defaultModel === null ? 'Codex 默认（按配置解析）' : instance.defaultModel,
+            description: null,
+          },
           { label: '默认权限模式', value: instance.defaultMode, description: null },
         ],
       }
@@ -217,53 +264,73 @@ export class CodexAdapter implements HarnessAdapter {
     }
   }
 
-  async describeCatalog(request: HarnessCatalogRequest, signal: AbortSignal): Promise<HarnessCatalogInfo> {
+  async describeCatalog(
+    request: HarnessCatalogRequest,
+    signal: AbortSignal,
+  ): Promise<HarnessCatalogInfo> {
     const instance = this.instance
-    if (request.config.providerOptions !== undefined && Object.keys(request.config.providerOptions).length > 0) {
+    if (
+      request.config.providerOptions !== undefined &&
+      Object.keys(request.config.providerOptions).length > 0
+    ) {
       throw new TypeError('Codex adapter does not support provider options')
     }
     const mode = resolveModeId(request.config.mode, instance.defaultMode)
     const discovered = await this.discover(instance)
     signal.throwIfAborted()
-    return await withAppServer(this.runtime, {
-      executable: discovered.executable,
-      env: instanceEnvironment(instance, this.ambient.baseEnv),
-      cwd: request.cwd,
-      warn: this.warn,
-    }, signal, async server => {
-      const { entries, defaults: configDefaults } = await queryCodexModels(server, request.cwd)
-      const parsedCatalog = catalogFromModelEntries(entries, configDefaults)
-      const prepared = prepareModelCatalog(parsedCatalog, {
-        defaultModel: instance.defaultModel,
-        defaultReasoningEfforts: instance.defaultReasoningEfforts,
-      })
-      let modelCatalog = prepared.catalog
-      const modelDefaults = prepared.defaults
-      const selectedId = request.model === undefined
-        ? modelDefaults.defaultModel
-        : resolveRequestedModel(modelCatalog, request.model)
-      if (!modelCatalog.models.some(model => model.id === selectedId)) {
-        modelCatalog = withExplicitModel(modelCatalog, selectedId)
-      }
-      const catalog = buildHubCatalog(modelCatalog, modelDefaults)
-      const chosen = catalog.models.find(model => model.id === selectedId)
-      if (chosen === undefined) throw new Error('Codex model ' + JSON.stringify(selectedId) + ' is missing from the catalog')
-      let reasoningEffort: string | null
-      if (request.reasoningEffort !== undefined) {
-        if (!chosen.reasoningEfforts.some(effort => effort.id === request.reasoningEffort)) {
-          throw new TypeError('unknown Codex reasoning effort ' + JSON.stringify(request.reasoningEffort) + ' for model ' + JSON.stringify(selectedId))
+    return await withAppServer(
+      this.runtime,
+      {
+        executable: discovered.executable,
+        env: instanceEnvironment(instance, this.ambient.baseEnv),
+        cwd: request.cwd,
+        warn: this.warn,
+      },
+      signal,
+      async (server) => {
+        const { entries, defaults: configDefaults } = await queryCodexModels(server, request.cwd)
+        const parsedCatalog = catalogFromModelEntries(entries, configDefaults)
+        const prepared = prepareModelCatalog(parsedCatalog, {
+          defaultModel: instance.defaultModel,
+          defaultReasoningEfforts: instance.defaultReasoningEfforts,
+        })
+        let modelCatalog = prepared.catalog
+        const modelDefaults = prepared.defaults
+        const selectedId =
+          request.model === undefined
+            ? modelDefaults.defaultModel
+            : resolveRequestedModel(modelCatalog, request.model)
+        if (!modelCatalog.models.some((model) => model.id === selectedId)) {
+          modelCatalog = withExplicitModel(modelCatalog, selectedId)
         }
-        reasoningEffort = request.reasoningEffort
-      } else {
-        reasoningEffort = chosen.defaultReasoningEffort
-      }
-      return {
-        config: buildConfig(selectedId, reasoningEffort, mode),
-        catalog,
-        commands: [],
-        skills: [],
-      }
-    })
+        const catalog = buildHubCatalog(modelCatalog, modelDefaults)
+        const chosen = catalog.models.find((model) => model.id === selectedId)
+        if (chosen === undefined)
+          throw new Error(
+            'Codex model ' + JSON.stringify(selectedId) + ' is missing from the catalog',
+          )
+        let reasoningEffort: string | null
+        if (request.reasoningEffort !== undefined) {
+          if (!chosen.reasoningEfforts.some((effort) => effort.id === request.reasoningEffort)) {
+            throw new TypeError(
+              'unknown Codex reasoning effort ' +
+                JSON.stringify(request.reasoningEffort) +
+                ' for model ' +
+                JSON.stringify(selectedId),
+            )
+          }
+          reasoningEffort = request.reasoningEffort
+        } else {
+          reasoningEffort = chosen.defaultReasoningEffort
+        }
+        return {
+          config: buildConfig(selectedId, reasoningEffort, mode),
+          catalog,
+          commands: [],
+          skills: [],
+        }
+      },
+    )
   }
 
   async openSession(launch: HarnessLaunch): Promise<HarnessSession> {
@@ -282,124 +349,151 @@ export class CodexAdapter implements HarnessAdapter {
     })
   }
 
-  async listSessions(request: HarnessListSessionsRequest): Promise<readonly HarnessSessionSummary[]> {
+  async listSessions(
+    request: HarnessListSessionsRequest,
+  ): Promise<readonly HarnessSessionSummary[]> {
     const instance = this.instance
     const discovered = await this.discover(instance)
-    return await withAppServer(this.runtime, {
-      executable: discovered.executable,
-      env: instanceEnvironment(instance, this.ambient.baseEnv),
-      cwd: this.ambient.cwd(),
-      warn: this.warn,
-    }, undefined, async server => {
-      const summaries: HarnessSessionSummary[] = []
-      const seenIds = new Set<string>()
-      const seenCursors = new Set<string>()
-      let cursor: string | null = null
-      const limit = request.limit
-      const query = nonEmpty(request.query)
-      for (let page = 0; page < 50; page++) {
-        const raw = await server.request('thread/list', {
-          limit: limit === undefined ? 100 : Math.min(100, Math.max(1, limit - summaries.length)),
-          sortKey: 'updated_at',
-          sortDirection: 'desc',
-          ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
-          ...(query === undefined ? {} : { searchTerm: query }),
-          ...(cursor === null ? {} : { cursor }),
-        })
-        const response = threadListResponseSchema.parse(raw)
-        for (const entry of response.data) {
-          if (seenIds.has(entry.id)) continue
-          seenIds.add(entry.id)
-          const title = nonEmpty(entry.name) ?? nonEmpty(entry.preview)
-          const description = nonEmpty(entry.preview)
-          summaries.push({
-            persistence: nativePersistence(entry.id),
-            cwd: entry.cwd,
-            ...(title === undefined ? {} : { title }),
-            ...(description === undefined ? {} : { description }),
-            updatedAt: entry.updatedAt,
+    return await withAppServer(
+      this.runtime,
+      {
+        executable: discovered.executable,
+        env: instanceEnvironment(instance, this.ambient.baseEnv),
+        cwd: this.ambient.cwd(),
+        warn: this.warn,
+      },
+      undefined,
+      async (server) => {
+        const summaries: HarnessSessionSummary[] = []
+        const seenIds = new Set<string>()
+        const seenCursors = new Set<string>()
+        let cursor: string | null = null
+        const limit = request.limit
+        const query = nonEmpty(request.query)
+        for (let page = 0; page < 50; page++) {
+          const raw = await server.request('thread/list', {
+            limit: limit === undefined ? 100 : Math.min(100, Math.max(1, limit - summaries.length)),
+            sortKey: 'updated_at',
+            sortDirection: 'desc',
+            ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
+            ...(query === undefined ? {} : { searchTerm: query }),
+            ...(cursor === null ? {} : { cursor }),
           })
-          if (limit !== undefined && summaries.length >= limit) return summaries
+          const response = threadListResponseSchema.parse(raw)
+          for (const entry of response.data) {
+            if (seenIds.has(entry.id)) continue
+            seenIds.add(entry.id)
+            const title = nonEmpty(entry.name) ?? nonEmpty(entry.preview)
+            const description = nonEmpty(entry.preview)
+            summaries.push({
+              persistence: nativePersistence(entry.id),
+              cwd: entry.cwd,
+              ...(title === undefined ? {} : { title }),
+              ...(description === undefined ? {} : { description }),
+              updatedAt: entry.updatedAt,
+            })
+            if (limit !== undefined && summaries.length >= limit) return summaries
+          }
+          if (response.nextCursor === null) return summaries
+          if (seenCursors.has(response.nextCursor)) {
+            throw new Error('Codex thread/list repeated a pagination cursor')
+          }
+          seenCursors.add(response.nextCursor)
+          cursor = response.nextCursor
         }
-        if (response.nextCursor === null) return summaries
-        if (seenCursors.has(response.nextCursor)) {
-          throw new Error('Codex thread/list repeated a pagination cursor')
-        }
-        seenCursors.add(response.nextCursor)
-        cursor = response.nextCursor
-      }
-      return summaries
-    })
+        return summaries
+      },
+    )
   }
 
   async readHistory(persistence: HarnessPersistence): Promise<readonly HarnessHistoryMessage[]> {
     const instance = this.instance
     const threadId = readNativeThreadId(persistence)
     const discovered = await this.discover(instance)
-    return await withAppServer(this.runtime, {
-      executable: discovered.executable,
-      env: instanceEnvironment(instance, this.ambient.baseEnv),
-      cwd: this.ambient.cwd(),
-      warn: this.warn,
-    }, undefined, async server => {
-      const rows = await readHistoryItems(server, threadId)
-      const history: HarnessHistoryMessage[] = []
-      for (const item of rows) {
-        const parsed = parseKnownItem(item)
-        if (parsed === null) continue
-        switch (parsed.type) {
-          case 'userMessage': {
-            const text = userMessageText(parsed)
-            if (text !== null) history.push({ role: 'user', content: [{ type: 'text', text }] })
-            break
+    return await withAppServer(
+      this.runtime,
+      {
+        executable: discovered.executable,
+        env: instanceEnvironment(instance, this.ambient.baseEnv),
+        cwd: this.ambient.cwd(),
+        warn: this.warn,
+      },
+      undefined,
+      async (server) => {
+        const rows = await readHistoryItems(server, threadId)
+        const history: HarnessHistoryMessage[] = []
+        for (const item of rows) {
+          const parsed = parseKnownItem(item)
+          if (parsed === null) continue
+          switch (parsed.type) {
+            case 'userMessage': {
+              const text = userMessageText(parsed)
+              if (text !== null) history.push({ role: 'user', content: [{ type: 'text', text }] })
+              break
+            }
+            case 'agentMessage': {
+              const text = agentMessageText(parsed)
+              if (text.trim().length > 0)
+                history.push({ role: 'assistant', content: [{ type: 'text', text }] })
+              break
+            }
+            default:
+              break
           }
-          case 'agentMessage': {
-            const text = agentMessageText(parsed)
-            if (text.trim().length > 0) history.push({ role: 'assistant', content: [{ type: 'text', text }] })
-            break
-          }
-          default:
-            break
         }
-      }
-      if (history.length === 0) {
-        throw new Error('Codex session ' + threadId + ' has no importable text history')
-      }
-      return history
-    })
+        if (history.length === 0) {
+          throw new Error('Codex session ' + threadId + ' has no importable text history')
+        }
+        return history
+      },
+    )
   }
 
   async archive(persistence: HarnessPersistence): Promise<void> {
     const threadId = readNativeThreadId(persistence)
     const instance = this.instance
     const discovered = await this.discover(instance)
-    await withAppServer(this.runtime, {
-      executable: discovered.executable,
-      env: instanceEnvironment(instance, this.ambient.baseEnv),
-      cwd: this.ambient.cwd(),
-      warn: this.warn,
-    }, undefined, async server => {
-      await server.request('thread/archive', { threadId })
-    })
+    await withAppServer(
+      this.runtime,
+      {
+        executable: discovered.executable,
+        env: instanceEnvironment(instance, this.ambient.baseEnv),
+        cwd: this.ambient.cwd(),
+        warn: this.warn,
+      },
+      undefined,
+      async (server) => {
+        await server.request('thread/archive', { threadId })
+      },
+    )
   }
 
   async unarchive(persistence: HarnessPersistence): Promise<void> {
     const threadId = readNativeThreadId(persistence)
     const instance = this.instance
     const discovered = await this.discover(instance)
-    await withAppServer(this.runtime, {
-      executable: discovered.executable,
-      env: instanceEnvironment(instance, this.ambient.baseEnv),
-      cwd: this.ambient.cwd(),
-      warn: this.warn,
-    }, undefined, async server => {
-      await server.request('thread/unarchive', { threadId })
-    })
+    await withAppServer(
+      this.runtime,
+      {
+        executable: discovered.executable,
+        env: instanceEnvironment(instance, this.ambient.baseEnv),
+        cwd: this.ambient.cwd(),
+        warn: this.warn,
+      },
+      undefined,
+      async (server) => {
+        await server.request('thread/unarchive', { threadId })
+      },
+    )
   }
 
   private discover(instance: CodexInstance): Promise<DiscoveredCodex> {
     const now = this.ambient.now()
-    if (this.cached !== undefined && this.cached.generation === this.generation && now < this.cached.expiresAt) {
+    if (
+      this.cached !== undefined &&
+      this.cached.generation === this.generation &&
+      now < this.cached.expiresAt
+    ) {
       return this.cached.promise
     }
     const options = {
@@ -407,9 +501,10 @@ export class CodexAdapter implements HarnessAdapter {
       env: instanceEnvironment(instance, this.ambient.baseEnv),
       home: this.ambient.home,
     }
-    const promise = this.customDiscover === undefined
-      ? discoverCodexExecutable(options)
-      : this.customDiscover(options)
+    const promise =
+      this.customDiscover === undefined
+        ? discoverCodexExecutable(options)
+        : this.customDiscover(options)
     this.cached = { expiresAt: now + DISCOVERY_CACHE_MS, generation: this.generation, promise }
     return promise
   }

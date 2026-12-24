@@ -36,7 +36,12 @@ describe('Codex translation', () => {
       data: { command: 'ls -la', cwd: '/tmp', description: null },
     })
     expect(toolResultFromItem(call, start)).toBeNull()
-    const completed = parseKnownItem({ ...start, status: 'completed', aggregatedOutput: 'ok', exitCode: 0 })
+    const completed = parseKnownItem({
+      ...start,
+      status: 'completed',
+      aggregatedOutput: 'ok',
+      exitCode: 0,
+    })
     if (completed === null) throw new Error('missing completed item')
     expect(toolResultFromItem(call, completed)).toMatchObject({
       id: 'call_1',
@@ -48,7 +53,12 @@ describe('Codex translation', () => {
     const failed = parseKnownItem({ ...start, status: 'failed', aggregatedOutput: '', exitCode: 2 })
     if (failed === null) throw new Error('missing failed item')
     expect(toolResultFromItem(call, failed)).toMatchObject({
-      outcome: { status: 'failed', output: null, error: 'Command exited with code 2', truncated: false },
+      outcome: {
+        status: 'failed',
+        output: null,
+        error: 'Command exited with code 2',
+        truncated: false,
+      },
       data: { exitCode: 2 },
     })
     const declined = parseKnownItem({ ...start, status: 'declined' })
@@ -147,7 +157,9 @@ describe('Codex translation', () => {
       error: null,
     })
     if (mcpDone === null) throw new Error('missing mcp done item')
-    expect(toolResultFromItem(mcpCall, mcpDone)).toMatchObject({ outcome: { status: 'completed', output: 'found\n[image]' } })
+    expect(toolResultFromItem(mcpCall, mcpDone)).toMatchObject({
+      outcome: { status: 'completed', output: 'found\n[image]' },
+    })
     const mcpFailed = parseKnownItem({
       id: 'call_mcp',
       type: 'mcpToolCall',
@@ -159,13 +171,26 @@ describe('Codex translation', () => {
       error: { message: 'boom' },
     })
     if (mcpFailed === null) throw new Error('missing mcp failed item')
-    expect(toolResultFromItem(mcpCall, mcpFailed)).toMatchObject({ outcome: { status: 'failed', output: null, error: 'boom' } })
+    expect(toolResultFromItem(mcpCall, mcpFailed)).toMatchObject({
+      outcome: { status: 'failed', output: null, error: 'boom' },
+    })
 
-    const searchItem = parseKnownItem({ id: 'call_search', type: 'webSearch', query: 'codex', results: null })
+    const searchItem = parseKnownItem({
+      id: 'call_search',
+      type: 'webSearch',
+      query: 'codex',
+      results: null,
+    })
     if (searchItem === null) throw new Error('missing search item')
     const searchCall = toolCallFromItem(searchItem)
     if (searchCall === null) throw new Error('missing search call')
-    expect(searchCall).toEqual({ id: 'call_search', kind: 'web_search', kindVersion: 1, name: 'webSearch', data: { query: 'codex' } })
+    expect(searchCall).toEqual({
+      id: 'call_search',
+      kind: 'web_search',
+      kindVersion: 1,
+      name: 'webSearch',
+      data: { query: 'codex' },
+    })
     const searchDone = parseKnownItem({
       id: 'call_search',
       type: 'webSearch',
@@ -173,8 +198,15 @@ describe('Codex translation', () => {
       results: [{ title: 'x' }],
     })
     if (searchDone === null) throw new Error('missing search done item')
-    expect(toolResultFromItem(searchCall, searchDone)).toMatchObject({ outcome: { status: 'completed', output: '[{"title":"x"}]' } })
-    const emptySearch = parseKnownItem({ id: 'call_empty_search', type: 'webSearch', query: '', results: null })
+    expect(toolResultFromItem(searchCall, searchDone)).toMatchObject({
+      outcome: { status: 'completed', output: '[{"title":"x"}]' },
+    })
+    const emptySearch = parseKnownItem({
+      id: 'call_empty_search',
+      type: 'webSearch',
+      query: '',
+      results: null,
+    })
     if (emptySearch === null) throw new Error('missing empty search item')
     expect(toolCallFromItem(emptySearch)).toBeNull()
     const moved = parseKnownItem({
@@ -214,12 +246,29 @@ describe('Codex translation', () => {
     expect(translateTurnEnd(parseTurnFromCompleted('inProgress'))).toBeNull()
     expect(translateTurnEnd(parseTurnFromCompleted('completed'))).toEqual({ reason: 'completed' })
     expect(translateTurnEnd(parseTurnFromCompleted('interrupted'))).toEqual({ reason: 'aborted' })
-    expect(translateTurnEnd(parseTurnFromCompleted('failed', { message: 'rate limited', codexErrorInfo: 'rateLimitExceeded' })))
-      .toEqual({ reason: 'error', error: { message: 'rate limited', code: 'rateLimitExceeded' } })
-    expect(translateTurnEnd(parseTurnFromCompleted('failed', { message: '', codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 500 } } })))
-      .toEqual({ reason: 'error', error: { message: 'Codex turn failed', code: 'httpConnectionFailed' } })
-    expect(translateTurnEnd(parseTurnFromCompleted('failed', null)))
-      .toEqual({ reason: 'error', error: { message: 'Codex turn failed', code: null } })
+    expect(
+      translateTurnEnd(
+        parseTurnFromCompleted('failed', {
+          message: 'rate limited',
+          codexErrorInfo: 'rateLimitExceeded',
+        }),
+      ),
+    ).toEqual({ reason: 'error', error: { message: 'rate limited', code: 'rateLimitExceeded' } })
+    expect(
+      translateTurnEnd(
+        parseTurnFromCompleted('failed', {
+          message: '',
+          codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 500 } },
+        }),
+      ),
+    ).toEqual({
+      reason: 'error',
+      error: { message: 'Codex turn failed', code: 'httpConnectionFailed' },
+    })
+    expect(translateTurnEnd(parseTurnFromCompleted('failed', null))).toEqual({
+      reason: 'error',
+      error: { message: 'Codex turn failed', code: null },
+    })
 
     const usage = parseTokenUsage({
       totalTokens: 100,
@@ -238,14 +287,16 @@ describe('Codex translation', () => {
       reasoningTokens: 5,
     })
     expect(hubUsage(usage)).toEqual(usage)
-    expect(addUsage(usage, {
-      inputTokens: 1,
-      outputTokens: 2,
-      totalTokens: 3,
-      cacheReadTokens: 4,
-      cacheWriteTokens: 6,
-      reasoningTokens: 5,
-    })).toEqual({
+    expect(
+      addUsage(usage, {
+        inputTokens: 1,
+        outputTokens: 2,
+        totalTokens: 3,
+        cacheReadTokens: 4,
+        cacheWriteTokens: 6,
+        reasoningTokens: 5,
+      }),
+    ).toEqual({
       inputTokens: 61,
       outputTokens: 42,
       totalTokens: 103,
@@ -253,36 +304,71 @@ describe('Codex translation', () => {
       cacheWriteTokens: 8,
       reasoningTokens: 10,
     })
-    expect(addUsage(null, { inputTokens: 1, outputTokens: 2, totalTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 }))
-      .toEqual({ inputTokens: 1, outputTokens: 2, totalTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 })
+    expect(
+      addUsage(null, {
+        inputTokens: 1,
+        outputTokens: 2,
+        totalTokens: 3,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+      }),
+    ).toEqual({
+      inputTokens: 1,
+      outputTokens: 2,
+      totalTokens: 3,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+    })
   })
 
   it('extracts message and reasoning text and builds tool-call blocks', () => {
-    expect(agentMessageText({ type: 'agentMessage', id: 'm1', text: 'hi', phase: 'final_answer' })).toBe('hi')
-    expect(reasoningText({ type: 'reasoning', id: 'r1', summary: ['s1', 's2'], content: ['raw'] })).toBe('s1\ns2')
-    expect(reasoningText({ type: 'reasoning', id: 'r2', summary: [], content: ['raw'] })).toBe('raw')
-    expect(userMessageText({
-      type: 'userMessage',
-      id: 'u1',
-      content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }],
-    })).toBe('a\nb')
+    expect(
+      agentMessageText({ type: 'agentMessage', id: 'm1', text: 'hi', phase: 'final_answer' }),
+    ).toBe('hi')
+    expect(
+      reasoningText({ type: 'reasoning', id: 'r1', summary: ['s1', 's2'], content: ['raw'] }),
+    ).toBe('s1\ns2')
+    expect(reasoningText({ type: 'reasoning', id: 'r2', summary: [], content: ['raw'] })).toBe(
+      'raw',
+    )
+    expect(
+      userMessageText({
+        type: 'userMessage',
+        id: 'u1',
+        content: [
+          { type: 'text', text: 'a' },
+          { type: 'text', text: 'b' },
+        ],
+      }),
+    ).toBe('a\nb')
     expect(toolCallBlockOf('call_1', 'smoke_echo', '{}')).toEqual({
       type: 'tool-call',
       id: 'call_1',
       name: 'smoke_echo',
       arguments: '{}',
     })
-    const call = toolCallFromItem(parseKnownItem({
-      id: 'call_1',
-      type: 'commandExecution',
-      command: 'ls',
-      cwd: '',
-      status: 'inProgress',
-      aggregatedOutput: null,
-      exitCode: null,
-    })!)
-    expect(call === null ? null : externalToolResultFor(call, { status: 'completed', output: '', error: null, truncated: false }, 3))
-      .toMatchObject({ data: { exitCode: 3 } })
+    const call = toolCallFromItem(
+      parseKnownItem({
+        id: 'call_1',
+        type: 'commandExecution',
+        command: 'ls',
+        cwd: '',
+        status: 'inProgress',
+        aggregatedOutput: null,
+        exitCode: null,
+      })!,
+    )
+    expect(
+      call === null
+        ? null
+        : externalToolResultFor(
+            call,
+            { status: 'completed', output: '', error: null, truncated: false },
+            3,
+          ),
+    ).toMatchObject({ data: { exitCode: 3 } })
   })
 })
 

@@ -2,7 +2,7 @@ import { defineConfig } from 'tsdown'
 
 const PACKAGE_NAME = '@plusls/dsh-agent-codex'
 
-// Host adapter、MCP 桥与浏览器设置页分别打包；DSH 与 React 保持外部引用。
+// Host adapter、MCP 桥与浏览器设置页分别打包；DSH、Hub、zod 与 React 保持外部引用。
 export default defineConfig([
   {
     entry: ['src/index.ts', 'src/mcp-bridge.ts'],
@@ -15,7 +15,7 @@ export default defineConfig([
     fixedExtension: false,
     clean: true,
     deps: {
-      neverBundle: [/^@deepseek-ai\//, /^@plusls\/dsh-agent-hub$/],
+      neverBundle: [/^@deepseek-ai\//, /^@plusls\/dsh-agent-hub$/, /^zod(?:\/|$)/],
     },
   },
   {
@@ -34,7 +34,10 @@ export default defineConfig([
     outputOptions: {
       entryFileNames: 'client.js',
       intro: 'var module = { exports: {} }; var exports = module.exports;',
-      banner: () => 'window.__ModuleLoader__.load({ id: ' + JSON.stringify(PACKAGE_NAME) + ', factory: (require) => {',
+      banner: () =>
+        'window.__ModuleLoader__.load({ id: ' +
+        JSON.stringify(PACKAGE_NAME) +
+        ', factory: (require) => {',
       footer: 'return module.exports; } });',
     },
   },

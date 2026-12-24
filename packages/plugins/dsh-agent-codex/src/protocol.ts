@@ -6,9 +6,22 @@ const nonEmptyString = z.string().min(1)
 const jsonValueSchema = z.json()
 
 /** 可选且可为 null 的字符串，统一归一为 string | null；null 表示 Codex 未提供该字段。 */
-const optionalNullableString = z.string().nullable().optional().transform(value => value ?? null)
-const optionalNullableNonEmptyString = z.string().min(1).nullable().optional().transform(value => value ?? null)
-const optionalNullableBoolean = z.boolean().nullable().optional().transform(value => value ?? null)
+const optionalNullableString = z
+  .string()
+  .nullable()
+  .optional()
+  .transform((value) => value ?? null)
+const optionalNullableNonEmptyString = z
+  .string()
+  .min(1)
+  .nullable()
+  .optional()
+  .transform((value) => value ?? null)
+const optionalNullableBoolean = z
+  .boolean()
+  .nullable()
+  .optional()
+  .transform((value) => value ?? null)
 
 export type JsonValue = z.infer<typeof jsonValueSchema>
 
@@ -24,50 +37,58 @@ const jsonRpcErrorSchema = z.strictObject({
 })
 export type JsonRpcError = z.infer<typeof jsonRpcErrorSchema>
 
-const jsonRpcRequestSchema = z.strictObject({
-  jsonrpc: jsonRpcVersionSchema.optional(),
-  id: jsonRpcIdSchema,
-  method: nonEmptyString,
-  params: z.unknown().optional(),
-  trace: z.unknown().optional(),
-}).transform(message => ({
-  kind: 'request' as const,
-  id: message.id,
-  method: message.method,
-  params: message.params,
-}))
+const jsonRpcRequestSchema = z
+  .strictObject({
+    jsonrpc: jsonRpcVersionSchema.optional(),
+    id: jsonRpcIdSchema,
+    method: nonEmptyString,
+    params: z.unknown().optional(),
+    trace: z.unknown().optional(),
+  })
+  .transform((message) => ({
+    kind: 'request' as const,
+    id: message.id,
+    method: message.method,
+    params: message.params,
+  }))
 
-const jsonRpcNotificationSchema = z.strictObject({
-  jsonrpc: jsonRpcVersionSchema.optional(),
-  method: nonEmptyString,
-  params: z.unknown().optional(),
-  /** Codex 0.170 的 ServerNotificationEnvelope 会附带发出时间（毫秒时间戳）。 */
-  emittedAtMs: z.number().int().nonnegative().optional(),
-}).transform(message => ({
-  kind: 'notification' as const,
-  method: message.method,
-  params: message.params,
-}))
+const jsonRpcNotificationSchema = z
+  .strictObject({
+    jsonrpc: jsonRpcVersionSchema.optional(),
+    method: nonEmptyString,
+    params: z.unknown().optional(),
+    /** Codex 0.170 的 ServerNotificationEnvelope 会附带发出时间（毫秒时间戳）。 */
+    emittedAtMs: z.number().int().nonnegative().optional(),
+  })
+  .transform((message) => ({
+    kind: 'notification' as const,
+    method: message.method,
+    params: message.params,
+  }))
 
-const jsonRpcSuccessResponseSchema = z.strictObject({
-  jsonrpc: jsonRpcVersionSchema.optional(),
-  id: jsonRpcIdSchema,
-  result: jsonValueSchema,
-}).transform(message => ({
-  kind: 'success' as const,
-  id: message.id,
-  result: message.result,
-}))
+const jsonRpcSuccessResponseSchema = z
+  .strictObject({
+    jsonrpc: jsonRpcVersionSchema.optional(),
+    id: jsonRpcIdSchema,
+    result: jsonValueSchema,
+  })
+  .transform((message) => ({
+    kind: 'success' as const,
+    id: message.id,
+    result: message.result,
+  }))
 
-const jsonRpcErrorResponseSchema = z.strictObject({
-  jsonrpc: jsonRpcVersionSchema.optional(),
-  id: jsonRpcIdSchema,
-  error: jsonRpcErrorSchema,
-}).transform(message => ({
-  kind: 'error' as const,
-  id: message.id,
-  error: message.error,
-}))
+const jsonRpcErrorResponseSchema = z
+  .strictObject({
+    jsonrpc: jsonRpcVersionSchema.optional(),
+    id: jsonRpcIdSchema,
+    error: jsonRpcErrorSchema,
+  })
+  .transform((message) => ({
+    kind: 'error' as const,
+    id: message.id,
+    error: message.error,
+  }))
 
 export const jsonRpcMessageSchema = z.union([
   jsonRpcRequestSchema,
@@ -86,36 +107,38 @@ export const reasoningEffortOptionSchema = z.object({
 })
 export type ReasoningEffortOption = z.infer<typeof reasoningEffortOptionSchema>
 
-export const codexModelEntrySchema = z.object({
-  id: nonEmptyString,
-  displayName: nonEmptyString,
-  description: z.string(),
-  hidden: z.boolean(),
-  isDefault: z.boolean(),
-  supportedReasoningEfforts: z.array(reasoningEffortOptionSchema),
-  defaultReasoningEffort: nonEmptyString,
-}).superRefine((model, context) => {
-  const efforts = model.supportedReasoningEfforts.map(option => option.reasoningEffort)
-  const seenEfforts = new Set<string>()
-  for (const [index, effort] of efforts.entries()) {
-    if (seenEfforts.has(effort)) {
+export const codexModelEntrySchema = z
+  .object({
+    id: nonEmptyString,
+    displayName: nonEmptyString,
+    description: z.string(),
+    hidden: z.boolean(),
+    isDefault: z.boolean(),
+    supportedReasoningEfforts: z.array(reasoningEffortOptionSchema),
+    defaultReasoningEffort: nonEmptyString,
+  })
+  .superRefine((model, context) => {
+    const efforts = model.supportedReasoningEfforts.map((option) => option.reasoningEffort)
+    const seenEfforts = new Set<string>()
+    for (const [index, effort] of efforts.entries()) {
+      if (seenEfforts.has(effort)) {
+        context.addIssue({
+          code: 'custom',
+          path: ['supportedReasoningEfforts', index, 'reasoningEffort'],
+          message: 'supportedReasoningEfforts must not contain duplicates',
+        })
+      }
+      seenEfforts.add(effort)
+    }
+    if (model.supportedReasoningEfforts.length === 0) return
+    if (!efforts.includes(model.defaultReasoningEffort)) {
       context.addIssue({
         code: 'custom',
-        path: ['supportedReasoningEfforts', index, 'reasoningEffort'],
-        message: 'supportedReasoningEfforts must not contain duplicates',
+        path: ['defaultReasoningEffort'],
+        message: 'defaultReasoningEffort must be one of supportedReasoningEfforts',
       })
     }
-    seenEfforts.add(effort)
-  }
-  if (model.supportedReasoningEfforts.length === 0) return
-  if (!efforts.includes(model.defaultReasoningEffort)) {
-    context.addIssue({
-      code: 'custom',
-      path: ['defaultReasoningEffort'],
-      message: 'defaultReasoningEffort must be one of supportedReasoningEfforts',
-    })
-  }
-})
+  })
 export type CodexModelEntry = z.infer<typeof codexModelEntrySchema>
 
 export const modelListResponseSchema = z.object({
@@ -220,20 +243,25 @@ const fileChangeItemSchema = z.object({
 export type FileChangeItem = z.infer<typeof fileChangeItemSchema>
 
 const mcpToolCallStatusSchema = z.enum(['inProgress', 'completed', 'failed'])
-const mcpContentBlockSchema = z.object({
-  type: z.string(),
-  text: z.string().optional(),
-}).transform((block): McpContentBlock =>
-  block.type === 'text' && block.text !== undefined
-    ? { kind: 'text', text: block.text }
-    : { kind: 'other', type: block.type })
+const mcpContentBlockSchema = z
+  .object({
+    type: z.string(),
+    text: z.string().optional(),
+  })
+  .transform((block): McpContentBlock =>
+    block.type === 'text' && block.text !== undefined
+      ? { kind: 'text', text: block.text }
+      : { kind: 'other', type: block.type },
+  )
 export type McpContentBlock =
   | { readonly kind: 'text'; readonly text: string }
   | { readonly kind: 'other'; readonly type: string }
 
-const mcpToolCallResultSchema = z.object({
-  content: z.array(mcpContentBlockSchema),
-}).transform(result => ({ content: result.content }))
+const mcpToolCallResultSchema = z
+  .object({
+    content: z.array(mcpContentBlockSchema),
+  })
+  .transform((result) => ({ content: result.content }))
 export type McpToolCallResult = z.infer<typeof mcpToolCallResultSchema>
 
 const mcpToolCallItemSchema = z.object({
@@ -258,21 +286,26 @@ const webSearchItemSchema = z.object({
 export type WebSearchItem = z.infer<typeof webSearchItemSchema>
 
 const dynamicToolCallStatusSchema = z.enum(['inProgress', 'completed', 'failed'])
-const dynamicToolContentItemSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('inputText'), text: z.string() }),
-  z.object({ type: z.literal('inputImage'), imageUrl: z.string() }),
-  z.object({ type: z.literal('inputAudio'), audioUrl: z.string() }),
-]).transform((entry): string => {
-  switch (entry.type) {
-    case 'inputText': return entry.text
-    case 'inputImage': return '[image]'
-    case 'inputAudio': return '[audio]'
-    default: {
-      const exhaustive: never = entry
-      throw new TypeError('unexpected dynamic tool content item ' + JSON.stringify(exhaustive))
+const dynamicToolContentItemSchema = z
+  .discriminatedUnion('type', [
+    z.object({ type: z.literal('inputText'), text: z.string() }),
+    z.object({ type: z.literal('inputImage'), imageUrl: z.string() }),
+    z.object({ type: z.literal('inputAudio'), audioUrl: z.string() }),
+  ])
+  .transform((entry): string => {
+    switch (entry.type) {
+      case 'inputText':
+        return entry.text
+      case 'inputImage':
+        return '[image]'
+      case 'inputAudio':
+        return '[audio]'
+      default: {
+        const exhaustive: never = entry
+        throw new TypeError('unexpected dynamic tool content item ' + JSON.stringify(exhaustive))
+      }
     }
-  }
-})
+  })
 
 const dynamicToolCallItemSchema = z.object({
   type: z.literal('dynamicToolCall'),
@@ -285,8 +318,6 @@ const dynamicToolCallItemSchema = z.object({
   success: optionalNullableBoolean,
 })
 export type DynamicToolCallItem = z.infer<typeof dynamicToolCallItemSchema>
-
-
 
 export type CodexThreadItem =
   | UserMessageItem
@@ -306,23 +337,34 @@ export type CodexThreadItem =
 export function parseKnownItem(raw: unknown): CodexThreadItem | null {
   const envelope = z.object({ type: z.string() }).parse(raw)
   switch (envelope.type) {
-    case 'userMessage': return userMessageItemSchema.parse(raw)
-    case 'agentMessage': return agentMessageItemSchema.parse(raw)
-    case 'plan': return planItemSchema.parse(raw)
-    case 'reasoning': return reasoningItemSchema.parse(raw)
-    case 'commandExecution': return commandExecutionItemSchema.parse(raw)
-    case 'fileChange': return fileChangeItemSchema.parse(raw)
-    case 'mcpToolCall': return mcpToolCallItemSchema.parse(raw)
-    case 'webSearch': return webSearchItemSchema.parse(raw)
-    case 'dynamicToolCall': return dynamicToolCallItemSchema.parse(raw)
-    default: return null
+    case 'userMessage':
+      return userMessageItemSchema.parse(raw)
+    case 'agentMessage':
+      return agentMessageItemSchema.parse(raw)
+    case 'plan':
+      return planItemSchema.parse(raw)
+    case 'reasoning':
+      return reasoningItemSchema.parse(raw)
+    case 'commandExecution':
+      return commandExecutionItemSchema.parse(raw)
+    case 'fileChange':
+      return fileChangeItemSchema.parse(raw)
+    case 'mcpToolCall':
+      return mcpToolCallItemSchema.parse(raw)
+    case 'webSearch':
+      return webSearchItemSchema.parse(raw)
+    case 'dynamicToolCall':
+      return dynamicToolCallItemSchema.parse(raw)
+    default:
+      return null
   }
 }
 
 // ---------------------------------------------------------------------------
 // Turn / 通知参数
 
-const codexErrorCodeSchema = z.union([nonEmptyString, z.record(z.string(), jsonValueSchema)])
+const codexErrorCodeSchema = z
+  .union([nonEmptyString, z.record(z.string(), jsonValueSchema)])
   .nullable()
   .transform((raw): string | null => {
     if (raw === null) return null
@@ -330,20 +372,34 @@ const codexErrorCodeSchema = z.union([nonEmptyString, z.record(z.string(), jsonV
     return Object.keys(raw)[0] ?? null
   })
 
-const turnErrorSchema = z.object({
-  message: z.string(),
-  codexErrorInfo: codexErrorCodeSchema,
-}).transform(raw => ({
-  message: raw.message,
-  /** null 表示 Codex 未提供错误类别。 */
-  code: raw.codexErrorInfo,
-}))
+const turnErrorSchema = z
+  .object({
+    message: z.string(),
+    codexErrorInfo: codexErrorCodeSchema,
+  })
+  .transform((raw) => ({
+    message: raw.message,
+    /** null 表示 Codex 未提供错误类别。 */
+    code: raw.codexErrorInfo,
+  }))
 export type TurnError = z.infer<typeof turnErrorSchema>
 
 const turnCompletedSchema = z.discriminatedUnion('status', [
-  z.object({ id: nonEmptyString, status: z.literal('inProgress'), error: turnErrorSchema.nullable() }),
-  z.object({ id: nonEmptyString, status: z.literal('completed'), error: turnErrorSchema.nullable() }),
-  z.object({ id: nonEmptyString, status: z.literal('interrupted'), error: turnErrorSchema.nullable() }),
+  z.object({
+    id: nonEmptyString,
+    status: z.literal('inProgress'),
+    error: turnErrorSchema.nullable(),
+  }),
+  z.object({
+    id: nonEmptyString,
+    status: z.literal('completed'),
+    error: turnErrorSchema.nullable(),
+  }),
+  z.object({
+    id: nonEmptyString,
+    status: z.literal('interrupted'),
+    error: turnErrorSchema.nullable(),
+  }),
   z.object({ id: nonEmptyString, status: z.literal('failed'), error: turnErrorSchema.nullable() }),
 ])
 export type TurnCompleted = z.infer<typeof turnCompletedSchema>
@@ -359,7 +415,9 @@ export const mcpServerStatusUpdatedNotificationSchema = z.object({
   error: z.string().nullable(),
   failureReason: z.enum(['reauthenticationRequired']).nullable(),
 })
-export type McpServerStatusUpdatedNotification = z.infer<typeof mcpServerStatusUpdatedNotificationSchema>
+export type McpServerStatusUpdatedNotification = z.infer<
+  typeof mcpServerStatusUpdatedNotificationSchema
+>
 
 export const turnStartedNotificationSchema = z.object({
   threadId: nonEmptyString,
@@ -395,7 +453,9 @@ export const reasoningSummaryDeltaNotificationSchema = z.object({
   delta: z.string(),
   summaryIndex: z.number().int().nonnegative(),
 })
-export type ReasoningSummaryDeltaNotification = z.infer<typeof reasoningSummaryDeltaNotificationSchema>
+export type ReasoningSummaryDeltaNotification = z.infer<
+  typeof reasoningSummaryDeltaNotificationSchema
+>
 
 export const reasoningTextDeltaNotificationSchema = z.object({
   threadId: nonEmptyString,
@@ -419,7 +479,9 @@ export const threadSettingsUpdatedNotificationSchema = z.object({
     cwd: nonEmptyString,
   }),
 })
-export type ThreadSettingsUpdatedNotification = z.infer<typeof threadSettingsUpdatedNotificationSchema>
+export type ThreadSettingsUpdatedNotification = z.infer<
+  typeof threadSettingsUpdatedNotificationSchema
+>
 
 // ---------------------------------------------------------------------------
 // 请求响应与分页查询
@@ -457,10 +519,15 @@ const threadSummarySchema = z.object({
   cwd: nonEmptyString,
   name: z.string().nullable(),
   preview: z.string(),
-  updatedAt: z.number().int().nonnegative().refine(
-    seconds => Number.isFinite(new Date(seconds * 1000).getTime()),
-    'updatedAt is outside the valid Date range',
-  ).transform(seconds => new Date(seconds * 1000).toISOString()),
+  updatedAt: z
+    .number()
+    .int()
+    .nonnegative()
+    .refine(
+      (seconds) => Number.isFinite(new Date(seconds * 1000).getTime()),
+      'updatedAt is outside the valid Date range',
+    )
+    .transform((seconds) => new Date(seconds * 1000).toISOString()),
 })
 export const threadListResponseSchema = z.object({
   data: z.array(threadSummarySchema),
@@ -518,11 +585,15 @@ const commandDecisionSchema = z.union([
 export type CommandExecutionDecision = z.infer<typeof commandDecisionSchema>
 export type CommandExecutionApprovalDecision = CommandExecutionDecision
 
-const availableDecisionsSchema = z.array(commandDecisionSchema).nullable().optional().transform(
-  (value): AvailableDecisions => value === undefined || value === null
-    ? { kind: 'unrestricted' }
-    : { kind: 'restricted', decisions: value },
-)
+const availableDecisionsSchema = z
+  .array(commandDecisionSchema)
+  .nullable()
+  .optional()
+  .transform((value): AvailableDecisions =>
+    value === undefined || value === null
+      ? { kind: 'unrestricted' }
+      : { kind: 'restricted', decisions: value },
+  )
 export type AvailableDecisions =
   | { readonly kind: 'unrestricted' }
   | { readonly kind: 'restricted'; readonly decisions: readonly CommandExecutionDecision[] }
@@ -552,8 +623,18 @@ const fileSystemSandboxEntrySchema = z.strictObject({
 const additionalFileSystemPermissionsSchema = z.strictObject({
   read: z.array(z.string()).nullable(),
   write: z.array(z.string()).nullable(),
-  globScanMaxDepth: z.number().int().positive().nullable().optional().transform(value => value ?? null),
-  entries: z.array(fileSystemSandboxEntrySchema).nullable().optional().transform(value => value ?? null),
+  globScanMaxDepth: z
+    .number()
+    .int()
+    .positive()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
+  entries: z
+    .array(fileSystemSandboxEntrySchema)
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
 })
 export type AdditionalFileSystemPermissions = z.infer<typeof additionalFileSystemPermissionsSchema>
 
@@ -572,16 +653,35 @@ export const commandExecutionApprovalParamsSchema = z.object({
   itemId: nonEmptyString,
   startedAtMs: z.number().finite().nonnegative(),
   reason: optionalNullableString,
-  networkApprovalContext: z.strictObject({
-    host: nonEmptyString,
-    protocol: networkApprovalProtocolSchema,
-  }).nullable().optional().transform(value => value ?? null),
+  networkApprovalContext: z
+    .strictObject({
+      host: nonEmptyString,
+      protocol: networkApprovalProtocolSchema,
+    })
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
   command: optionalNullableNonEmptyString,
   cwd: optionalNullableString,
-  commandActions: z.array(jsonValueSchema).nullable().optional().transform(value => value ?? null),
-  additionalPermissions: additionalPermissionProfileSchema.nullable().optional().transform(value => value ?? null),
-  proposedExecpolicyAmendment: z.array(z.string()).nullable().optional().transform(value => value ?? null),
-  proposedNetworkPolicyAmendments: z.array(networkAmendmentSchema).nullable().optional().transform(value => value ?? null),
+  commandActions: z
+    .array(jsonValueSchema)
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
+  additionalPermissions: additionalPermissionProfileSchema
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
+  proposedExecpolicyAmendment: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
+  proposedNetworkPolicyAmendments: z
+    .array(networkAmendmentSchema)
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
   availableDecisions: availableDecisionsSchema,
 })
 export type CommandExecutionApprovalParams = z.infer<typeof commandExecutionApprovalParamsSchema>
@@ -614,29 +714,35 @@ export const permissionsApprovalParamsSchema = z.object({
 })
 export type PermissionsApprovalParams = z.infer<typeof permissionsApprovalParamsSchema>
 
-const questionOptionSchema = z.object({
-  label: nonEmptyString,
-  description: z.string(),
-}).transform(option => option.description.length === 0
-  ? { label: option.label, description: null }
-  : { label: option.label, description: option.description })
+const questionOptionSchema = z
+  .object({
+    label: nonEmptyString,
+    description: z.string(),
+  })
+  .transform((option) =>
+    option.description.length === 0
+      ? { label: option.label, description: null }
+      : { label: option.label, description: option.description },
+  )
 export type UserInputQuestionOption = z.infer<typeof questionOptionSchema>
 
-const userInputQuestionSchema = z.object({
-  id: nonEmptyString,
-  header: z.string(),
-  question: nonEmptyString,
-  isOther: z.boolean(),
-  isSecret: z.boolean(),
-  options: z.array(questionOptionSchema).nullable(),
-}).transform(question => ({
-  id: question.id,
-  header: question.header.length === 0 ? null : question.header,
-  question: question.question,
-  isOther: question.isOther,
-  isSecret: question.isSecret,
-  options: question.options,
-}))
+const userInputQuestionSchema = z
+  .object({
+    id: nonEmptyString,
+    header: z.string(),
+    question: nonEmptyString,
+    isOther: z.boolean(),
+    isSecret: z.boolean(),
+    options: z.array(questionOptionSchema).nullable(),
+  })
+  .transform((question) => ({
+    id: question.id,
+    header: question.header.length === 0 ? null : question.header,
+    question: question.question,
+    isOther: question.isOther,
+    isSecret: question.isSecret,
+    options: question.options,
+  }))
 export type UserInputQuestion = z.infer<typeof userInputQuestionSchema>
 
 export const userInputRequestParamsSchema = z.object({
@@ -645,15 +751,22 @@ export const userInputRequestParamsSchema = z.object({
   itemId: nonEmptyString,
   isBlocking: z.boolean(),
   autoResolutionMs: z.number().nullable(),
-  questions: z.array(userInputQuestionSchema).min(1).superRefine((questions, context) => {
-    const seen = new Set<string>()
-    for (const [index, question] of questions.entries()) {
-      if (seen.has(question.id)) {
-        context.addIssue({ code: 'custom', path: [index, 'id'], message: 'question ids must be unique' })
+  questions: z
+    .array(userInputQuestionSchema)
+    .min(1)
+    .superRefine((questions, context) => {
+      const seen = new Set<string>()
+      for (const [index, question] of questions.entries()) {
+        if (seen.has(question.id)) {
+          context.addIssue({
+            code: 'custom',
+            path: [index, 'id'],
+            message: 'question ids must be unique',
+          })
+        }
+        seen.add(question.id)
       }
-      seen.add(question.id)
-    }
-  }),
+    }),
 })
 export type UserInputRequestParams = z.infer<typeof userInputRequestParamsSchema>
 
@@ -668,9 +781,11 @@ type FormOption = {
   readonly value: string
 }
 
-function uniqueOptions(options: readonly { readonly label: string; readonly value: string }[]): FormOption[] {
+function uniqueOptions(
+  options: readonly { readonly label: string; readonly value: string }[],
+): FormOption[] {
   const used = new Set<string>()
-  return options.map(option => {
+  return options.map((option) => {
     let label = option.label
     let suffix = 2
     while (used.has(label)) {
@@ -682,8 +797,14 @@ function uniqueOptions(options: readonly { readonly label: string; readonly valu
   })
 }
 
-const titleField = z.string().optional().transform(value => (value === undefined || value.length === 0 ? null : value))
-const descriptionField = z.string().optional().transform(value => (value === undefined || value.length === 0 ? null : value))
+const titleField = z
+  .string()
+  .optional()
+  .transform((value) => (value === undefined || value.length === 0 ? null : value))
+const descriptionField = z
+  .string()
+  .optional()
+  .transform((value) => (value === undefined || value.length === 0 ? null : value))
 const mcpStringFormatSchema = z.enum(['email', 'uri', 'date', 'date-time'])
 export type McpStringFormat = z.infer<typeof mcpStringFormatSchema>
 
@@ -696,109 +817,138 @@ const untitledEnumItemsSchema = z.strictObject({
 })
 const arrayEnumItemsSchema = z.union([titledEnumItemsSchema, untitledEnumItemsSchema])
 
-const multiSelectEnumSchema = z.strictObject({
-  type: z.literal('array'),
-  title: titleField,
-  description: descriptionField,
-  minItems: z.number().int().nonnegative().optional(),
-  maxItems: z.number().int().nonnegative().optional(),
-  items: arrayEnumItemsSchema,
-  default: z.array(z.string()).optional(),
-}).refine(
-  field => field.minItems === undefined || field.maxItems === undefined || field.minItems <= field.maxItems,
-  { message: 'minItems must not exceed maxItems', path: ['minItems'] },
-).transform((field): McpFormFieldSchema => {
-  const options = 'anyOf' in field.items
-    ? uniqueOptions(field.items.anyOf.map(option => ({ label: option.title, value: option.const })))
-    : uniqueOptions(field.items.enum.map(value => ({ label: value, value })))
-  return {
-    kind: 'multi-enum',
+const multiSelectEnumSchema = z
+  .strictObject({
+    type: z.literal('array'),
+    title: titleField,
+    description: descriptionField,
+    minItems: z.number().int().nonnegative().optional(),
+    maxItems: z.number().int().nonnegative().optional(),
+    items: arrayEnumItemsSchema,
+    default: z.array(z.string()).optional(),
+  })
+  .refine(
+    (field) =>
+      field.minItems === undefined ||
+      field.maxItems === undefined ||
+      field.minItems <= field.maxItems,
+    { message: 'minItems must not exceed maxItems', path: ['minItems'] },
+  )
+  .transform((field): McpFormFieldSchema => {
+    const options =
+      'anyOf' in field.items
+        ? uniqueOptions(
+            field.items.anyOf.map((option) => ({ label: option.title, value: option.const })),
+          )
+        : uniqueOptions(field.items.enum.map((value) => ({ label: value, value })))
+    return {
+      kind: 'multi-enum',
+      title: field.title,
+      description: field.description,
+      options,
+      minItems: field.minItems ?? null,
+      maxItems: field.maxItems ?? null,
+    }
+  })
+
+const singleSelectOneOfSchema = z
+  .strictObject({
+    type: z.literal('string'),
+    title: titleField,
+    description: descriptionField,
+    oneOf: z.array(constOptionSchema).min(1),
+    default: z.string().optional(),
+  })
+  .transform((field): McpFormFieldSchema => ({
+    kind: 'single-enum',
     title: field.title,
     description: field.description,
-    options,
-    minItems: field.minItems ?? null,
-    maxItems: field.maxItems ?? null,
-  }
-})
+    options: uniqueOptions(
+      field.oneOf.map((option) => ({ label: option.title, value: option.const })),
+    ),
+  }))
 
-const singleSelectOneOfSchema = z.strictObject({
-  type: z.literal('string'),
-  title: titleField,
-  description: descriptionField,
-  oneOf: z.array(constOptionSchema).min(1),
-  default: z.string().optional(),
-}).transform((field): McpFormFieldSchema => ({
-  kind: 'single-enum',
-  title: field.title,
-  description: field.description,
-  options: uniqueOptions(field.oneOf.map(option => ({ label: option.title, value: option.const }))),
-}))
+const singleSelectEnumSchema = z
+  .strictObject({
+    type: z.literal('string'),
+    title: titleField,
+    description: descriptionField,
+    enum: z.array(nonEmptyString).min(1),
+    enumNames: z.array(z.string()).optional(),
+    default: z.string().optional(),
+  })
+  .transform((field): McpFormFieldSchema => ({
+    kind: 'single-enum',
+    title: field.title,
+    description: field.description,
+    options: uniqueOptions(
+      field.enum.map((value, index) => {
+        const name = field.enumNames?.[index]
+        return { label: name === undefined || name.length === 0 ? value : name, value }
+      }),
+    ),
+  }))
 
-const singleSelectEnumSchema = z.strictObject({
-  type: z.literal('string'),
-  title: titleField,
-  description: descriptionField,
-  enum: z.array(nonEmptyString).min(1),
-  enumNames: z.array(z.string()).optional(),
-  default: z.string().optional(),
-}).transform((field): McpFormFieldSchema => ({
-  kind: 'single-enum',
-  title: field.title,
-  description: field.description,
-  options: uniqueOptions(field.enum.map((value, index) => {
-    const name = field.enumNames?.[index]
-    return { label: name === undefined || name.length === 0 ? value : name, value }
-  })),
-}))
+const plainStringSchema = z
+  .strictObject({
+    type: z.literal('string'),
+    title: titleField,
+    description: descriptionField,
+    minLength: z.number().int().nonnegative().optional(),
+    maxLength: z.number().int().nonnegative().optional(),
+    format: mcpStringFormatSchema.optional(),
+    default: z.string().optional(),
+  })
+  .refine(
+    (field) =>
+      field.minLength === undefined ||
+      field.maxLength === undefined ||
+      field.minLength <= field.maxLength,
+    { message: 'minLength must not exceed maxLength', path: ['minLength'] },
+  )
+  .transform((field): McpFormFieldSchema => ({
+    kind: 'string',
+    title: field.title,
+    description: field.description,
+    minLength: field.minLength ?? null,
+    maxLength: field.maxLength ?? null,
+    format: field.format ?? null,
+  }))
 
-const plainStringSchema = z.strictObject({
-  type: z.literal('string'),
-  title: titleField,
-  description: descriptionField,
-  minLength: z.number().int().nonnegative().optional(),
-  maxLength: z.number().int().nonnegative().optional(),
-  format: mcpStringFormatSchema.optional(),
-  default: z.string().optional(),
-}).refine(
-  field => field.minLength === undefined || field.maxLength === undefined || field.minLength <= field.maxLength,
-  { message: 'minLength must not exceed maxLength', path: ['minLength'] },
-).transform((field): McpFormFieldSchema => ({
-  kind: 'string',
-  title: field.title,
-  description: field.description,
-  minLength: field.minLength ?? null,
-  maxLength: field.maxLength ?? null,
-  format: field.format ?? null,
-}))
+const numberSchema = z
+  .strictObject({
+    type: z.enum(['number', 'integer']),
+    title: titleField,
+    description: descriptionField,
+    minimum: z.number().finite().optional(),
+    maximum: z.number().finite().optional(),
+    default: z.number().finite().optional(),
+  })
+  .refine(
+    (field) =>
+      field.minimum === undefined || field.maximum === undefined || field.minimum <= field.maximum,
+    { message: 'minimum must not exceed maximum', path: ['minimum'] },
+  )
+  .transform((field): McpFormFieldSchema => ({
+    kind: field.type,
+    title: field.title,
+    description: field.description,
+    minimum: field.minimum ?? null,
+    maximum: field.maximum ?? null,
+  }))
 
-const numberSchema = z.strictObject({
-  type: z.enum(['number', 'integer']),
-  title: titleField,
-  description: descriptionField,
-  minimum: z.number().finite().optional(),
-  maximum: z.number().finite().optional(),
-  default: z.number().finite().optional(),
-}).refine(
-  field => field.minimum === undefined || field.maximum === undefined || field.minimum <= field.maximum,
-  { message: 'minimum must not exceed maximum', path: ['minimum'] },
-).transform((field): McpFormFieldSchema => ({
-  kind: field.type,
-  title: field.title,
-  description: field.description,
-  minimum: field.minimum ?? null,
-  maximum: field.maximum ?? null,
-}))
-
-const booleanSchema = z.strictObject({
-  type: z.literal('boolean'),
-  title: titleField,
-  description: descriptionField,
-  default: z.boolean().optional(),
-}).transform((field): McpFormFieldSchema => ({
-  kind: 'boolean',
-  title: field.title,
-  description: field.description,
-}))
+const booleanSchema = z
+  .strictObject({
+    type: z.literal('boolean'),
+    title: titleField,
+    description: descriptionField,
+    default: z.boolean().optional(),
+  })
+  .transform((field): McpFormFieldSchema => ({
+    kind: 'boolean',
+    title: field.title,
+    description: field.description,
+  }))
 
 const mcpPrimitiveSchema = z.union([
   multiSelectEnumSchema,
@@ -811,65 +961,84 @@ const mcpPrimitiveSchema = z.union([
 
 export type McpFormFieldSchema =
   | {
-    readonly kind: 'string'
-    readonly title: string | null
-    readonly description: string | null
-    readonly minLength: number | null
-    readonly maxLength: number | null
-    readonly format: McpStringFormat | null
-  }
+      readonly kind: 'string'
+      readonly title: string | null
+      readonly description: string | null
+      readonly minLength: number | null
+      readonly maxLength: number | null
+      readonly format: McpStringFormat | null
+    }
   | {
-    readonly kind: 'number' | 'integer'
-    readonly title: string | null
-    readonly description: string | null
-    readonly minimum: number | null
-    readonly maximum: number | null
-  }
+      readonly kind: 'number' | 'integer'
+      readonly title: string | null
+      readonly description: string | null
+      readonly minimum: number | null
+      readonly maximum: number | null
+    }
   | {
-    readonly kind: 'boolean'
-    readonly title: string | null
-    readonly description: string | null
-  }
+      readonly kind: 'boolean'
+      readonly title: string | null
+      readonly description: string | null
+    }
   | {
-    readonly kind: 'single-enum'
-    readonly title: string | null
-    readonly description: string | null
-    readonly options: readonly FormOption[]
-  }
+      readonly kind: 'single-enum'
+      readonly title: string | null
+      readonly description: string | null
+      readonly options: readonly FormOption[]
+    }
   | {
-    readonly kind: 'multi-enum'
-    readonly title: string | null
-    readonly description: string | null
-    readonly options: readonly FormOption[]
-    readonly minItems: number | null
-    readonly maxItems: number | null
-  }
+      readonly kind: 'multi-enum'
+      readonly title: string | null
+      readonly description: string | null
+      readonly options: readonly FormOption[]
+      readonly minItems: number | null
+      readonly maxItems: number | null
+    }
 
-const formPropertiesSchema = z.record(z.string(), mcpPrimitiveSchema).superRefine((properties, context) => {
-  for (const key of Object.keys(properties)) {
-    if (key.trim().length === 0) {
-      context.addIssue({ code: 'custom', path: [key], message: 'form property name must not be empty' })
+const formPropertiesSchema = z
+  .record(z.string(), mcpPrimitiveSchema)
+  .superRefine((properties, context) => {
+    for (const key of Object.keys(properties)) {
+      if (key.trim().length === 0) {
+        context.addIssue({
+          code: 'custom',
+          path: [key],
+          message: 'form property name must not be empty',
+        })
+      }
     }
-  }
-})
+  })
 
-export const mcpFormSchemaSchema = z.strictObject({
-  $schema: z.string().optional(),
-  type: z.literal('object'),
-  properties: formPropertiesSchema,
-  required: z.array(z.string()).optional().transform(value => value ?? []),
-}).superRefine((schema, context) => {
-  const seen = new Set<string>()
-  for (const [index, name] of schema.required.entries()) {
-    if (seen.has(name)) {
-      context.addIssue({ code: 'custom', path: ['required', index], message: 'required field names must be unique' })
+export const mcpFormSchemaSchema = z
+  .strictObject({
+    $schema: z.string().optional(),
+    type: z.literal('object'),
+    properties: formPropertiesSchema,
+    required: z
+      .array(z.string())
+      .optional()
+      .transform((value) => value ?? []),
+  })
+  .superRefine((schema, context) => {
+    const seen = new Set<string>()
+    for (const [index, name] of schema.required.entries()) {
+      if (seen.has(name)) {
+        context.addIssue({
+          code: 'custom',
+          path: ['required', index],
+          message: 'required field names must be unique',
+        })
+      }
+      seen.add(name)
+      if (!Object.hasOwn(schema.properties, name)) {
+        context.addIssue({
+          code: 'custom',
+          path: ['required', index],
+          message: 'required field is not declared in properties',
+        })
+      }
     }
-    seen.add(name)
-    if (!Object.hasOwn(schema.properties, name)) {
-      context.addIssue({ code: 'custom', path: ['required', index], message: 'required field is not declared in properties' })
-    }
-  }
-})
+  })
 export type McpFormSchema = z.infer<typeof mcpFormSchemaSchema>
 
 const mcpToolCallApprovalMetaSchema = z.object({
@@ -931,10 +1100,12 @@ const mcpServerElicitationWireSchema = z.discriminatedUnion('mode', [
     challenge: z.string(),
   }),
 ])
-export const mcpServerElicitationParamsSchema = mcpServerElicitationWireSchema.transform(({ _meta: rawMeta, ...rest }) => ({
-  ...rest,
-  meta: rawMeta,
-}))
+export const mcpServerElicitationParamsSchema = mcpServerElicitationWireSchema.transform(
+  ({ _meta: rawMeta, ...rest }) => ({
+    ...rest,
+    meta: rawMeta,
+  }),
+)
 export type McpServerElicitationParams = z.infer<typeof mcpServerElicitationParamsSchema>
 
 export const legacyExecApprovalParamsSchema = z.object({

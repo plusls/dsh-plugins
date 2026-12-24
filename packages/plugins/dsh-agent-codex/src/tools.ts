@@ -86,7 +86,13 @@ function buildListing(definitions: readonly HarnessToolDefinition[]): ToolListin
     definitions,
     originalByWire,
     wireByOriginal,
-    fingerprint: JSON.stringify(definitions.map(definition => [definition.name, definition.description, definition.parameters])),
+    fingerprint: JSON.stringify(
+      definitions.map((definition) => [
+        definition.name,
+        definition.description,
+        definition.parameters,
+      ]),
+    ),
   }
 }
 
@@ -95,11 +101,19 @@ type BridgeToolSchema = BridgeToolsListResult['tools'][number]['inputSchema']
 function toolSchema(definition: HarnessToolDefinition): BridgeToolSchema {
   const rootType = definition.parameters['type']
   if (rootType !== undefined && rootType !== 'object') {
-    throw new TypeError('DSH tool ' + JSON.stringify(definition.name) + ' parameters.type must be object')
+    throw new TypeError(
+      'DSH tool ' + JSON.stringify(definition.name) + ' parameters.type must be object',
+    )
   }
   const parsed = bridgeJsonObjectSchema.safeParse({ ...definition.parameters, type: 'object' })
   if (!parsed.success) {
-    throw new TypeError('DSH tool ' + JSON.stringify(definition.name) + ' has invalid parameters: ' + parsed.error.message, { cause: parsed.error })
+    throw new TypeError(
+      'DSH tool ' +
+        JSON.stringify(definition.name) +
+        ' has invalid parameters: ' +
+        parsed.error.message,
+      { cause: parsed.error },
+    )
   }
   return parsed.data
 }
@@ -110,8 +124,7 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 type BridgeResponsePayload =
-  | { readonly result: BridgeCallToolResult | BridgeToolsListResult }
-  | { readonly error: string }
+  { readonly result: BridgeCallToolResult | BridgeToolsListResult } | { readonly error: string }
 
 function base64(data: Uint8Array): string {
   return Buffer.from(data).toString('base64')
@@ -153,8 +166,10 @@ export class LaunchToolBridge {
     token: string = randomBytes(24).toString('hex'),
   ) {
     this.token = token
-    this.server = createServer(socket => { this.accept(socket) })
-    this.server.on('error', error => {
+    this.server = createServer((socket) => {
+      this.accept(socket)
+    })
+    this.server.on('error', (error) => {
       this.warn('codex: MCP bridge socket error: ' + error.message)
     })
   }
@@ -167,8 +182,14 @@ export class LaunchToolBridge {
     if (this.closed) throw new Error('Codex MCP bridge is closed')
     if (this.port !== undefined) throw new Error('Codex MCP bridge is already started')
     await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error): void => { this.server.off('listening', onListening); reject(error) }
-      const onListening = (): void => { this.server.off('error', onError); resolve() }
+      const onError = (error: Error): void => {
+        this.server.off('listening', onListening)
+        reject(error)
+      }
+      const onListening = (): void => {
+        this.server.off('error', onError)
+        resolve()
+      }
       this.server.once('error', onError)
       this.server.once('listening', onListening)
       this.server.listen(0, this.host)
@@ -196,14 +217,20 @@ export class LaunchToolBridge {
     this.closed = true
     this.port = undefined
     this.lifetimeAbort()
-    for (const controller of this.pendingCalls.values()) controller.abort(new Error('Codex MCP bridge closed'))
+    for (const controller of this.pendingCalls.values())
+      controller.abort(new Error('Codex MCP bridge closed'))
     this.pendingCalls.clear()
     for (const socket of this.allSockets) socket.destroy()
     this.allSockets.clear()
     this.connections.clear()
-    await new Promise<void>(resolve => {
-      if (!this.server.listening) { resolve(); return }
-      this.server.close(() => { resolve() })
+    await new Promise<void>((resolve) => {
+      if (!this.server.listening) {
+        resolve()
+        return
+      }
+      this.server.close(() => {
+        resolve()
+      })
     })
   }
 
@@ -246,7 +273,10 @@ export class LaunchToolBridge {
   }
 
   private accept(socket: Socket): void {
-    if (this.closed) { socket.destroy(); return }
+    if (this.closed) {
+      socket.destroy()
+      return
+    }
     this.allSockets.add(socket)
     let authenticated = false
     let buffer = ''
@@ -269,7 +299,10 @@ export class LaunchToolBridge {
         try {
           message = bridgeChildMessageSchema.parse(parseJsonLine(line))
         } catch (error: unknown) {
-          this.warn('codex: MCP bridge protocol error: ' + (error instanceof Error ? error.message : String(error)))
+          this.warn(
+            'codex: MCP bridge protocol error: ' +
+              (error instanceof Error ? error.message : String(error)),
+          )
           socket.destroy()
           return
         }
@@ -298,13 +331,18 @@ export class LaunchToolBridge {
     socket.on('error', cleanup)
   }
 
-  private handleBridgeMessage(socket: Socket, message: Exclude<BridgeChildMessage, { type: 'hello' }>): void {
+  private handleBridgeMessage(
+    socket: Socket,
+    message: Exclude<BridgeChildMessage, { type: 'hello' }>,
+  ): void {
     switch (message.type) {
       case 'listTools':
         void this.handleListTools(socket, message.requestId)
         return
       case 'cancelCall':
-        this.pendingCalls.get(message.mcpRequestId)?.abort(new Error('Codex cancelled the tool call'))
+        this.pendingCalls
+          .get(message.mcpRequestId)
+          ?.abort(new Error('Codex cancelled the tool call'))
         return
       case 'callTool': {
         const controller = new AbortController()
@@ -316,7 +354,10 @@ export class LaunchToolBridge {
             this.pendingCalls.delete(message.mcpRequestId)
           }
         })
-        this.callTail = run.then(() => undefined, () => undefined)
+        this.callTail = run.then(
+          () => undefined,
+          () => undefined,
+        )
         return
       }
       default:
@@ -330,21 +371,29 @@ export class LaunchToolBridge {
 
   private sendResponse(socket: Socket, requestId: string, payload: BridgeResponsePayload): void {
     if (socket.destroyed) return
-    const message: BridgeParentWireMessage = 'result' in payload
-      ? { type: 'response', requestId, result: payload.result }
-      : { type: 'response', requestId, error: payload.error }
+    const message: BridgeParentWireMessage =
+      'result' in payload
+        ? { type: 'response', requestId, result: payload.result }
+        : { type: 'response', requestId, error: payload.error }
     socket.write(JSON.stringify(message) + '\n')
   }
 
   private async handleListTools(socket: Socket, requestId: string): Promise<void> {
     try {
       await this.reload(false)
-      const tools: BridgeToolsListResult['tools'] = this.listing.definitions.map(definition => {
+      const tools: BridgeToolsListResult['tools'] = this.listing.definitions.map((definition) => {
         const wireName = this.listing.wireByOriginal.get(definition.name)
         if (wireName === undefined) {
-          throw new Error('Codex MCP bridge is missing a wire name for DSH tool ' + JSON.stringify(definition.name))
+          throw new Error(
+            'Codex MCP bridge is missing a wire name for DSH tool ' +
+              JSON.stringify(definition.name),
+          )
         }
-        return { name: wireName, description: definition.description, inputSchema: toolSchema(definition) }
+        return {
+          name: wireName,
+          description: definition.description,
+          inputSchema: toolSchema(definition),
+        }
       })
       const result: BridgeToolsListResult = { tools }
       this.sendResponse(socket, requestId, { result })
@@ -366,7 +415,8 @@ export class LaunchToolBridge {
       const original = await this.resolveToolName(message.name)
       if (signal.aborted) throw new Error('Codex MCP tool call aborted')
       const argsJson = jsonText(message.arguments)
-      if (this.handler === undefined) throw new Error('Codex session is not ready for DSH tool calls')
+      if (this.handler === undefined)
+        throw new Error('Codex session is not ready for DSH tool calls')
       await this.handler({ callId: message.callId, name: original, arguments: argsJson, signal })
       const result = await this.launch.tools.callTool({
         callId: message.callId,
@@ -391,7 +441,10 @@ export class LaunchToolBridge {
     return resolved
   }
 
-  private async toMcpContent(content: readonly ContentBlock[], signal: AbortSignal): Promise<BridgeContentItem[]> {
+  private async toMcpContent(
+    content: readonly ContentBlock[],
+    signal: AbortSignal,
+  ): Promise<BridgeContentItem[]> {
     const converted: BridgeContentItem[] = []
     for (const block of content) {
       switch (block.type) {
@@ -400,7 +453,11 @@ export class LaunchToolBridge {
           break
         case 'image': {
           const image = await this.launch.attachments.readImage(block.attachment, signal)
-          converted.push({ type: 'image', data: base64(image.data), mimeType: image.attachment.mediaType })
+          converted.push({
+            type: 'image',
+            data: base64(image.data),
+            mimeType: image.attachment.mediaType,
+          })
           break
         }
         case 'file': {

@@ -9,17 +9,26 @@ export const CATALOG_REQUEST_PATH = CATALOG_ROUTE.slice(1)
 const envKeySchema = z.string().regex(ENV_KEY_PATTERN)
 const envSchema = z.record(envKeySchema, z.string())
 
-const catalogQuerySchema = z.strictObject({
-  /** null 表示自动发现本机 Codex。 */
-  executable: z.string().trim().min(1).nullable(),
-  /** null 表示沿用 Codex 默认配置目录。 */
-  configDir: z.string().trim().min(1).nullable(),
-  env: envSchema,
-}).superRefine((value, context) => {
-  if (value.configDir !== null && Object.keys(value.env).some(key => key.toUpperCase() === 'CODEX_HOME')) {
-    context.addIssue({ code: 'custom', path: ['configDir'], message: 'configDir conflicts with CODEX_HOME in env' })
-  }
-})
+const catalogQuerySchema = z
+  .strictObject({
+    /** null 表示自动发现本机 Codex。 */
+    executable: z.string().trim().min(1).nullable(),
+    /** null 表示沿用 Codex 默认配置目录。 */
+    configDir: z.string().trim().min(1).nullable(),
+    env: envSchema,
+  })
+  .superRefine((value, context) => {
+    if (
+      value.configDir !== null &&
+      Object.keys(value.env).some((key) => key.toUpperCase() === 'CODEX_HOME')
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['configDir'],
+        message: 'configDir conflicts with CODEX_HOME in env',
+      })
+    }
+  })
 export type CodexCatalogQuery = z.infer<typeof catalogQuerySchema>
 
 export const codexCatalogQuerySchema = catalogQuerySchema

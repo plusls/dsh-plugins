@@ -30,11 +30,7 @@ export const EMPTY_DRAFT: InstanceDraft = {
 }
 
 export type DraftErrorKey =
-  | 'displayNameRequired'
-  | 'configDirConflict'
-  | 'envInvalid'
-  | 'effortRequired'
-  | 'effortInvalid'
+  'displayNameRequired' | 'configDirConflict' | 'envInvalid' | 'effortRequired' | 'effortInvalid'
 
 const draftEnvSchema = z.record(z.string().regex(ENV_KEY_PATTERN), z.string())
 
@@ -60,7 +56,7 @@ export function draftFromInstance(options: InstanceConfig): InstanceDraft {
 }
 
 function hasCodexHome(env: Readonly<Record<string, string>>): boolean {
-  return Object.keys(env).some(key => key.toUpperCase() === 'CODEX_HOME')
+  return Object.keys(env).some((key) => key.toUpperCase() === 'CODEX_HOME')
 }
 
 function optionalPath(value: string): string | null {
@@ -68,7 +64,11 @@ function optionalPath(value: string): string | null {
   return trimmed.length === 0 ? null : trimmed
 }
 
-function parseEnv(text: string): { readonly ok: true; readonly value: Record<string, string> } | { readonly ok: false; readonly error: 'envInvalid' } {
+function parseEnv(
+  text: string,
+):
+  | { readonly ok: true; readonly value: Record<string, string> }
+  | { readonly ok: false; readonly error: 'envInvalid' } {
   const trimmed = text.trim()
   if (trimmed.length === 0) return { ok: true, value: {} }
   let raw: unknown
@@ -117,7 +117,8 @@ export function buildInstanceOptions(
 
   const validatedEfforts: Record<string, EffortLevelName> = {}
   for (const [modelId, effort] of Object.entries(draft.defaultReasoningEfforts)) {
-    if (modelId.trim().length === 0 || !isEffortLevel(effort)) return { ok: false, error: 'effortInvalid' }
+    if (modelId.trim().length === 0 || !isEffortLevel(effort))
+      return { ok: false, error: 'effortInvalid' }
     validatedEfforts[modelId] = effort
   }
 
@@ -138,9 +139,10 @@ export function buildInstanceOptions(
   }
 
   if (defaultModel.length > 0) {
-    const knownDefault = models.find(model => model.id === defaultModel)
+    const knownDefault = models.find((model) => model.id === defaultModel)
     if (knownDefault === undefined) {
-      if (validatedEfforts[defaultModel] === undefined) return { ok: false, error: 'effortRequired' }
+      if (validatedEfforts[defaultModel] === undefined)
+        return { ok: false, error: 'effortRequired' }
     } else if (knownDefault.reasoningEfforts.length === 0) {
       delete validatedEfforts[defaultModel]
     } else {
@@ -156,7 +158,7 @@ export function buildInstanceOptions(
 
   const defaultReasoningEfforts: Record<string, EffortLevelName> = {}
   for (const [modelId, effort] of Object.entries(validatedEfforts)) {
-    const known = models.find(model => model.id === modelId)
+    const known = models.find((model) => model.id === modelId)
     if (known !== undefined) {
       if (known.reasoningEfforts.length === 0 || !known.reasoningEfforts.includes(effort)) {
         return { ok: false, error: 'effortInvalid' }

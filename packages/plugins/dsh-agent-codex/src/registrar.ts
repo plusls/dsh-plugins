@@ -20,23 +20,33 @@ interface RegisteredInstance {
   readonly unregister: () => Promise<void>
 }
 
-export type CodexAdapterFactory = (instance: CodexInstance, warn: (message: string) => void) => CodexAdapter
+export type CodexAdapterFactory = (
+  instance: CodexInstance,
+  warn: (message: string) => void,
+) => CodexAdapter
 
-function sameEnv(left: Readonly<Record<string, string>>, right: Readonly<Record<string, string>>): boolean {
+function sameEnv(
+  left: Readonly<Record<string, string>>,
+  right: Readonly<Record<string, string>>,
+): boolean {
   const keys = Object.keys(left)
-  return keys.length === Object.keys(right).length
-    && keys.every(key => Object.hasOwn(right, key) && left[key] === right[key])
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && left[key] === right[key])
+  )
 }
 
 function sameInstance(left: CodexInstance, right: CodexInstance): boolean {
-  return left.displayName === right.displayName
-    && left.executable === right.executable
-    && left.configDir === right.configDir
-    && left.defaultModel === right.defaultModel
-    && left.defaultMode === right.defaultMode
-    && left.disableNativeSubagents === right.disableNativeSubagents
-    && sameEnv(left.defaultReasoningEfforts, right.defaultReasoningEfforts)
-    && sameEnv(left.env, right.env)
+  return (
+    left.displayName === right.displayName &&
+    left.executable === right.executable &&
+    left.configDir === right.configDir &&
+    left.defaultModel === right.defaultModel &&
+    left.defaultMode === right.defaultMode &&
+    left.disableNativeSubagents === right.disableNativeSubagents &&
+    sameEnv(left.defaultReasoningEfforts, right.defaultReasoningEfforts) &&
+    sameEnv(left.env, right.env)
+  )
 }
 
 /** 按实例表注册 adapter，并在 volatile 配置变化时按实例 id 增量协调。 */
@@ -52,7 +62,9 @@ export async function installInstances(
   let off: (() => void) | undefined
 
   const register = async (instance: CodexInstance): Promise<void> => {
-    const adapter = createAdapter(instance, message => { host.warn(message) })
+    const adapter = createAdapter(instance, (message) => {
+      host.warn(message)
+    })
     const unregister = await host.registerAdapter(adapter)
     if (disposed) {
       await unregister()
@@ -68,7 +80,7 @@ export async function installInstances(
   const reconcile = async (): Promise<void> => {
     if (disposed) return
     const desired = resolveInstances(readInstances(), home)
-    const desiredIds = new Set(desired.map(instance => instance.id))
+    const desiredIds = new Set(desired.map((instance) => instance.id))
     for (const [id, current] of registered) {
       if (desiredIds.has(id)) continue
       registered.delete(id)
@@ -102,20 +114,25 @@ export async function installInstances(
 
   const schedule = (): Promise<void> => {
     const run = tail.then(reconcile, reconcile)
-    tail = run.then(() => undefined, () => undefined)
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    )
     return run
   }
 
   const unregisterAll = async (): Promise<void> => {
     const entries = [...registered.values()]
     registered.clear()
-    await Promise.all(entries.map(async entry => {
-      try {
-        await entry.unregister()
-      } catch (error: unknown) {
-        host.warn('codex: adapter unregister failed: ' + messageOfError(error))
-      }
-    }))
+    await Promise.all(
+      entries.map(async (entry) => {
+        try {
+          await entry.unregister()
+        } catch (error: unknown) {
+          host.warn('codex: adapter unregister failed: ' + messageOfError(error))
+        }
+      }),
+    )
   }
 
   host.onDispose(async () => {
@@ -125,9 +142,11 @@ export async function installInstances(
     await unregisterAll()
   }, 'agentCodex.adapters')
 
-  off = host.onVolatileUpdate(() => schedule().catch((error: unknown) => {
-    host.error('codex: configuration reconcile failed: ' + messageOfError(error))
-  }))
+  off = host.onVolatileUpdate(() =>
+    schedule().catch((error: unknown) => {
+      host.error('codex: configuration reconcile failed: ' + messageOfError(error))
+    }),
+  )
 
   try {
     await schedule()

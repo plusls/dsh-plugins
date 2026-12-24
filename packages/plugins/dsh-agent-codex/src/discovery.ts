@@ -50,15 +50,17 @@ function commonCandidates(home: string, platform: NodeJS.Platform): string[] {
     '/usr/local/bin',
     '/opt/homebrew/bin',
   ]
-  return directories.flatMap(directory => names.map(name => join(directory, name)))
+  return directories.flatMap((directory) => names.map((name) => join(directory, name)))
 }
 
 function pathCandidates(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
   const pathValue = env['PATH']
   if (pathValue === undefined || pathValue.length === 0) return []
   const names = candidateNames(platform)
-  return pathValue.split(delimiter).filter(directory => directory.length > 0)
-    .flatMap(directory => names.map(name => join(directory, name)))
+  return pathValue
+    .split(delimiter)
+    .filter((directory) => directory.length > 0)
+    .flatMap((directory) => names.map((name) => join(directory, name)))
 }
 
 async function isExecutable(file: string, platform: NodeJS.Platform): Promise<boolean> {
@@ -74,25 +76,30 @@ async function isExecutable(file: string, platform: NodeJS.Platform): Promise<bo
 
 function probeVersion(file: string, env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolvePromise, reject) => {
-    execFile(file, ['--version'], {
-      env,
-      timeout: VERSION_PROBE_TIMEOUT_MS,
-      maxBuffer: 64 * 1024,
-      windowsHide: true,
-      shell: false,
-    }, (error, stdout, stderr) => {
-      if (error !== null) {
-        const detail = stderr.trim() || error.message
-        reject(new Error(`${file} --version failed: ${detail}`, { cause: error }))
-        return
-      }
-      const output = stdout.trim()
-      if (output.length === 0) {
-        reject(new Error(`${file} --version returned no output`))
-        return
-      }
-      resolvePromise(output)
-    })
+    execFile(
+      file,
+      ['--version'],
+      {
+        env,
+        timeout: VERSION_PROBE_TIMEOUT_MS,
+        maxBuffer: 64 * 1024,
+        windowsHide: true,
+        shell: false,
+      },
+      (error, stdout, stderr) => {
+        if (error !== null) {
+          const detail = stderr.trim() || error.message
+          reject(new Error(`${file} --version failed: ${detail}`, { cause: error }))
+          return
+        }
+        const output = stdout.trim()
+        if (output.length === 0) {
+          reject(new Error(`${file} --version returned no output`))
+          return
+        }
+        resolvePromise(output)
+      },
+    )
   })
 }
 
@@ -112,30 +119,35 @@ function versionAtLeast(version: readonly [number, number, number]): boolean {
 
 function describeCandidates(candidates: readonly string[]): string {
   const shown = candidates.slice(0, MAX_DIAGNOSTIC_CANDIDATES)
-  const suffix = candidates.length > shown.length ? ` ... (${candidates.length - shown.length} more)` : ''
+  const suffix =
+    candidates.length > shown.length ? ` ... (${candidates.length - shown.length} more)` : ''
   return shown.length === 0 ? '(empty PATH)' : shown.join(', ') + suffix
 }
 
 /** 查找本机 Codex CLI，执行 --version 并确认 app-server 协议所需的最低版本。 */
-export async function discoverCodexExecutable(options: DiscoveryOptions = {}): Promise<DiscoveredCodex> {
+export async function discoverCodexExecutable(
+  options: DiscoveryOptions = {},
+): Promise<DiscoveredCodex> {
   const env = options.env ?? process.env
   const home = options.home ?? homedir()
   const platform = options.platform ?? process.platform
   if (options.explicit !== undefined) {
     const explicit = options.explicit.trim()
-    if (explicit.length === 0) throw new CodexDiscoveryError('Configured Codex executable path is empty')
+    if (explicit.length === 0)
+      throw new CodexDiscoveryError('Configured Codex executable path is empty')
     const configured = expandHomePath(explicit, home)
     const file = isAbsolute(configured) ? configured : resolve(configured)
     if (!(await isExecutable(file, platform))) {
-      throw new CodexDiscoveryError(`Configured Codex executable is not an executable file: ${file}`)
+      throw new CodexDiscoveryError(
+        `Configured Codex executable is not an executable file: ${file}`,
+      )
     }
     const output = await probeVersion(file, env)
     return validateVersion(file, output)
   }
-  const candidates = [...new Set([
-    ...pathCandidates(env, platform),
-    ...commonCandidates(home, platform),
-  ])]
+  const candidates = [
+    ...new Set([...pathCandidates(env, platform), ...commonCandidates(home, platform)]),
+  ]
   const failures: string[] = []
   for (const candidate of candidates) {
     if (!(await isExecutable(candidate, platform))) continue
@@ -152,10 +164,11 @@ export async function discoverCodexExecutable(options: DiscoveryOptions = {}): P
       failures.push(error instanceof Error ? error.message : String(error))
     }
   }
-  const detail = failures.length === 0 ? '' : `\nProbe failures:\n${failures.slice(0, 4).join('\n')}`
+  const detail =
+    failures.length === 0 ? '' : `\nProbe failures:\n${failures.slice(0, 4).join('\n')}`
   throw new CodexDiscoveryError(
-    'Codex CLI was not found. Install it or set the plugin executable path.'
-    + `\nSearched: ${describeCandidates(candidates)}${detail}`
+    'Codex CLI was not found. Install it or set the plugin executable path.' +
+      `\nSearched: ${describeCandidates(candidates)}${detail}`,
   )
 }
 
@@ -169,7 +182,9 @@ function validateVersion(file: string, output: string): DiscoveredCodex {
   if (!versionAtLeast(parsed)) {
     const found = parsed.join('.')
     const required = MINIMUM_VERSION.join('.')
-    throw new CodexDiscoveryError(`Codex ${found} at ${file} is too old; ${required} or newer is required`)
+    throw new CodexDiscoveryError(
+      `Codex ${found} at ${file} is too old; ${required} or newer is required`,
+    )
   }
   return { executable: file, version: parsed.join('.') }
 }
