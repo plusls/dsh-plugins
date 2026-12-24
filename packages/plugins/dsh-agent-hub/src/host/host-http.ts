@@ -95,7 +95,7 @@ export function registerHubHttp(ctx: Context, hub: AgentHubService): void {
                 case 'refreshAdapters':
                   return Response.json(await hub.refreshAdapters())
                 case 'beginDraftSession':
-                  return Response.json(await hub.beginDraftSession(action.target))
+                  return Response.json(await hub.beginDraftSession(action.owner))
                 case 'setDraftRuntime':
                   return Response.json(await hub.setDraftRuntime(action.sessionId, action.runtime))
                 case 'configureDraft':
@@ -119,10 +119,6 @@ export function registerHubHttp(ctx: Context, hub: AgentHubService): void {
                         ? {}
                         : { reasoningEffort: action.reasoningEffort }),
                     }),
-                  )
-                case 'setDraftCheckoutTitle':
-                  return Response.json(
-                    await hub.setDraftCheckoutTitle(action.sessionId, action.title),
                   )
                 case 'submitDraftPrompt':
                   return Response.json(
@@ -150,23 +146,13 @@ export function registerHubHttp(ctx: Context, hub: AgentHubService): void {
                       request.signal,
                     ),
                   )
-                case 'renameCheckout':
-                  return Response.json(await hub.renameCheckout(action.id, action.title))
-                case 'setCheckoutArchived':
-                  return Response.json(
-                    await hub.setCheckoutArchived(
-                      action.id,
-                      action.archived,
-                      action.stopActivity === true ? { stopActivity: true } : {},
-                    ),
-                  )
-                case 'previewCheckoutArchive':
-                  return Response.json(await hub.previewCheckoutArchive(action.id))
+                case 'changeOwner':
+                  return Response.json(await hub.changeOwner(action.sessionId, action.owner))
                 case 'describeCatalog':
                   return Response.json(
                     await hub.describeCatalog({
                       adapterId: action.adapterId,
-                      ...(action.target === undefined ? {} : { target: action.target }),
+                      ...(action.owner === undefined ? {} : { owner: action.owner }),
                       ...(action.model === undefined ? {} : { model: action.model }),
                       ...(action.reasoningEffort === undefined
                         ? {}

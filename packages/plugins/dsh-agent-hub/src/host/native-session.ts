@@ -1,4 +1,4 @@
-/** 绑定 Checkout 的原生 DSH 会话：事件读取、冷恢复与原生配置写入口。 */
+/** Hub 管理的原生 DSH 会话：事件读取、冷恢复与原生配置写入口。 */
 
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'

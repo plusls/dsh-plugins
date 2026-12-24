@@ -24,8 +24,8 @@ import {
   type HarnessToolServer,
 } from '../shared/contract.ts'
 import type { HubRelations } from './relations.ts'
-import type { CheckoutManager } from './checkout-manager.ts'
-import type { HubAgentSummary, HubSessionAdapter } from '../shared/schema/hub.ts'
+import type { SessionGroupManager } from './session-group.ts'
+import type { HubAgentSummary } from '../shared/schema/hub.ts'
 import type { SessionOrigin } from '../shared/schema/storage.ts'
 import { applyHarnessFullAccessPermission } from './session-permissions.ts'
 import {
@@ -42,7 +42,7 @@ export interface LiveAgentPublisherDeps {
   readonly ctx: Context
   readonly adapters: AdapterRegistry
   readonly relations: HubRelations
-  readonly checkouts: CheckoutManager
+  readonly groups: SessionGroupManager
 }
 
 function storedSessionOrigin(
@@ -121,7 +121,6 @@ export class LiveAgentPublisher {
       adapter: entry.adapter,
       adapterInfo: entry.info,
       providerId: harnessProviderId(entry.adapter.id),
-      binding: input.binding,
       ...(input.workingDirectory === undefined ? {} : { workingDirectory: input.workingDirectory }),
       ...(input.requestedSelection === undefined
         ? {}
@@ -159,15 +158,16 @@ export class LiveAgentPublisher {
         }),
       )
     }
-    return hubAgentSummaryOf(hub, this.deps.relations, input.createdBy)
+    return hubAgentSummaryOf(
+      hub,
+      this.deps.relations,
+      input.createdBy,
+      this.deps.groups.inheritedWorkspaceIdOf(String(hub.id)),
+    )
   }
 
   async publish(params: PublishParams): Promise<HubHandle> {
     const { sessionId, adapter, adapterInfo, providerId } = params
-    const binding =
-      params.mode === 'create'
-        ? params.binding
-        : { kind: 'checkout' as const, checkoutId: params.checkoutId }
     const origin: HarnessLaunchOrigin =
       params.mode === 'create' ? params.origin : (params.launchOrigin ?? { kind: 'resume' })
     let data: SessionData | undefined = params.data
@@ -249,10 +249,6 @@ export class LiveAgentPublisher {
         initialEvents: events,
         origin,
         relations: this.deps.relations,
-        binding,
-        ensureCheckout: (pendingSessionId, pendingSession) =>
-          this.deps.checkouts.completeDraftOnTurnStart(pendingSessionId, pendingSession),
-        serializeCheckoutWrite: (task) => this.deps.checkouts.serializeCheckoutWrite(task),
         ...(sessionOrigin === undefined ? {} : { sessionOrigin }),
         ...(params.mode === 'create' && params.requestedSelection !== undefined
           ? { requestedSelection: params.requestedSelection }
@@ -311,9 +307,7 @@ export class LiveAgentPublisher {
         this.assertAdapterRegistered(adapter)
         // model/selection 与标题在握手期间写入；提交主记录前先刷新到日志。
         await this.ctx.sessions.flush(hub.session)
-        if (params.mode === 'create' && binding.kind === 'checkout') {
-          await hub.commitSessionRecord()
-        }
+        if (params.mode === 'create') await hub.commitSessionRecord()
         detachAgent = this.ctx.agents.enter(hub)
         await this.ctx.agents.announce(hub, source, params.signal)
       })
@@ -321,16 +315,14 @@ export class LiveAgentPublisher {
       const handle: HubHandle = { agent: hub, dispose: teardown }
       this.live.set(sessionId, handle)
       this.liveAdapters.set(sessionId, adapter)
-      if (binding.kind === 'checkout') {
-        const checkoutRecord = this.deps.relations.checkout(binding.checkoutId)
-        if (checkoutRecord !== undefined)
-          await this.deps.checkouts.attachSessionToCheckout(checkoutRecord, sessionId)
-      }
       this.ctx.emit('agent-hub/agents-changed', String(sessionId))
       return handle
     } catch (error: unknown) {
       await teardown().catch(() => undefined)
-      if (params.mode === 'create' && binding.kind === 'checkout') {
+      if (
+        params.mode === 'create' &&
+        this.deps.relations.adapterSession(String(sessionId)) === undefined
+      ) {
         await this.deps.relations
           .deleteUncommittedSessionArtifacts(String(sessionId))
           .catch((cleanupError: unknown) => {
@@ -344,21 +336,6 @@ export class LiveAgentPublisher {
       }
       throw error
     }
-  }
-
-  /** 尚未落 SQLite 的内存草稿 HubAgent 身份，供状态查询合并。 */
-  listUnboundAdapterSessions(): HubSessionAdapter[] {
-    return [...this.live.entries()].flatMap(([sessionId, handle]) =>
-      handle.agent.isDraftSession()
-        ? [
-            {
-              sessionId: String(sessionId),
-              adapterType: handle.agent.adapterType,
-              adapterId: handle.agent.adapterId,
-            },
-          ]
-        : [],
-    )
   }
 
   /** 注销 adapter：释放其名下 live Agent，保留 Session 数据供重新注册后恢复。 */

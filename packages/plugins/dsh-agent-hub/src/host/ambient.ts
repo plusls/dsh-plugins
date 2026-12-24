@@ -22,6 +22,7 @@ export interface WorkspaceLike {
   readonly title: string
   readonly sessionIds: readonly string[]
   attachSession: (sessionId: import('@deepseek-ai/dsh-session').SessionId) => Promise<void>
+  detachSession: (sessionId: import('@deepseek-ai/dsh-session').SessionId) => Promise<void>
 }
 
 export interface WorkspaceRegistryLike {
@@ -33,6 +34,9 @@ export interface WorkspaceRegistryLike {
     },
   ) => Promise<void>
   unarchiveSession: (sessionId: import('@deepseek-ai/dsh-session').SessionId) => Promise<void>
+  archiveAllSessions?: (
+    workspaceId: import('@deepseek-ai/dsh-workspace').WorkspaceId,
+  ) => Promise<readonly import('@deepseek-ai/dsh-session').SessionId[] | undefined>
   create: (path: string) => Promise<WorkspaceLike>
   get?: (id: import('@deepseek-ai/dsh-workspace').WorkspaceId) => WorkspaceLike | undefined
   list: () => readonly WorkspaceLike[]
@@ -42,6 +46,12 @@ export interface WorkspaceRegistryLike {
   ) => WorkspaceLike | undefined
   readonly environments: {
     mainDirectory: (id: import('@deepseek-ai/dsh-workspace').EnvironmentId) => string
+  }
+}
+
+export interface WorktreeServiceLike {
+  readonly sessionState?: (session: import('@deepseek-ai/dsh-session').Session) => {
+    readonly created?: { readonly path?: string } | null
   }
 }
 
@@ -65,6 +75,8 @@ declare module '@deepseek-ai/cordis' {
     readonly connection: ConnectionServiceLike
     /** 可选：agent preset 注册表。 */
     readonly agentPresets: PresetServiceLike
+    /** 可选：DSH worktree 插件服务。 */
+    readonly worktrees?: WorktreeServiceLike
   }
 }
 /** DSH Session Controller 的公开创建入口子集。 */

@@ -11,7 +11,6 @@ import {
   brandString,
   cleanupRoots,
   completeTurn,
-  createCheckoutFixture,
   eventText,
   FakeAdapter,
   FakeConnection,
@@ -30,6 +29,7 @@ import {
   userMessage,
   waitFor,
   workspaceDir,
+  workspaceOwner,
   type TestWorkingDirectory,
   type TestWorkspaceRegistry,
 } from './support/hub-harness.ts'
@@ -140,12 +140,12 @@ async function disposeHarness(
 }
 
 function adapterSessionIdOf(root: string): string | undefined {
-  for (const [sessionId, record] of hubTableRecords(root, 'sessions')) {
+  for (const [sessionId, record] of hubTableRecords(root, 'adapter_sessions')) {
     if (
       typeof record === 'object' &&
       record !== null &&
-      Reflect.get(record, 'adapter_id') !== null &&
-      Reflect.get(record, 'adapter_id') !== undefined
+      Reflect.get(record, 'adapterId') !== null &&
+      Reflect.get(record, 'adapterId') !== undefined
     )
       return sessionId
   }
@@ -168,10 +168,8 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       },
     })
     try {
-      const pending = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
+      const owner = await workspaceOwner(ctx, project)
+      const pending = await ctx.agentHub.beginDraftSession(owner)
       const sessionId = pending.sessionId
       expect(sessionId).toMatch(/^session-/)
       expect(adapter.launches).toHaveLength(0)
@@ -179,16 +177,10 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
         {
           sessionId,
           runtime: { kind: 'dsh' },
-          target: { kind: 'new-checkout', workspaceId: 'workspace-project', checkoutTitle: null },
+          owner,
           config: null,
         },
       ])
-      expect(
-        await ctx.agentHub.beginDraftSession({
-          kind: 'new-checkout',
-          workspaceId: 'workspace-project',
-        }),
-      ).toEqual({ sessionId })
       const selected = await ctx.agentHub.setDraftRuntime(sessionId, {
         kind: 'adapter',
         adapterId: 'fake-a',
@@ -201,7 +193,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
         providerOptions: {},
       })
       expect(adapter.launches).toHaveLength(0)
-      expect(hubTableRecords(root, 'sessions').size).toBe(0)
+      expect(hubTableRecords(root, 'adapter_sessions').size).toBe(0)
       const catalog = await ctx.agentHub.describeDraftCatalog(sessionId)
       expect(catalog.catalog.models.map((model) => model.id)).toEqual(['fake-model', 'other-model'])
       const configured = await ctx.agentHub.configureDraft(sessionId, {
@@ -225,7 +217,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
     }
   })
 
-  it('creates a new-checkout adapter session with chosen config only on first prompt', async () => {
+  it('creates a workspace-owned adapter session with chosen config only on first prompt', async () => {
     const root = await workspaceDir()
     const project = await workspaceDir()
     const env = createWorkspaceEnv(project)
@@ -247,11 +239,8 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       },
     })
     try {
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
-      await ctx.agentHub.setDraftCheckoutTitle(draft.sessionId, 'My checkout')
+      const owner = await workspaceOwner(ctx, project)
+      const draft = await ctx.agentHub.beginDraftSession(owner)
       await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
       const configured = await ctx.agentHub.configureDraft(draft.sessionId, {
         model: 'other-model',
@@ -273,7 +262,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
         },
         new AbortController().signal,
       )
-      await waitFor(() => ctx.agentHub.listCheckouts().length === 1, 'draft checkout')
+      await waitFor(() => adapterSessionIdOf(root) !== undefined, 'adapter session record')
       const adapterSessionId = adapterSessionIdOf(root)
       if (adapterSessionId === undefined) throw new Error('missing adapter session')
       expect(adapterSessionId).toMatch(/^hub-fake-a-/)
@@ -297,19 +286,15 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       expect(
         firstUserMessage?.type === 'user/message' ? firstUserMessage.data.source : undefined,
       ).toMatchObject({ kind: 'user', rpcId: 'draft-1' })
-      const checkout = ctx.agentHub.listCheckouts()[0]
-      expect(checkout).toMatchObject({
-        path: project,
-        kind: 'local',
-        workspaceId: 'workspace-project',
-        title: 'My checkout',
-        firstSessionId: adapterSessionId,
-      })
-      expect((await ctx.agentHub.describe()).drafts).toEqual([])
-      expect((await ctx.agentHub.describe()).checkouts[0]?.sessionIds).toEqual([adapterSessionId])
-      expect(hubTableRecords(root, 'sessions').get(adapterSessionId)).toMatchObject({
-        checkout_id: checkout?.id,
-        adapter_id: 'fake-a',
+      const state = await ctx.agentHub.describe()
+      expect(state.drafts).toEqual([])
+      expect(
+        state.workspaces.find((workspace) => workspace.id === env.workspace.id)?.sessionIds,
+      ).toContain(adapterSessionId)
+      expect(hubTableRecords(root, 'adapter_sessions').get(adapterSessionId)).toMatchObject({
+        adapterType: 'fake',
+        adapterId: 'fake-a',
+        origin: { kind: 'new' },
       })
       expect(
         hubTableRecords(root, 'session_adapter_resume_handles').get(adapterSessionId),
@@ -321,85 +306,6 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       const placeholderEvents = await storedEvents(ctx, draft.sessionId)
       expect(placeholderEvents.some((event) => event.type === 'turn/start')).toBe(false)
       expect(placeholderEvents.some((event) => event.type === 'user/message')).toBe(false)
-      const again = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
-      expect(again.sessionId).toBe(draft.sessionId)
-    } finally {
-      await disposeHarness(ctx, handles)
-    }
-  })
-
-  it('binds an existing-checkout draft prompt to the existing checkout without creating another', async () => {
-    const root = await workspaceDir()
-    const project = await workspaceDir()
-    const nested = join(project, 'worktree')
-    const { mkdir } = await import('node:fs/promises')
-    await mkdir(nested, { recursive: true })
-    const env = createWorkspaceEnv(project)
-    const handles: AgentHandle[] = []
-    const cwdBySession = new Map<string, string>()
-    const adapter = new FakeAdapter('fake-a')
-    configureAdapter(adapter)
-    let workingDirectory: TestWorkingDirectory | undefined
-    const { ctx } = await mount(root, adapter, {
-      workspaceRegistry: env.registry,
-      prepare: async (prepareCtx) => {
-        workingDirectory = provideTestServices(
-          prepareCtx,
-          env.workspace,
-          handles,
-          cwdBySession,
-          project,
-        ).workingDirectory
-      },
-    })
-    try {
-      const checkout = await createCheckoutFixture(ctx, {
-        path: nested,
-        workspaceId: 'workspace-project',
-      })
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: checkout.id,
-      })
-      expect(
-        (await ctx.agentHub.describe()).checkouts.find((record) => record.id === checkout.id)
-          ?.sessionIds,
-      ).toEqual([checkout.firstSessionId])
-      await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
-      await ctx.agentHub.configureDraft(draft.sessionId, { model: 'other-model' })
-      await ctx.agentHub.handleDraftPrompt(
-        {
-          requestId: 'draft-2',
-          sessionId: brandString<SessionId>(draft.sessionId),
-          mode: 'queue',
-          content: [{ type: 'text', text: 'existing checkout prompt' }],
-        },
-        new AbortController().signal,
-      )
-      await waitFor(() => adapter.launches.length === 1, 'adapter launch')
-      const adapterSessionId = adapterSessionIdOf(root)
-      if (adapterSessionId === undefined) throw new Error('missing adapter session')
-      await liveAgent(ctx, adapterSessionId).whenIdle()
-      expect(ctx.agentHub.listCheckouts()).toHaveLength(1)
-      expect(adapter.launches[0]).toMatchObject({
-        cwd: nested,
-        model: 'other-model',
-        reasoningEffort: 'low',
-      })
-      const committed = await ctx.agentHub.describe()
-      expect(committed.drafts).toEqual([])
-      expect(committed.checkouts.find((record) => record.id === checkout.id)?.sessionIds).toEqual(
-        expect.arrayContaining([checkout.firstSessionId, adapterSessionId]),
-      )
-      expect(
-        committed.checkouts.find((record) => record.id === checkout.id)?.sessionIds,
-      ).not.toContain(draft.sessionId)
-      if (workingDirectory !== undefined) {
-        expect(cwdBySession.get(adapterSessionId)).toBe(nested)
-      }
     } finally {
       await disposeHarness(ctx, handles)
     }
@@ -423,10 +329,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       },
     })
     try {
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
+      const draft = await ctx.agentHub.beginDraftSession(await workspaceOwner(ctx, project))
       await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
       await expect(
         ctx.agentHub.handleDraftPrompt(
@@ -439,7 +342,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
           new AbortController().signal,
         ),
       ).rejects.toThrow(/adapter open failed/)
-      expect(ctx.agentHub.listCheckouts()).toEqual([])
+      expect(env.workspace.sessionIds.map(String)).toContain(draft.sessionId)
       expect(adapterSessionIdOf(root)).toBeUndefined()
       expect((await ctx.agentHub.describe()).drafts).toHaveLength(1)
       expect(ctx.agents.get(brandString<SessionId>(draft.sessionId))).toBeDefined()
@@ -452,10 +355,8 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
     const root = await workspaceDir()
     const project = await workspaceDir()
     const newWorktree = join(project, '.worktrees', 'feature')
-    const otherCheckoutPath = join(project, 'other-checkout')
     const { mkdir } = await import('node:fs/promises')
     await mkdir(newWorktree, { recursive: true })
-    await mkdir(otherCheckoutPath, { recursive: true })
     const env = createWorkspaceEnv(project)
     const handles: AgentHandle[] = []
     const cwdBySession = new Map<string, string>()
@@ -475,11 +376,8 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       },
     })
     try {
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
-      await ctx.agentHub.setDraftCheckoutTitle(draft.sessionId, 'My checkout')
+      const owner = await workspaceOwner(ctx, project)
+      const draft = await ctx.agentHub.beginDraftSession(owner)
       const placeholderAgent = liveAgent(ctx, draft.sessionId)
       appendPluginRecord(placeholderAgent.session, 'plugin:client-ui-forge/worktree', {
         action: 'request',
@@ -511,7 +409,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
         },
         new AbortController().signal,
       )
-      await waitFor(() => ctx.agentHub.listCheckouts().length === 1, 'worktree checkout')
+      await waitFor(() => adapterSessionIdOf(root) !== undefined, 'adapter session record')
       const adapterSessionId = adapterSessionIdOf(root)
       if (adapterSessionId === undefined) throw new Error('missing adapter session')
       await liveAgent(ctx, adapterSessionId).whenIdle()
@@ -541,19 +439,10 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
         reasoningEffort: 'low',
         config: { mode: 'plan' },
       })
-      const checkout = ctx.agentHub.listCheckouts()[0]
-      expect(checkout).toMatchObject({
-        path: newWorktree,
-        kind: 'worktree',
-        workspaceId: 'workspace-project',
-        title: 'My checkout',
-        firstSessionId: adapterSessionId,
-      })
       expect((await ctx.agentHub.describe()).drafts).toEqual([])
-      expect(hubTableRecords(root, 'sessions').get(adapterSessionId)).toMatchObject({
-        checkout_id: checkout?.id,
-        adapter_type: 'fake',
-        adapter_id: 'fake-a',
+      expect(hubTableRecords(root, 'adapter_sessions').get(adapterSessionId)).toMatchObject({
+        adapterType: 'fake',
+        adapterId: 'fake-a',
         origin: { kind: 'new' },
       })
       expect(
@@ -579,21 +468,12 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
             Reflect.get(record.data, 'action') === 'cancel',
         ),
       ).toBe(false)
-      const otherCheckout = await createCheckoutFixture(ctx, {
-        path: otherCheckoutPath,
-        workspaceId: 'workspace-project',
-      })
-      const otherDraft = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: otherCheckout.id,
-      })
-      expect(otherDraft.sessionId).not.toBe(draft.sessionId)
     } finally {
       await disposeHarness(ctx, handles)
     }
   })
 
-  it('defers native draft checkout binding until pre-step creates the forge worktree', async () => {
+  it('defers native draft commit until pre-step creates the forge worktree', async () => {
     const root = await workspaceDir()
     const project = await workspaceDir()
     const newWorktree = join(project, '.worktrees', 'native-pre-step')
@@ -621,10 +501,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
     const { mkdir } = await import('node:fs/promises')
     await mkdir(newWorktree, { recursive: true })
     try {
-      const pending = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
+      const pending = await ctx.agentHub.beginDraftSession(await workspaceOwner(ctx, project))
       const handle = nativeHandle
       if (handle === undefined || workingDirectory === undefined)
         throw new Error('missing native fixture')
@@ -645,73 +522,12 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       })
       handle.agent.followup(userMessage('native first message'))
       await handle.agent.whenIdle()
-      await waitFor(() => ctx.agentHub.listCheckouts().length === 1, 'native pre-step checkout')
-      const checkouts = ctx.agentHub.listCheckouts()
-      expect(checkouts).toHaveLength(1)
-      expect(checkouts[0]).toMatchObject({
-        path: newWorktree,
-        kind: 'worktree',
-        workspaceId: 'workspace-project',
-        firstSessionId: pending.sessionId,
-      })
       expect((await ctx.agentHub.describe()).drafts).toEqual([])
-    } finally {
-      await disposeHarness(ctx, handles)
-    }
-  })
-
-  it('moves a native draft placeholder to its target checkout only when submitting', async () => {
-    const root = await workspaceDir()
-    const project = await workspaceDir()
-    const nested = join(project, 'worktree')
-    const { mkdir } = await import('node:fs/promises')
-    await mkdir(nested, { recursive: true })
-    const env = createWorkspaceEnv(project)
-    const handles: AgentHandle[] = []
-    const cwdBySession = new Map<string, string>()
-    const { ctx } = await mount(root, undefined, {
-      workspaceRegistry: env.registry,
-      prepare: async (prepareCtx) => {
-        provideTestServices(
-          prepareCtx,
-          env.workspace,
-          handles,
-          cwdBySession,
-          project,
-          undefined,
-          true,
-        )
-        prepareCtx.llm.registerAdapter(['native-forge'], new StopLlmAdapter())
-      },
-    })
-    try {
-      const checkout = await createCheckoutFixture(ctx, {
-        path: nested,
-        workspaceId: 'workspace-project',
-      })
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: checkout.id,
-      })
-      expect(cwdBySession.get(draft.sessionId)).toBe(project)
-      const agent = ctx.agents.get(brandString<SessionId>(draft.sessionId))
-      if (agent === undefined) throw new Error('missing native draft agent')
-      agent.model.select({ provider: 'native-forge', model: 'native-model' })
-      agent.followup(userMessage('native draft prompt'))
-      await agent.whenIdle()
-      expect((await ctx.agentHub.describe()).drafts).toEqual([])
-      const state = await ctx.agentHub.describe()
-      expect(state.checkouts.find((record) => record.id === checkout.id)?.sessionIds).toContain(
-        draft.sessionId,
-      )
-      const events = await storedEvents(ctx, draft.sessionId)
+      expect(env.workspace.sessionIds.map(String)).toContain(pending.sessionId)
+      const events = await storedEvents(ctx, pending.sessionId)
       expect(
         events.toReversed().find((event) => event.type === 'workspace-root/change')?.data.cwd,
-      ).toBe(nested)
-      expect(events.findIndex((event) => event.type === 'workspace-root/change')).toBeLessThan(
-        events.findIndex((event) => event.type === 'turn/start'),
-      )
-      expect(events.filter((event) => event.type === 'step/start')).toHaveLength(1)
+      ).toBe(newWorktree)
     } finally {
       await disposeHarness(ctx, handles)
     }
@@ -751,10 +567,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       },
     })
     try {
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
+      const draft = await ctx.agentHub.beginDraftSession(await workspaceOwner(ctx, project))
       const switching = ctx.agentHub.setDraftRuntime(draft.sessionId, {
         kind: 'adapter',
         adapterId: 'fake-a',
@@ -822,10 +635,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       },
     })
     try {
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
+      const draft = await ctx.agentHub.beginDraftSession(await workspaceOwner(ctx, project))
       await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
       gateNext = true
       const configuring = ctx.agentHub.configureDraft(draft.sessionId, { model: 'other-model' })
@@ -884,17 +694,15 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       },
     })
     try {
-      const draftA = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-a',
-      })
+      const draftA = await ctx.agentHub.beginDraftSession(await workspaceOwner(ctx, projectA))
       const switching = ctx.agentHub.setDraftRuntime(draftA.sessionId, {
         kind: 'adapter',
         adapterId: 'fake-a',
       })
       await entered.promise
+      const ownerB = await workspaceOwner(ctx, projectB)
       const draftB = await Promise.race([
-        ctx.agentHub.beginDraftSession({ kind: 'new-checkout', workspaceId: 'workspace-b' }),
+        ctx.agentHub.beginDraftSession(ownerB),
         new Promise<never>((_resolve, reject) => {
           setTimeout(() => {
             reject(new Error('workspace B draft creation was blocked'))
@@ -964,10 +772,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       },
     })
     try {
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
+      const draft = await ctx.agentHub.beginDraftSession(await workspaceOwner(ctx, project))
       await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
       if (controller?.prompt === undefined) throw new Error('missing prompt bridge')
       await controller.prompt(
@@ -1018,10 +823,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       },
     })
     try {
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
+      const draft = await ctx.agentHub.beginDraftSession(await workspaceOwner(ctx, project))
       await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
       const route = connection.routes.get(HUB_ACTION_PATH)
       if (route === undefined) throw new Error('missing Agent Hub action route')
@@ -1102,10 +904,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       },
     })
     try {
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
+      const draft = await ctx.agentHub.beginDraftSession(await workspaceOwner(ctx, project))
       await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
       const prompt = controller?.prompt
       if (prompt === undefined) throw new Error('missing prompt bridge')
@@ -1139,117 +938,9 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
     }
   })
 
-  it('reuses an unsent blank draft across checkouts in the same workspace', async () => {
+  it('reuses the adapter-committed placeholder for the next draft in the same workspace', async () => {
     const root = await workspaceDir()
     const project = await workspaceDir()
-    const firstPath = join(project, 'first-checkout')
-    const secondPath = join(project, 'second-checkout')
-    const { mkdir } = await import('node:fs/promises')
-    await mkdir(firstPath, { recursive: true })
-    await mkdir(secondPath, { recursive: true })
-    const env = createWorkspaceEnv(project)
-    const handles: AgentHandle[] = []
-    const cwdBySession = new Map<string, string>()
-    const { ctx } = await mount(root, undefined, {
-      workspaceRegistry: env.registry,
-      prepare: async (prepareCtx) => {
-        provideTestServices(
-          prepareCtx,
-          env.workspace,
-          handles,
-          cwdBySession,
-          project,
-          undefined,
-          true,
-        )
-      },
-    })
-    try {
-      const first = await createCheckoutFixture(ctx, {
-        path: firstPath,
-        workspaceId: 'workspace-project',
-      })
-      const second = await createCheckoutFixture(ctx, {
-        path: secondPath,
-        workspaceId: 'workspace-project',
-      })
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: first.id,
-      })
-      const reused = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: second.id,
-      })
-      expect(reused.sessionId).toBe(draft.sessionId)
-      expect((await ctx.agentHub.describe()).drafts).toEqual([
-        {
-          sessionId: draft.sessionId,
-          runtime: { kind: 'dsh' },
-          target: { kind: 'existing-checkout', checkoutId: second.id },
-          config: null,
-        },
-      ])
-      const events = await storedEvents(ctx, draft.sessionId)
-      expect(events.some((event) => event.type === 'workspace-root/change')).toBe(false)
-      expect(events.some((event) => event.type === 'turn/start')).toBe(false)
-      const agent = ctx.agents.get(brandString<SessionId>(draft.sessionId))
-      if (agent === undefined) throw new Error('missing placeholder agent')
-      expect(
-        [...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(
-          (message) => message.source.kind === 'working-directory',
-        ),
-      ).toBe(false)
-    } finally {
-      await disposeHarness(ctx, handles)
-    }
-  })
-
-  it('skips a workspace blank draft with a pending Forge request for an existing checkout', async () => {
-    const root = await workspaceDir()
-    const project = await workspaceDir()
-    const checkoutPath = join(project, 'existing')
-    const { mkdir } = await import('node:fs/promises')
-    await mkdir(checkoutPath, { recursive: true })
-    const env = createWorkspaceEnv(project)
-    const handles: AgentHandle[] = []
-    const cwdBySession = new Map<string, string>()
-    const { ctx } = await mount(root, undefined, {
-      workspaceRegistry: env.registry,
-      prepare: async (prepareCtx) => {
-        provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project)
-      },
-    })
-    try {
-      const checkout = await createCheckoutFixture(ctx, {
-        path: checkoutPath,
-        workspaceId: 'workspace-project',
-      })
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
-      const agent = liveAgent(ctx, draft.sessionId)
-      appendPluginRecord(agent.session, 'plugin:client-ui-forge/worktree', {
-        action: 'request',
-        from: 'main',
-      })
-      const next = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: checkout.id,
-      })
-      expect(next.sessionId).not.toBe(draft.sessionId)
-    } finally {
-      await disposeHarness(ctx, handles)
-    }
-  })
-
-  it('keeps multiple adapter-committed placeholders in one workspace', async () => {
-    const root = await workspaceDir()
-    const project = await workspaceDir()
-    const paths = ['pool-a', 'pool-b', 'pool-c', 'pool-d'].map((name) => join(project, name))
-    const { mkdir } = await import('node:fs/promises')
-    for (const path of paths) await mkdir(path, { recursive: true })
     const env = createWorkspaceEnv(project)
     const handles: AgentHandle[] = []
     const cwdBySession = new Map<string, string>()
@@ -1262,28 +953,9 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       },
     })
     try {
-      const [checkoutA, checkoutB, checkoutC, checkoutD] = await Promise.all(
-        paths.map((path) => createCheckoutFixture(ctx, { path, workspaceId: 'workspace-project' })),
-      )
-      if (
-        checkoutA === undefined ||
-        checkoutB === undefined ||
-        checkoutC === undefined ||
-        checkoutD === undefined
-      ) {
-        throw new Error('missing checkout fixtures')
-      }
-      const draftA = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: checkoutA.id,
-      })
+      const owner = await workspaceOwner(ctx, project)
+      const draftA = await ctx.agentHub.beginDraftSession(owner)
       await ctx.agentHub.setDraftRuntime(draftA.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
-      const draftB = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: checkoutB.id,
-      })
-      expect(draftB.sessionId).not.toBe(draftA.sessionId)
-      await ctx.agentHub.setDraftRuntime(draftB.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
       await ctx.agentHub.handleDraftPrompt(
         {
           requestId: 'pool-a-request',
@@ -1293,6 +965,13 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
         },
         new AbortController().signal,
       )
+      await waitFor(
+        () => hubTableRecords(root, 'adapter_sessions').size === 1,
+        'first adapter session',
+      )
+      const draftB = await ctx.agentHub.beginDraftSession(owner)
+      expect(draftB.sessionId).toBe(draftA.sessionId)
+      await ctx.agentHub.setDraftRuntime(draftB.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
       await ctx.agentHub.handleDraftPrompt(
         {
           requestId: 'pool-b-request',
@@ -1303,119 +982,17 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
         new AbortController().signal,
       )
       await waitFor(
-        () =>
-          [...hubTableRecords(root, 'sessions').values()].filter(
-            (record) =>
-              typeof record === 'object' &&
-              record !== null &&
-              Reflect.get(record, 'adapter_id') !== null &&
-              Reflect.get(record, 'adapter_id') !== undefined,
-          ).length === 2,
+        () => hubTableRecords(root, 'adapter_sessions').size === 2,
         'two adapter sessions',
       )
-      const draftC = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: checkoutC.id,
-      })
-      await ctx.agentHub.setDraftRuntime(draftC.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
-      const draftD = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: checkoutD.id,
-      })
-      expect([draftC.sessionId, draftD.sessionId].toSorted()).toEqual(
-        [draftA.sessionId, draftB.sessionId].toSorted(),
+      const state = await ctx.agentHub.describe()
+      expect(state.drafts).toEqual([])
+      expect(env.workspace.sessionIds.map(String)).toEqual(
+        expect.arrayContaining([
+          draftA.sessionId,
+          ...hubTableRecords(root, 'adapter_sessions').keys(),
+        ]),
       )
-    } finally {
-      await disposeHarness(ctx, handles)
-    }
-  })
-
-  it('keeps an adapter-committed placeholder in the workspace root and reuses it across checkouts', async () => {
-    const root = await workspaceDir()
-    const project = await workspaceDir()
-    const nested = join(project, 'worktree-a')
-    const other = join(project, 'worktree-b')
-    const { mkdir } = await import('node:fs/promises')
-    await mkdir(nested, { recursive: true })
-    await mkdir(other, { recursive: true })
-    const env = createWorkspaceEnv(project)
-    const handles: AgentHandle[] = []
-    const cwdBySession = new Map<string, string>()
-    const adapter = new FakeAdapter('fake-a')
-    configureAdapter(adapter)
-    const { ctx } = await mount(root, adapter, {
-      workspaceRegistry: env.registry,
-      prepare: async (prepareCtx) => {
-        provideTestServices(prepareCtx, env.workspace, handles, cwdBySession, project)
-      },
-    })
-    try {
-      const checkout = await createCheckoutFixture(ctx, {
-        path: nested,
-        workspaceId: 'workspace-project',
-      })
-      const otherCheckout = await createCheckoutFixture(ctx, {
-        path: other,
-        workspaceId: 'workspace-project',
-      })
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: checkout.id,
-      })
-      const createdEvents = await storedEvents(ctx, draft.sessionId)
-      expect(createdEvents.some((event) => event.type === 'workspace-root/change')).toBe(false)
-      const placeholderAgent = ctx.agents.get(brandString<SessionId>(draft.sessionId))
-      if (placeholderAgent === undefined) throw new Error('missing placeholder agent')
-      expect(
-        [...placeholderAgent.inbox.nextStep, ...placeholderAgent.inbox.nextTurn].some(
-          (message) => message.source.kind === 'working-directory',
-        ),
-      ).toBe(false)
-      await ctx.agentHub.setDraftRuntime(draft.sessionId, { kind: 'adapter', adapterId: 'fake-a' })
-      await ctx.agentHub.handleDraftPrompt(
-        {
-          requestId: 'worktree-placeholder-request',
-          sessionId: brandString<SessionId>(draft.sessionId),
-          mode: 'queue',
-          content: [{ type: 'text', text: 'adapter in worktree' }],
-        },
-        new AbortController().signal,
-      )
-      await waitFor(() => adapter.launches.length === 1, 'adapter launch')
-      const adapterSessionId = adapterSessionIdOf(root)
-      if (adapterSessionId === undefined) throw new Error('missing adapter session')
-      await liveAgent(ctx, adapterSessionId).whenIdle()
-      expect(env.registry.archived.has(brandString<SessionId>(draft.sessionId))).toBe(false)
-
-      await ctx.agentHub.setCheckoutArchived(checkout.id, true)
-      expect(env.registry.archived.has(brandString<SessionId>(draft.sessionId))).toBe(false)
-      const placeholderEvents = await storedEvents(ctx, draft.sessionId)
-      expect(placeholderEvents.some((event) => event.type === 'turn/start')).toBe(false)
-      expect(placeholderEvents.some((event) => event.type === 'user/message')).toBe(false)
-      expect(placeholderEvents.some((event) => event.type === 'workspace-root/change')).toBe(false)
-      expect(
-        [...placeholderAgent.inbox.nextStep, ...placeholderAgent.inbox.nextTurn].some(
-          (message) => message.source.kind === 'working-directory',
-        ),
-      ).toBe(false)
-
-      const next = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: otherCheckout.id,
-      })
-      expect(next.sessionId).toBe(draft.sessionId)
-      expect((await ctx.agentHub.describe()).drafts).toEqual([
-        {
-          sessionId: draft.sessionId,
-          runtime: { kind: 'dsh' },
-          target: { kind: 'existing-checkout', checkoutId: otherCheckout.id },
-          config: null,
-        },
-      ])
-      const reusedEvents = await storedEvents(ctx, draft.sessionId)
-      expect(reusedEvents.some((event) => event.type === 'workspace-root/change')).toBe(false)
-      expect(reusedEvents.some((event) => event.type === 'turn/start')).toBe(false)
-      expect(reusedEvents.some((event) => event.type === 'user/message')).toBe(false)
     } finally {
       await disposeHarness(ctx, handles)
     }
@@ -1425,9 +1002,6 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
     const root = await workspaceDir()
     const project = await workspaceDir()
     const otherProject = await workspaceDir()
-    const nested = join(otherProject, 'other')
-    const { mkdir } = await import('node:fs/promises')
-    await mkdir(nested, { recursive: true })
     const registry = testWorkspaceRegistry({
       workspaces: [
         { id: 'workspace-project', path: project, title: 'Project' },
@@ -1456,10 +1030,9 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       },
     })
     try {
-      const adapterDraft = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
+      const projectOwner = await workspaceOwner(ctx, project)
+      const otherOwner = await workspaceOwner(ctx, otherProject)
+      const adapterDraft = await ctx.agentHub.beginDraftSession(projectOwner)
       await ctx.agentHub.setDraftRuntime(adapterDraft.sessionId, {
         kind: 'adapter',
         adapterId: 'fake-a',
@@ -1479,14 +1052,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
       if (adapterSessionId === undefined) throw new Error('missing adapter session')
       await liveAgent(ctx, adapterSessionId).whenIdle()
 
-      const checkout = await createCheckoutFixture(ctx, {
-        path: nested,
-        workspaceId: 'workspace-other',
-      })
-      const nativeDraft = await ctx.agentHub.beginDraftSession({
-        kind: 'existing-checkout',
-        checkoutId: checkout.id,
-      })
+      const nativeDraft = await ctx.agentHub.beginDraftSession(otherOwner)
       expect(nativeDraft.sessionId).not.toBe(adapterDraft.sessionId)
       const nativeAgent = ctx.agents.get(brandString<SessionId>(nativeDraft.sessionId))
       if (nativeAgent === undefined) throw new Error('missing native draft agent')
@@ -1537,10 +1103,7 @@ describe('agent hub: 内存草稿会话与外部 Harness', () => {
           return { kind: 'success' }
         },
       })
-      const draft = await ctx.agentHub.beginDraftSession({
-        kind: 'new-checkout',
-        workspaceId: 'workspace-project',
-      })
+      const draft = await ctx.agentHub.beginDraftSession(await workspaceOwner(ctx, project))
       const placeholder = ctx.agents.get(brandString<SessionId>(draft.sessionId))
       if (placeholder === undefined) throw new Error('missing placeholder agent')
       expect(ctx.commands.list(placeholder).map((command) => command.name)).toContain('dsh-only')

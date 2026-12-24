@@ -6,7 +6,6 @@ import type { SessionActivity } from '@deepseek-ai/dsh-workspace'
 import type { AdapterRegistry } from './adapter-registry.ts'
 import type { LiveAgentPublisher } from './live-agent-publisher.ts'
 import type { HubRelations } from './relations.ts'
-import { sessionRuntimeOfRecord } from './session-runtime.ts'
 
 export interface ArchiveHooksDeps {
   readonly ctx: Context
@@ -47,18 +46,16 @@ async function runArchiveHook(
   sessionId: SessionId,
   hook: 'archive' | 'unarchive',
 ): Promise<void> {
-  const record = deps.relations.sessionRecord(String(sessionId))
+  const record = deps.relations.adapterSession(String(sessionId))
   if (record === undefined) return
-  const runtime = sessionRuntimeOfRecord(record)
-  if (runtime.kind !== 'adapter') return
   const persistence = deps.relations.resumeHandleOf(String(sessionId))
   if (persistence === undefined) return
-  const entry = deps.adapters.entry(runtime.adapterId)
+  const entry = deps.adapters.entry(record.adapterId)
   if (entry === undefined) {
     if (hook === 'unarchive') {
       throw new Error(
         'cannot unarchive: harness adapter ' +
-          JSON.stringify(runtime.adapterId) +
+          JSON.stringify(record.adapterId) +
           ' is not registered',
       )
     }

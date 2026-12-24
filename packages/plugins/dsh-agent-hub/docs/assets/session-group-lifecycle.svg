@@ -17,8 +17,8 @@
   </defs>
 
   <rect class="bg" x="0" y="0" width="1120" height="364" rx="12"/>
-  <text class="title" x="30" y="34">草稿会话、Forge Worktree 重连与首会话尾置归档生命周期</text>
-  <text class="subtitle" x="30" y="55">兼顾“无空 Checkout”、“复用 DSH 原生工作树创建与自动回收”及“外部进程工作目录一致性”的四阶段设计</text>
+  <text class="title" x="30" y="34">草稿会话、Forge Worktree 重连与 session_group 级联归档生命周期</text>
+  <text class="subtitle" x="30" y="55">兼顾“无空归属记录”、“复用 DSH 原生工作树创建与自动回收”及“外部进程工作目录一致性”的四阶段设计</text>
 
   <!-- Stage 1 -->
   <rect x="28" y="76" width="248" height="202" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
@@ -26,11 +26,11 @@
   <text class="step-num" x="50" y="100">1</text>
   <text class="step-title" x="68" y="105">发送前：纯内存草稿态</text>
   <text class="step-body" x="42" y="132">• 仅在内存登记 DraftCoordinator</text>
-  <text class="step-body" x="42" y="154">• SQLite 不写空 Checkout 或会话</text>
+  <text class="step-body" x="42" y="154">• SQLite 不写空归属记录或会话</text>
   <text class="step-body" x="42" y="176">• 只建空白 DSH 会话作占位，不建 adapter</text>
   <text class="step-body" x="42" y="196">会话；运行时下拉切换并查询目录</text>
   <text class="step-body" x="42" y="218">• adapter 菜单来自 describeCatalog</text>
-  <text class="step-body" x="42" y="240">• 挂载到项目 DSH Workspace</text>
+  <text class="step-body" x="42" y="240">• 按 owner 解析继承环境与目录</text>
 
   <path class="conn" d="M 276 177 L 298 177"/>
 
@@ -43,7 +43,7 @@
   <text class="step-body" x="314" y="154">• Forge 启动 runMaintenance 挂起</text>
   <text class="step-body" x="314" y="176">• 调用 DSH worktrees.create 创建</text>
   <text class="step-body" x="324" y="196">分支目录并切换会话当前目录</text>
-  <text class="step-body" x="314" y="218">• 向该首会话日志写入创建记录</text>
+  <text class="step-body" x="314" y="218">• 向该会话日志写入 worktree 创建记录</text>
   <text class="step-body" x="314" y="240">• Git 失败则停在挂起态供重试</text>
 
   <path class="conn" d="M 548 177 L 570 177"/>
@@ -52,10 +52,10 @@
   <rect x="572" y="76" width="250" height="202" rx="10" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.5"/>
   <circle cx="594" cy="100" r="11" fill="#059669"/>
   <text class="step-num" x="594" y="100">3</text>
-  <text class="step-title" x="612" y="105">首轮启动：建组与目录重连</text>
+  <text class="step-title" x="612" y="105">首轮启动：提交归属与目录重连</text>
   <text class="step-body" x="586" y="132">• 回车：adapter 建正式会话并转交</text>
-  <text class="step-body" x="586" y="154">• 先按最终目录创建真实 Checkout</text>
-  <text class="step-body" x="596" y="174">并带非空 checkout_id 写入 SQLite</text>
+  <text class="step-body" x="586" y="154">• 先完成创建提交与归属绑定</text>
+  <text class="step-body" x="596" y="174">并写入 adapter_sessions 记录</text>
   <text class="step-body" x="586" y="196">• 检测到目录变更：静默关闭主目录</text>
   <text class="step-body" x="596" y="216">旧空壳（不触发会话结束报错）</text>
   <text class="step-body" x="586" y="238">• 在新 worktree 目录重开并投递</text>
@@ -66,15 +66,15 @@
   <rect x="846" y="76" width="246" height="202" rx="10" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.5"/>
   <circle cx="868" cy="100" r="11" fill="#7c3aed"/>
   <text class="step-num" x="868" y="100">4</text>
-  <text class="step-title" x="886" y="105">归档：首会话尾置回收</text>
-  <text class="step-body" x="860" y="132">• 归档整组或归档首会话均走级联</text>
-  <text class="step-body" x="860" y="154">• 检查全组活动，记录归档成员批次</text>
-  <text class="step-body" x="860" y="176">• 先归档其余未归档同组成员</text>
-  <text class="step-body" x="860" y="198">• 最后归档持有创建记录的首会话</text>
-  <text class="step-body" x="860" y="220">• DSH WorktreeReclamation 见无</text>
-  <text class="step-body" x="870" y="240">活跃引用，自动回收干净目录</text>
+  <text class="step-title" x="886" y="105">归档：归属树级联</text>
+  <text class="step-body" x="860" y="132">• 归档根会话时递归收集未归档下级</text>
+  <text class="step-body" x="860" y="154">• 检查子树活动，按父记录直接子级批次</text>
+  <text class="step-body" x="860" y="176">• 通过原生入口按顺序归档各节点</text>
+  <text class="step-body" x="860" y="198">• 恢复只从归档根按批次递归展开</text>
+  <text class="step-body" x="860" y="220">• DSH WorktreeReclamation 在创建者</text>
+  <text class="step-body" x="870" y="240">归档时检查引用并回收干净目录</text>
 
   <!-- Bottom Invariant Strip -->
   <rect class="note-box" x="28" y="298" width="1064" height="44" rx="8"/>
-  <text class="note-text" x="44" y="325">关键顺序约束：阶段 3 必须先创建 Checkout 入库，再重开新目录外部连接。即使外部进程启动失败，会话也已归属新 Checkout，可重试或归档回收工作树。</text>
+  <text class="note-text" x="44" y="325">关键顺序约束：阶段 3 必须先完成会话创建提交与归属绑定，再重开新目录外部连接。即使外部进程启动失败，会话也已正式归属，可重试或归档触发工作树回收。</text>
 </svg>

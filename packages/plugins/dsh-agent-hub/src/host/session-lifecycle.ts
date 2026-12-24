@@ -28,14 +28,11 @@ import {
   type HarnessSessionSummary,
 } from '../shared/contract.ts'
 import { buildHistorySeed } from './import.ts'
-import { inboxHasPendingInput } from './inbox.ts'
 import { validateAdapterLaunchConfigBeforeOpen, validateSessionSummaries } from './models.ts'
 import { resolveRevertBoundary, revertableMessageIdsThrough } from './revert.ts'
 import { titleOfEvents } from './tool-views.ts'
 import { appendForgeWorktreeRequest, type PendingForgeWorktreeRequest } from './records.ts'
-import type { CheckoutDraft } from './checkout-manager.ts'
-import type { CheckoutRecord } from '../shared/schema/storage.ts'
-import type { HubAgentSummary, HubDraftSessionTarget } from '../shared/schema/hub.ts'
+import type { HubAgentSummary, SessionOwner } from '../shared/schema/hub.ts'
 import { readHubSession, readPersistedHubSession } from './session-read.ts'
 import { sessionDirectoryFrom } from './session-directory.ts'
 import { sessionRuntimeOfRecord } from './session-runtime.ts'
@@ -46,7 +43,6 @@ import {
   resolveNativeModelSelectionForCurrent,
 } from './native-session.ts'
 import {
-  hubAgentSummaryOf,
   latestTurnBoundary,
   newSessionId,
   normalizeTitleOption,
@@ -54,7 +50,6 @@ import {
   requireCapability,
   requireManagedSession,
   requireMessage,
-  requireSessionCheckout,
   requestedSelectionOf,
   resolvePresetId,
   validateOriginCapabilities,
@@ -65,9 +60,9 @@ import {
   type ImportHubSessionOptions,
   type RevertHubAgentOptions,
   type SessionLifecycleDeps,
-  type StartBlankHubAgentOptions,
   type StartHubAgentOptions,
 } from './session-lifecycle-support.ts'
+import type { CreationTarget } from './session-group.ts'
 
 export type {
   ConfigureHubAgentOptions,
@@ -96,7 +91,6 @@ interface RestoreParams {
 
 interface RestoreTarget {
   readonly entry: AdapterEntry
-  readonly checkout: CheckoutRecord
   readonly launchOrigin: HarnessLaunchOrigin
 }
 
@@ -109,7 +103,94 @@ export class SessionLifecycle {
     return this.deps.ctx
   }
 
-  /** 在指定 Checkout 中按 runtime 创建并启动 peer Agent。 */
+  private async publishAndBind(input: {
+    readonly entry: AdapterEntry
+    readonly target: CreationTarget
+    readonly sessionId: SessionId
+    readonly origin: import('../shared/contract.ts').HarnessCreateOrigin
+    readonly presetId: string | undefined
+    readonly config: import('../shared/schema/adapter.ts').HarnessLaunchConfig | undefined
+    readonly initialCatalog?: import('../shared/contract.ts').HarnessCatalogInfo | undefined
+    readonly requestedSelection?: ReturnType<typeof requestedSelectionOf>
+    readonly data?: SessionData
+    readonly initialPersistence?: import('../shared/contract.ts').HarnessPersistence
+    readonly handshakePersistence?: import('../shared/contract.ts').HarnessPersistence
+    readonly beforeCommit?: (() => Promise<void>) | undefined
+    readonly title?: string | undefined
+    readonly signal?: AbortSignal | undefined
+    readonly forgeRequest?: PendingForgeWorktreeRequest | undefined
+  }): Promise<HubHandle> {
+    let handle: HubHandle | undefined
+    let rollbackBinding: (() => Promise<void>) | undefined
+    try {
+      handle = await this.deps.publisher.publishCreated({
+        entry: input.entry,
+        sessionId: input.sessionId,
+        cwd: input.target.cwd,
+        workingDirectory: input.target.cwd,
+        origin: input.origin,
+        presetId: input.presetId,
+        config: input.config,
+        ...(input.initialCatalog === undefined ? {} : { initialCatalog: input.initialCatalog }),
+        ...(input.requestedSelection === undefined
+          ? {}
+          : { requestedSelection: input.requestedSelection }),
+        ...(input.data === undefined ? {} : { data: input.data }),
+        ...(input.initialPersistence === undefined
+          ? {}
+          : { initialPersistence: input.initialPersistence }),
+        ...(input.handshakePersistence === undefined
+          ? {}
+          : { handshakePersistence: input.handshakePersistence }),
+        beforeCommit: async () => {
+          rollbackBinding = await this.deps.groups.bindCreatedSession(
+            String(input.sessionId),
+            input.target,
+          )
+          await input.beforeCommit?.()
+        },
+        ...(input.title === undefined ? {} : { title: input.title }),
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      })
+      if (input.forgeRequest !== undefined)
+        appendForgeWorktreeRequest(handle.agent.session, input.forgeRequest)
+      rollbackBinding = undefined
+      return handle
+    } catch (error: unknown) {
+      const failures: unknown[] = [error]
+      let rolledBack = false
+      if (rollbackBinding !== undefined) {
+        const rollback = rollbackBinding
+        rollbackBinding = undefined
+        try {
+          await rollback()
+          rolledBack = true
+        } catch (rollbackError: unknown) {
+          failures.push(rollbackError)
+        }
+      }
+      if (rolledBack) {
+        try {
+          await this.deps.relations.deleteAdapterSession(String(input.sessionId))
+        } catch (cleanupError: unknown) {
+          failures.push(cleanupError)
+        }
+      }
+      const failure =
+        failures.length === 1
+          ? error
+          : new AggregateError(
+              failures,
+              'session creation failed and binding rollback also failed',
+              {
+                cause: error,
+              },
+            )
+      return await this.deps.groups.failCreation(input.sessionId, handle, failure)
+    }
+  }
+
+  /** 在指定 owner 下按 runtime 创建并启动 peer Agent。 */
   async startAgent(options: StartHubAgentOptions): Promise<HubAgentSummary> {
     const message = requireMessage(options.message)
     const title = normalizeTitleOption(options.title)
@@ -119,58 +200,48 @@ export class SessionLifecycle {
     const entry = this.deps.adapters.require(options.runtime.adapterId)
     await this.deps.adapters.assertAvailable(entry)
     if (options.fork === true) return await this.forkAgent(options, entry, message)
-    const checkout = await this.deps.checkouts.resolveCheckout(
-      options.target,
+    const target = await this.deps.groups.resolveCreationTarget(
+      options.owner,
       options.callerSessionId,
     )
-    const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout.record)
-    const binding = this.deps.checkouts.checkoutBinding(checkout)
     const sessionId = newSessionId(entry.adapter.id)
     const config = options.config ?? { mode: null }
     let handle: HubHandle | undefined
     try {
       const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(
         entry,
-        checkout.record.path,
+        target.cwd,
         config,
         options.model,
         options.reasoningEffort,
         options.signal,
       )
       const presetId = await resolvePresetId(this.ctx, options.agentPreset)
-      handle = await this.deps.publisher.publishCreated({
+      const started = await this.publishAndBind({
         entry,
-        binding,
+        target,
         sessionId,
-        cwd: headerCwd,
-        workingDirectory: checkout.record.path,
         origin: { kind: 'create' },
         presetId,
         config,
         ...(initialCatalog === undefined ? {} : { initialCatalog }),
         requestedSelection: requestedSelectionOf(options),
         ...(title === undefined ? {} : { title }),
-        signal: options.signal,
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
       })
-      if (checkout.created)
-        await this.deps.checkouts.activateCreatedCheckout(checkout.record, handle)
-      return await this.deps.publisher.completeStarted(handle.agent, {
+      handle = started
+      return await this.deps.publisher.completeStarted(started.agent, {
         message,
         createdBy: options.createdBy,
       })
     } catch (error: unknown) {
-      return await this.deps.checkouts.failCreation(
-        sessionId,
-        handle,
-        error,
-        checkout.created ? checkout.record.id : undefined,
-      )
+      return await this.deps.groups.failCreation(sessionId, handle, error)
     }
   }
 
   /** 将草稿的首条消息与配置交给新建的 adapter 会话；原空白 DSH 占位会话保持不变。 */
   async startDraftAdapterAgent(input: {
-    readonly target: HubDraftSessionTarget
+    readonly owner: SessionOwner
     readonly adapterId: string
     readonly config: import('../shared/schema/adapter.ts').HarnessConfigState
     readonly content: readonly ContentBlock[]
@@ -181,9 +252,7 @@ export class SessionLifecycle {
   }): Promise<{ readonly sessionId: string }> {
     const entry = this.deps.adapters.require(input.adapterId)
     await this.deps.adapters.assertAvailable(entry)
-    const checkout = await this.deps.checkouts.resolveDraftCheckout(input.target)
-    const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout.record)
-    const binding = this.deps.checkouts.checkoutBinding(checkout)
+    const target = await this.deps.groups.resolveCreationTarget(input.owner)
     const sessionId = newSessionId(entry.adapter.id)
     const launchConfig = {
       mode: input.config.mode ?? null,
@@ -191,11 +260,11 @@ export class SessionLifecycle {
         ? {}
         : { providerOptions: input.config.providerOptions }),
     }
-    let handle: HubHandle | undefined
+    let handle: HubHandle
     try {
       const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(
         entry,
-        checkout.record.path,
+        target.cwd,
         launchConfig,
         input.config.model,
         input.config.reasoningEffort ?? undefined,
@@ -206,12 +275,10 @@ export class SessionLifecycle {
         input.title === undefined || input.title === null
           ? undefined
           : normalizeTitleOption(input.title)
-      handle = await this.deps.publisher.publishCreated({
+      handle = await this.publishAndBind({
         entry,
-        binding,
+        target,
         sessionId,
-        cwd: headerCwd,
-        workingDirectory: checkout.record.path,
         origin: { kind: 'create' },
         presetId,
         config: launchConfig,
@@ -223,31 +290,13 @@ export class SessionLifecycle {
             : { reasoningEffort: input.config.reasoningEffort }),
         },
         ...(title === undefined ? {} : { title }),
-        signal: input.signal,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+        ...(input.forgeRequest === undefined ? {} : { forgeRequest: input.forgeRequest }),
       })
-      if (checkout.created) {
-        const workspace = this.ctx
-          .get('workspaceRegistry')
-          ?.list()
-          .find((candidate) => candidate.id === checkout.record.workspaceId)
-        if (workspace === undefined)
-          throw new TypeError('unknown workspace ' + checkout.record.workspaceId)
-        await workspace.attachSession(handle.agent.id)
-        this.deps.checkouts.registerPendingDraftCheckout(String(sessionId), input.target)
-      }
-      if (input.forgeRequest !== undefined) {
-        appendForgeWorktreeRequest(handle.agent.session, input.forgeRequest)
-      }
       handle.agent.followup(createUserMessage({ content: input.content, source: input.source }))
       return { sessionId: String(handle.agent.id) }
     } catch (error: unknown) {
-      this.deps.checkouts.clearPendingDraftCheckout(String(sessionId))
-      return await this.deps.checkouts.failCreation(
-        sessionId,
-        handle,
-        error,
-        checkout.created ? checkout.record.id : undefined,
-      )
+      return await this.deps.groups.failCreation(sessionId, handle!, error)
     }
   }
 
@@ -275,13 +324,13 @@ export class SessionLifecycle {
       nativeDefaultModelSelection(this.ctx),
       options,
     )
-    const checkout = await this.deps.checkouts.resolveCheckout(
-      options.target,
+    const target = await this.deps.groups.resolveCreationTarget(
+      options.owner,
       options.callerSessionId,
     )
     let agent: Agent | undefined
-    const created = await this.deps.checkouts.createStartedNativeSession(checkout.record, {
-      checkoutCreated: checkout.created,
+    const created = await this.deps.groups.createStartedNativeSession({
+      target,
       ...(presetId === undefined ? {} : { agentPreset: presetId }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       prepare: async (createdAgent) => {
@@ -313,12 +362,13 @@ export class SessionLifecycle {
         agent.session.header,
         agent.session.snapshotEvents(),
         agent.session,
-      ) ?? checkout.record.path
+      ) ?? target.cwd
     return {
       runtime: 'dsh',
       sessionId: String(created.sessionId),
       adapterId: null,
-      checkoutId: checkout.record.id,
+      parentSessionId: target.owner.kind === 'agent' ? target.owner.sessionId : null,
+      workspaceId: target.workspaceId,
       status: agent.status,
       title: titleOfEvents(agent.session.snapshotEvents()),
       model: current?.model ?? null,
@@ -328,101 +378,42 @@ export class SessionLifecycle {
   }
 
   /** 创建一个没有首条消息的 Hub Session；发送沿用普通 Session composer。 */
-  async startBlankAgent(options: StartBlankHubAgentOptions): Promise<HubAgentSummary> {
+  async startBlankAgent(
+    options: import('./session-lifecycle-support.ts').StartBlankHubAgentOptions,
+  ): Promise<HubAgentSummary> {
     const entry = this.deps.adapters.require(options.adapterId)
     await this.deps.adapters.assertAvailable(entry)
     const config = options.config ?? { mode: null }
-    const checkout = await this.deps.checkouts.requireUsableCheckout(options.checkoutId)
-    if (options.reuseBlank === true) {
-      const reusable = await this.reusableBlankHubSession(
-        checkout,
-        entry.adapter.id,
-        options.signal,
-      )
-      if (reusable !== undefined) return reusable
-    }
+    const target = await this.deps.groups.resolveCreationTarget(
+      options.owner,
+      options.callerSessionId,
+    )
     const sessionId = newSessionId(entry.adapter.id)
-    let handle: HubHandle | undefined
     try {
-      const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout)
-      const workingDirectory = options.workingDirectory ?? checkout.path
       const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(
         entry,
-        workingDirectory,
+        target.cwd,
         config,
         options.model,
         options.reasoningEffort,
         options.signal,
       )
       const presetId = await resolvePresetId(this.ctx, options.agentPreset)
-      handle = await this.deps.publisher.publishCreated({
+      const handle = await this.publishAndBind({
         entry,
-        binding: { kind: 'checkout', checkoutId: checkout.id },
+        target,
         sessionId,
-        cwd: headerCwd,
-        workingDirectory,
         origin: { kind: 'create' },
         presetId,
         config,
         ...(initialCatalog === undefined ? {} : { initialCatalog }),
         requestedSelection: requestedSelectionOf(options),
-        signal: options.signal,
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
       })
       return await this.deps.publisher.completeStarted(handle.agent, {})
     } catch (error: unknown) {
-      return await this.deps.checkouts.failCreation(sessionId, handle, error)
+      return await this.deps.groups.failCreation(sessionId, undefined, error)
     }
-  }
-
-  /** 读取同 Checkout 内仍可复用的 blank Hub Session；不启动新的原生进程。 */
-  private async reusableBlankHubSession(
-    checkout: CheckoutDraft,
-    adapterId: string,
-    signal?: AbortSignal,
-  ): Promise<HubAgentSummary | undefined> {
-    const archived = new Set(
-      (this.ctx.get('workspaceRegistry')?.archivedSessionIds ?? []).map(String),
-    )
-    for (const sessionId of this.deps.relations.sessionIdsOfCheckout(checkout.id)) {
-      if (archived.has(sessionId)) continue
-      const id = brandString<SessionId>(sessionId)
-      const live = this.deps.publisher.hubAgent(id)
-      if (live !== undefined) {
-        if (live.adapterId !== adapterId) continue
-        const boundary = this.ctx.agents.turnBoundaryOf(live.session)
-        const liveAgent = this.ctx.agents.get(live.id)
-        const pendingInput =
-          liveAgent !== undefined &&
-          (liveAgent.status === 'running' ||
-            liveAgent.inbox.nextTurn.length > 0 ||
-            liveAgent.inbox.nextStep.length > 0)
-        if (boundary.openTurnStartSeq === null && boundary.lastTurn === 0 && !pendingInput) {
-          return hubAgentSummaryOf(live, this.deps.relations, undefined)
-        }
-        continue
-      }
-      const record = this.deps.relations.sessionRecord(sessionId)
-      const runtime = record === undefined ? undefined : sessionRuntimeOfRecord(record)
-      if (runtime?.kind !== 'adapter' || runtime.adapterId !== adapterId) continue
-      const { header, events } = await readHubSession(this.ctx, id, signal)
-      if (events.some((event) => event.type === 'turn/start')) continue
-      if (inboxHasPendingInput(events)) continue
-      const selection = recordedSelection(events)
-      const cwd =
-        sessionDirectoryFrom(this.ctx.get('workingDirectory'), header, events) ?? checkout.path
-      return {
-        runtime: 'adapter',
-        sessionId,
-        adapterId,
-        checkoutId: checkout.id,
-        status: 'idle',
-        title: titleOfEvents(events),
-        model: selection?.model ?? null,
-        cwd,
-        createdBy: null,
-      }
-    }
-    return undefined
   }
 
   private async forkAgent(
@@ -440,7 +431,7 @@ export class SessionLifecycle {
       header: sourceHeader,
       events,
     } = await readPersistedHubSession(this.ctx, sourceId, options.signal)
-    const record = this.deps.relations.sessionRecord(String(sourceId))
+    const record = this.deps.relations.adapterSession(String(sourceId))
     const sourceRuntime = record === undefined ? undefined : sessionRuntimeOfRecord(record)
     if (sourceRuntime?.kind !== 'adapter') {
       throw new Error('fork source is not an Agent Hub Session: ' + String(sourceId))
@@ -450,12 +441,13 @@ export class SessionLifecycle {
     const parentHandle = this.deps.relations.resumeHandleOf(String(sourceId))
     const boundary = latestTurnBoundary(events)
     if (boundary === undefined) throw new Error('session has no completed turn to fork from')
-    const checkout = await this.deps.checkouts.resolveCheckout(
-      options.target,
-      options.callerSessionId,
-    )
-    const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout.record)
-    const binding = this.deps.checkouts.checkoutBinding(checkout)
+    const owner = options.owner ?? this.deps.groups.ownerOfSession(String(sourceId))
+    if (owner === undefined) throw new Error('fork source has no owner')
+    let target = await this.deps.groups.resolveCreationTarget(owner)
+    if (options.owner === undefined) {
+      const worktree = await this.deps.groups.inheritedWorktreeCwdOf(String(sourceId))
+      if (worktree !== undefined) target = { ...target, cwd: worktree }
+    }
     const childId = newSessionId(entry.adapter.id)
     const title = normalizeTitleOption(options.title)
     let handle: HubHandle | undefined
@@ -463,7 +455,7 @@ export class SessionLifecycle {
       const config = options.config ?? { mode: null }
       const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(
         entry,
-        checkout.record.path,
+        target.cwd,
         config,
         options.model,
         options.reasoningEffort,
@@ -476,17 +468,15 @@ export class SessionLifecycle {
       const data = await source.fork(childId, {
         at: SessionSeq(boundary),
         meta: {
-          cwd: headerCwd,
+          cwd: target.cwd,
           ...(presetId === undefined ? {} : { agentPreset: presetId }),
         },
       })
       const revertMessageIds = revertableMessageIdsThrough(events, boundary)
-      handle = await this.deps.publisher.publishCreated({
+      handle = await this.publishAndBind({
         entry,
-        binding,
+        target,
         sessionId: childId,
-        cwd: headerCwd,
-        workingDirectory: checkout.record.path,
         origin: { kind: 'fork', parentSessionId: String(sourceId) },
         presetId,
         config,
@@ -502,26 +492,19 @@ export class SessionLifecycle {
           )
         },
         ...(title === undefined ? {} : { title }),
-        signal: options.signal,
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
       })
-      if (checkout.created)
-        await this.deps.checkouts.activateCreatedCheckout(checkout.record, handle)
       await handle.agent.reloadRevertPoints()
       return await this.deps.publisher.completeStarted(handle.agent, {
         message,
         createdBy: options.createdBy,
       })
     } catch (error: unknown) {
-      return await this.deps.checkouts.failCreation(
-        childId,
-        handle,
-        error,
-        checkout.created ? checkout.record.id : undefined,
-      )
+      return await this.deps.groups.failCreation(childId, handle, error)
     }
   }
 
-  /** DSH 原生 fork 命中 Hub Session：按 adapter fork 能力创建同 Checkout 的子 Hub Session。 */
+  /** DSH 原生 fork 命中 Hub Session：按 adapter fork 能力创建同 owner 的子 Hub Session。 */
   async forkFromNativeSession(request: SessionForkRequestLike): Promise<SessionForkValueLike> {
     const sourceId = request.sessionId
     if (
@@ -535,7 +518,7 @@ export class SessionLifecycle {
       header: sourceHeader,
       events,
     } = await readPersistedHubSession(this.ctx, sourceId)
-    const record = this.deps.relations.sessionRecord(String(sourceId))
+    const record = this.deps.relations.adapterSession(String(sourceId))
     const sourceRuntime = record === undefined ? undefined : sessionRuntimeOfRecord(record)
     if (sourceRuntime?.kind !== 'adapter') {
       throw new Error('fork source is not an Agent Hub Session: ' + String(sourceId))
@@ -561,8 +544,11 @@ export class SessionLifecycle {
           ')',
       )
     }
-    const checkout = await this.deps.checkouts.resolveCheckout(undefined, String(sourceId))
-    const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout.record)
+    const owner = this.deps.groups.ownerOfSession(String(sourceId))
+    if (owner === undefined) throw new Error('fork source has no owner')
+    let target = await this.deps.groups.resolveCreationTarget(owner)
+    const inheritedWorktree = await this.deps.groups.inheritedWorktreeCwdOf(String(sourceId))
+    if (inheritedWorktree !== undefined) target = { ...target, cwd: inheritedWorktree }
     const childId = newSessionId(entry.adapter.id)
     let handle: HubHandle | undefined
     try {
@@ -570,17 +556,15 @@ export class SessionLifecycle {
       const data = await source.fork(childId, {
         at: SessionSeq(boundary),
         meta: {
-          cwd: headerCwd,
+          cwd: target.cwd,
           ...(presetId === undefined ? {} : { agentPreset: presetId }),
         },
       })
       const revertMessageIds = revertableMessageIdsThrough(events, boundary)
-      handle = await this.deps.publisher.publishCreated({
+      handle = await this.publishAndBind({
         entry,
-        binding: { kind: 'checkout', checkoutId: checkout.record.id },
+        target,
         sessionId: childId,
-        cwd: headerCwd,
-        workingDirectory: checkout.record.path,
         origin: { kind: 'fork', parentSessionId: String(sourceId) },
         presetId,
         data,
@@ -597,20 +581,14 @@ export class SessionLifecycle {
       await handle.agent.reloadRevertPoints()
       return { sessionId: childId }
     } catch (error: unknown) {
-      return await this.deps.checkouts.failCreation(childId, handle, error)
+      return await this.deps.groups.failCreation(childId, handle, error)
     }
   }
 
   async revertAgent(sessionId: string, options: RevertHubAgentOptions): Promise<HubAgentSummary> {
     const id = brandString<SessionId>(sessionId)
-    const { runtime, checkout: boundCheckout } = requireManagedSession(
-      this.deps.relations,
-      sessionId,
-    )
-    if (runtime.kind !== 'adapter') {
-      throw new Error('revert is not supported for native DSH sessions: ' + sessionId)
-    }
-    const adapterId = runtime.adapterId
+    const { record } = requireManagedSession(this.deps.relations, sessionId)
+    const adapterId = record.adapterId
     const live = this.deps.publisher.hubAgent(id)
     if (live !== undefined) await live.flushRevertPoints()
     const {
@@ -627,8 +605,11 @@ export class SessionLifecycle {
     const boundary = resolveRevertBoundary(events, options.messageId)
     if (recordedSelection(events) === undefined)
       throw new Error('session has no recorded model selection')
-    const checkout = await this.deps.checkouts.requireUsableCheckout(boundCheckout.id)
-    const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout)
+    const owner = this.deps.groups.ownerOfSession(sessionId)
+    if (owner === undefined) throw new Error('revert source has no owner')
+    let target = await this.deps.groups.resolveCreationTarget(owner)
+    const inheritedWorktree = await this.deps.groups.inheritedWorktreeCwdOf(sessionId)
+    if (inheritedWorktree !== undefined) target = { ...target, cwd: inheritedWorktree }
     const childId = newSessionId(adapterId)
     const parentHandle = this.deps.relations.resumeHandleOf(sessionId)
     const adapterConfig = this.deps.relations.adapterConfigOf(sessionId)
@@ -637,19 +618,17 @@ export class SessionLifecycle {
     const data = await source.fork(childId, {
       at: SessionSeq(boundary),
       meta: {
-        cwd: headerCwd,
+        cwd: target.cwd,
         ...(header.agentPreset === undefined ? {} : { agentPreset: header.agentPreset }),
       },
     })
     let handle: HubHandle | undefined
     try {
       const revertMessageIds = revertableMessageIdsThrough(events, boundary)
-      handle = await this.deps.publisher.publishCreated({
+      handle = await this.publishAndBind({
         entry,
-        binding: { kind: 'checkout', checkoutId: checkout.id },
+        target,
         sessionId: childId,
-        cwd: headerCwd,
-        workingDirectory: checkout.path,
         origin: { kind: 'revert', parentSessionId: sessionId, token: point.restoreToken },
         presetId: header.agentPreset,
         config: {
@@ -662,7 +641,7 @@ export class SessionLifecycle {
         },
         ...(parentHandle === undefined ? {} : { handshakePersistence: parentHandle }),
         ...(title === null ? {} : { title }),
-        signal: options.signal,
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
       })
       await handle.agent.reloadRevertPoints()
       handle.agent.inbox.clear()
@@ -670,7 +649,7 @@ export class SessionLifecycle {
         createdBy: options.createdBy,
       })
     } catch (error: unknown) {
-      return await this.deps.checkouts.failCreation(childId, handle, error)
+      return await this.deps.groups.failCreation(childId, handle, error)
     }
   }
 
@@ -694,21 +673,19 @@ export class SessionLifecycle {
     const config = options.config ?? { mode: null }
     if (entry.adapter.readHistory === undefined) throw new Error('adapter has no readHistory()')
     const normalizedTitle = normalizeTitleOption(options.title)
-    const checkout = await this.deps.checkouts.resolveCheckout(
-      options.target,
+    const target = await this.deps.groups.resolveCreationTarget(
+      options.owner,
       options.callerSessionId,
     )
     const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(
       entry,
-      checkout.record.path,
+      target.cwd,
       config,
       options.model,
       options.reasoningEffort,
       options.signal,
     )
     const history = await entry.adapter.readHistory(persistence)
-    const headerCwd = this.deps.checkouts.sessionHeaderCwdForCheckout(checkout.record)
-    const binding = this.deps.checkouts.checkoutBinding(checkout)
     const sessionId = newSessionId(entry.adapter.id)
     let handle: HubHandle | undefined
     try {
@@ -718,7 +695,7 @@ export class SessionLifecycle {
         version: SESSION_FORMAT_VERSION,
         id: sessionId,
         createdAt: seed[0]?.time ?? Date.now(),
-        cwd: headerCwd,
+        cwd: target.cwd,
         isSeeded: false,
         ...(presetId === undefined ? {} : { agentPreset: presetId }),
       }
@@ -726,12 +703,10 @@ export class SessionLifecycle {
       const signalOptions: SessionDataCreateOptions =
         options.signal === undefined ? {} : { signal: options.signal }
       const data = await this.ctx.sessionData.create(header, { ...signalOptions, seed })
-      handle = await this.deps.publisher.publishCreated({
+      handle = await this.publishAndBind({
         entry,
-        binding,
+        target,
         sessionId,
-        cwd: headerCwd,
-        workingDirectory: checkout.record.path,
         origin: { kind: 'import' },
         presetId,
         config,
@@ -740,20 +715,13 @@ export class SessionLifecycle {
         data,
         initialPersistence: persistence,
         title: normalizedTitle,
-        signal: options.signal,
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
       })
-      if (checkout.created)
-        await this.deps.checkouts.activateCreatedCheckout(checkout.record, handle)
       return await this.deps.publisher.completeStarted(handle.agent, {
         createdBy: options.createdBy,
       })
     } catch (error: unknown) {
-      return await this.deps.checkouts.failCreation(
-        sessionId,
-        handle,
-        error,
-        checkout.created ? checkout.record.id : undefined,
-      )
+      return await this.deps.groups.failCreation(sessionId, handle, error)
     }
   }
 
@@ -798,7 +766,6 @@ export class SessionLifecycle {
     return await this.deps.publisher.publish({
       mode: 'resume',
       launchOrigin: target.launchOrigin,
-      checkoutId: target.checkout.id,
       sessionId: params.sessionId,
       adapter: target.entry.adapter,
       adapterInfo: target.entry.info,
@@ -809,13 +776,13 @@ export class SessionLifecycle {
     })
   }
 
-  /** 恢复入口共用的身份、能力、模型路由与 Checkout 归属校验。 */
+  /** 恢复入口共用的身份、能力、模型路由与 adapter 记录校验。 */
   private async validateRestoreTarget(
     sessionId: string,
     events: readonly SessionEvent[],
     messages: RestoreMessages,
   ): Promise<RestoreTarget> {
-    const record = this.deps.relations.sessionRecord(sessionId)
+    const record = this.deps.relations.adapterSession(sessionId)
     if (record === undefined) throw new Error(messages.missingRecord)
     const runtime = sessionRuntimeOfRecord(record)
     if (runtime.kind !== 'adapter') {
@@ -829,7 +796,7 @@ export class SessionLifecycle {
     const hasResumeHandle = this.deps.relations.resumeHandleOf(sessionId) !== undefined
     const hasStep = events.some((event) => event.type === 'step/start')
     const launchOrigin: HarnessLaunchOrigin =
-      record.origin !== null && record.origin.kind === 'new' && !hasResumeHandle && !hasStep
+      record.origin.kind === 'new' && !hasResumeHandle && !hasStep
         ? { kind: 'create' }
         : { kind: 'resume' }
     validateOriginCapabilities(entry.info, launchOrigin)
@@ -838,8 +805,7 @@ export class SessionLifecycle {
     if (selection.provider !== harnessProviderId(entry.adapter.id)) {
       throw new Error('session model provider does not match the harness adapter')
     }
-    const checkout = requireSessionCheckout(this.deps.relations, sessionId)
-    return { entry, checkout, launchOrigin }
+    return { entry, launchOrigin }
   }
 
   private async restoreSession(params: RestoreParams): Promise<AgentHandle> {

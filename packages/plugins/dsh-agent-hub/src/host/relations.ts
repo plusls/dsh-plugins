@@ -1,5 +1,6 @@
-/** Agent 关系图、Checkout 与会话状态：只经 DSH storage domain 持久化无法从 Session 日志推导的事实。 */
+/** 关系、归属与 adapter 会话状态：只经 DSH storage domain 持久化无法从 Session 日志推导的事实。 */
 
+import type { Context } from '@deepseek-ai/cordis'
 import {
   defineDomain,
   domainTable,
@@ -11,57 +12,62 @@ import { persistenceSchema } from '../shared/schema/adapter.ts'
 import { parseSchema } from '../shared/schema/common.ts'
 import type { HubSessionAdapter } from '../shared/schema/hub.ts'
 import {
+  adapterSessionRecordSchema,
   birthRecordSchema,
-  checkoutRecordSchema,
-  checkoutArchiveBatchSchema,
   dependencyRecordSchema,
   migrationRecordSchema,
-  storedCheckoutRecordSchema,
+  sessionArchiveBatchSchema,
+  sessionGroupMemberSchema,
+  sessionRevertPointSchema,
   storedSessionAdapterConfigSchema,
   storedSessionAdapterResumeHandleSchema,
-  storedSessionRecordSchema,
-  sessionRevertPointSchema,
+  type AdapterSessionRecord,
   type BirthRecord,
-  type CheckoutArchiveBatch,
-  type CheckoutRecord,
   type DependencyRecord,
   type MigrationRecord,
   type SessionAdapterConfig,
+  type SessionArchiveBatchRecord,
+  type SessionGroupMemberRecord,
   type SessionOrigin,
-  type StoredCheckoutRecord,
+  type SessionRevertPoint,
   type StoredSessionAdapterConfig,
   type StoredSessionAdapterResumeHandle,
-  type StoredSessionRecord,
-  type SessionRevertPoint,
 } from '../shared/schema/storage.ts'
+import {
+  legacyCheckoutArchiveBatchSchema,
+  legacyCheckoutRecordSchema,
+  legacyStoredSessionRecordSchema,
+  type LegacyCheckoutArchiveBatch,
+  type LegacyCheckoutRecord,
+  type LegacyStoredSessionRecord,
+} from './legacy-storage.ts'
 import { HUB_MIGRATIONS } from './migrations.ts'
-import { sessionRuntimeOfRecord } from './session-runtime.ts'
-import { isEarlyStageHubAdapterSessionId } from './session-identity.ts'
 
 export type {
+  AdapterSessionRecord,
   BirthRecord,
-  CheckoutArchiveBatch,
-  CheckoutRecord,
   DependencyRecord,
   SessionRevertPoint,
   SessionAdapterConfig,
+  SessionArchiveBatchRecord,
+  SessionGroupMemberRecord,
   SessionOrigin,
-  StoredSessionRecord,
-  StoredCheckoutRecord,
 }
 
 export const hubDomainSpec = defineDomain({
   name: 'agent_hub',
-  version: 8,
-  // 只兼容从上一版 v7 升级；更早版本由离线迁移整理后再启动。
-  compatibleVersions: [7],
+  version: 9,
+  // v7 与 v8 都可由 v9 schema 解码；v9 迁移只跑一次，之后旧表清空。
+  compatibleVersions: [7, 8],
   tables: {
     births: domainTable<string, BirthRecord>(birthRecordSchema),
     dependencies: domainTable<string, DependencyRecord>(dependencyRecordSchema),
-    checkouts: domainTable<string, StoredCheckoutRecord>(storedCheckoutRecordSchema),
     migrations: domainTable<string, MigrationRecord>(migrationRecordSchema),
-    checkout_archive_batches: domainTable<string, CheckoutArchiveBatch>(checkoutArchiveBatchSchema),
-    sessions: domainTable<string, StoredSessionRecord>(storedSessionRecordSchema),
+    session_group_members: domainTable<string, SessionGroupMemberRecord>(sessionGroupMemberSchema),
+    session_archive_batches: domainTable<string, SessionArchiveBatchRecord>(
+      sessionArchiveBatchSchema,
+    ),
+    adapter_sessions: domainTable<string, AdapterSessionRecord>(adapterSessionRecordSchema),
     session_adapter_configs: domainTable<string, StoredSessionAdapterConfig>(
       storedSessionAdapterConfigSchema,
     ),
@@ -69,16 +75,16 @@ export const hubDomainSpec = defineDomain({
       storedSessionAdapterResumeHandleSchema,
     ),
     session_revert_points: domainTable<string, SessionRevertPoint>(sessionRevertPointSchema),
+    // 仅用于一次性迁移读取；v9 完成迁移后这些表为空。
+    checkouts: domainTable<string, LegacyCheckoutRecord>(legacyCheckoutRecordSchema),
+    checkout_archive_batches: domainTable<string, LegacyCheckoutArchiveBatch>(
+      legacyCheckoutArchiveBatchSchema,
+    ),
+    sessions: domainTable<string, LegacyStoredSessionRecord>(legacyStoredSessionRecordSchema),
   },
 })
 
 export type HubDomain = Domain<typeof hubDomainSpec>
-
-export interface SessionStateSnapshot {
-  readonly session: StoredSessionRecord
-  readonly config?: StoredSessionAdapterConfig
-  readonly resumeHandle?: StoredSessionAdapterResumeHandle
-}
 
 function dependencyKey(parentSessionId: string, childSessionId: string): string {
   return parentSessionId + '|' + childSessionId
@@ -93,10 +99,10 @@ export class HubRelations {
   private readonly domain: HubDomain
   private readonly births: KvTable<string, BirthRecord>
   private readonly dependencies: KvTable<string, DependencyRecord>
-  private readonly checkouts: KvTable<string, StoredCheckoutRecord>
   private readonly migrations: KvTable<string, MigrationRecord>
-  private readonly checkoutArchiveBatches: KvTable<string, CheckoutArchiveBatch>
-  private readonly sessions: KvTable<string, StoredSessionRecord>
+  private readonly sessionGroupMembers: KvTable<string, SessionGroupMemberRecord>
+  private readonly sessionArchiveBatches: KvTable<string, SessionArchiveBatchRecord>
+  private readonly adapterSessions: KvTable<string, AdapterSessionRecord>
   private readonly sessionAdapterConfigs: KvTable<string, StoredSessionAdapterConfig>
   private readonly sessionAdapterResumeHandles: KvTable<string, StoredSessionAdapterResumeHandle>
   private readonly sessionRevertPoints: KvTable<string, SessionRevertPoint>
@@ -106,21 +112,21 @@ export class HubRelations {
     this.domain = domain
     this.births = domain.table('births')
     this.dependencies = domain.table('dependencies')
-    this.checkouts = domain.table('checkouts')
     this.migrations = domain.table('migrations')
-    this.checkoutArchiveBatches = domain.table('checkout_archive_batches')
-    this.sessions = domain.table('sessions')
+    this.sessionGroupMembers = domain.table('session_group_members')
+    this.sessionArchiveBatches = domain.table('session_archive_batches')
+    this.adapterSessions = domain.table('adapter_sessions')
     this.sessionAdapterConfigs = domain.table('session_adapter_configs')
     this.sessionAdapterResumeHandles = domain.table('session_adapter_resume_handles')
     this.sessionRevertPoints = domain.table('session_revert_points')
   }
 
   /** 运行尚未应用的域迁移；每个迁移成功后写迁移表，失败时下次启动会重试。 */
-  async migrate(): Promise<void> {
+  async migrate(ctx: Context): Promise<void> {
     const applied = new Set(this.migrations.keys())
     for (const migration of HUB_MIGRATIONS) {
       if (applied.has(migration.id)) continue
-      await migration.apply(this.domain)
+      await migration.apply(this.domain, ctx)
       await this.migrations.put(migration.id, { appliedAt: Date.now() })
     }
   }
@@ -159,36 +165,24 @@ export class HubRelations {
     return [...this.dependencies.entries()].map(([, record]) => record)
   }
 
-  sessionRecord(sessionId: string): StoredSessionRecord | undefined {
-    return this.sessions.get(sessionId)
-  }
-
-  /** 列出所有绑定到 Checkout 的会话行，包含 adapter 会话与原生 DSH 会话。 */
-  listSessionRecords(): readonly {
-    readonly sessionId: string
-    readonly record: StoredSessionRecord
-  }[] {
-    return [...this.sessions.entries()]
-      .map(([sessionId, record]) => ({ sessionId, record }))
-      .toSorted((left, right) => left.sessionId.localeCompare(right.sessionId))
-  }
-
-  /** 列出所有 adapter 会话的身份，包含冷会话；普通原生 DSH 会话不在其中。 */
+  /** 列出所有 adapter 会话的身份，包含冷会话。 */
   listAdapterSessions(): HubSessionAdapter[] {
-    return [...this.sessions.entries()]
-      .flatMap(([sessionId, record]) => {
-        const runtime = sessionRuntimeOfRecord(record)
-        return runtime.kind === 'adapter'
-          ? [{ sessionId, adapterType: runtime.adapterType, adapterId: runtime.adapterId }]
-          : []
-      })
+    return [...this.adapterSessions.entries()]
+      .map(([sessionId, record]) => ({
+        sessionId,
+        adapterType: record.adapterType,
+        adapterId: record.adapterId,
+      }))
       .toSorted((left, right) => left.sessionId.localeCompare(right.sessionId))
+  }
+
+  adapterSession(sessionId: string): AdapterSessionRecord | undefined {
+    return this.adapterSessions.get(sessionId)
   }
 
   async writeAdapterSession(
     sessionId: string,
     input: {
-      readonly checkoutId: string
       readonly adapterType: string
       readonly adapterId: string
       readonly origin: SessionOrigin
@@ -196,34 +190,100 @@ export class HubRelations {
     },
   ): Promise<void> {
     await this.serializeMembership(async () => {
-      const existing = this.sessions.get(sessionId)
-      if (existing !== undefined)
-        throw new Error(
-          'session ' + sessionId + ' already belongs to checkout ' + existing.checkout_id,
-        )
+      if (this.adapterSessions.get(sessionId) !== undefined) {
+        throw new Error('session ' + sessionId + ' already has an adapter session record')
+      }
       const record = parseSchema(
-        storedSessionRecordSchema,
+        adapterSessionRecordSchema,
         {
-          checkout_id: input.checkoutId,
-          adapter_type: input.adapterType,
-          adapter_id: input.adapterId,
+          adapterType: input.adapterType,
+          adapterId: input.adapterId,
           origin: input.origin,
-          created_at: input.createdAt,
+          createdAt: input.createdAt,
         },
         'adapter session record',
       )
-      await this.sessions.put(sessionId, record)
+      await this.adapterSessions.put(sessionId, record)
     })
   }
 
-  /** 成员写入串行化：检查与插入在同一临界区，避免并发提交互相覆盖。 */
-  private serializeMembership<T>(task: () => Promise<T>): Promise<T> {
+  /** 撤销本次创建提交的主记录；仅用于创建在发布完成前失败的回滚。 */
+  async deleteAdapterSession(sessionId: string): Promise<void> {
+    await this.serializeMembership(async () => {
+      await this.adapterSessions.delete(sessionId)
+    })
+  }
+
+  /** 组关系写入串行化：检查与写入在同一临界区，避免并发提交互相覆盖。 */
+  serializeMembership<T>(task: () => Promise<T>): Promise<T> {
     const next = this.membershipTail.then(task, task)
     this.membershipTail = next.then(
       () => undefined,
       () => undefined,
     )
     return next
+  }
+
+  sessionGroupParentOf(sessionId: string): string | undefined {
+    return this.sessionGroupMembers.get(sessionId)?.parentSessionId
+  }
+
+  listSessionGroupMembers(): readonly {
+    readonly sessionId: string
+    readonly parentSessionId: string
+  }[] {
+    return [...this.sessionGroupMembers.entries()].map(([sessionId, record]) => ({
+      sessionId,
+      parentSessionId: record.parentSessionId,
+    }))
+  }
+
+  directChildrenOf(parentSessionId: string): string[] {
+    return [...this.sessionGroupMembers.entries()]
+      .filter(([, record]) => record.parentSessionId === parentSessionId)
+      .map(([sessionId]) => sessionId)
+      .toSorted()
+  }
+
+  async setSessionGroupParent(sessionId: string, parentSessionId: string): Promise<void> {
+    await this.serializeMembership(async () => {
+      if (sessionId === parentSessionId) throw new Error('a session cannot govern itself')
+      const record = parseSchema(
+        sessionGroupMemberSchema,
+        { parentSessionId },
+        'session group member',
+      )
+      await this.sessionGroupMembers.put(sessionId, record)
+    })
+  }
+
+  async clearSessionGroupParent(sessionId: string): Promise<void> {
+    await this.serializeMembership(async () => {
+      await this.sessionGroupMembers.delete(sessionId)
+    })
+  }
+
+  archiveBatchOf(sessionId: string): SessionArchiveBatchRecord | undefined {
+    return this.sessionArchiveBatches.get(sessionId)
+  }
+
+  async setArchiveBatch(sessionId: string, childSessionIds: readonly string[]): Promise<void> {
+    const record = parseSchema(
+      sessionArchiveBatchSchema,
+      { childSessionIds: [...childSessionIds] },
+      'session archive batch',
+    )
+    await this.sessionArchiveBatches.put(sessionId, record)
+  }
+
+  async clearArchiveBatch(sessionId: string): Promise<void> {
+    await this.sessionArchiveBatches.delete(sessionId)
+  }
+
+  /** 一次写入删除多个归档批次行；恢复失败时不留下部分删除。 */
+  async clearArchiveBatches(sessionIds: readonly string[]): Promise<void> {
+    if (sessionIds.length === 0) return
+    await this.sessionArchiveBatches.deleteMany(sessionIds)
   }
 
   adapterConfigOf(sessionId: string): SessionAdapterConfig {
@@ -304,9 +364,9 @@ export class HubRelations {
     }
   }
 
-  /** 仅清理尚未提交成员关系的会话附属数据；已提交成员关系不可删除。 */
+  /** 仅清理尚未提交 adapter 会话记录的附属数据；已提交会话不可删除。 */
   async deleteUncommittedSessionArtifacts(sessionId: string): Promise<void> {
-    if (this.sessions.get(sessionId) !== undefined) {
+    if (this.adapterSessions.get(sessionId) !== undefined) {
       throw new Error('cannot clean artifacts of committed session ' + sessionId)
     }
     await this.sessionAdapterConfigs.delete(sessionId)
@@ -314,9 +374,9 @@ export class HubRelations {
     await this.deleteRevertPoints(sessionId)
   }
 
-  /** 启动清理：删除没有主成员记录的孤立配置、恢复句柄、回退点与归档批次。 */
+  /** 启动清理：删除没有 adapter 会话记录的孤立配置、恢复句柄与回退点。 */
   async cleanupOrphanArtifacts(): Promise<void> {
-    const members = new Set([...this.sessions.entries()].map(([sessionId]) => sessionId))
+    const members = new Set(this.adapterSessions.keys())
     for (const [sessionId] of this.sessionAdapterConfigs.entries()) {
       if (!members.has(sessionId)) await this.sessionAdapterConfigs.delete(sessionId)
     }
@@ -326,102 +386,5 @@ export class HubRelations {
     for (const [key, point] of this.sessionRevertPoints.entries()) {
       if (!members.has(point.sessionId)) await this.sessionRevertPoints.delete(key)
     }
-    for (const [checkoutId] of this.checkoutArchiveBatches.entries()) {
-      if (this.checkouts.get(checkoutId) === undefined)
-        await this.checkoutArchiveBatches.delete(checkoutId)
-    }
-  }
-
-  async bindSessionCheckout(
-    sessionId: string,
-    checkoutId: string,
-    createdAt: number,
-  ): Promise<void> {
-    if (this.checkouts.get(checkoutId) === undefined)
-      throw new Error('unknown checkout ' + checkoutId)
-    await this.serializeMembership(async () => {
-      const existing = this.sessions.get(sessionId)
-      if (existing !== undefined)
-        throw new Error(
-          'session ' + sessionId + ' already belongs to checkout ' + existing.checkout_id,
-        )
-      if (isEarlyStageHubAdapterSessionId(sessionId)) {
-        throw new Error(
-          'cannot bind a Hub adapter session through native checkout binding: ' + sessionId,
-        )
-      }
-      const record = parseSchema(
-        storedSessionRecordSchema,
-        {
-          checkout_id: checkoutId,
-          adapter_type: null,
-          adapter_id: null,
-          origin: null,
-          created_at: createdAt,
-        },
-        'session record',
-      )
-      await this.sessions.put(sessionId, record)
-    })
-  }
-
-  checkoutOfSession(sessionId: string): CheckoutRecord | undefined {
-    const record = this.sessions.get(sessionId)
-    return record === undefined ? undefined : this.checkout(record.checkout_id)
-  }
-
-  sessionIdsOfCheckout(checkoutId: string): string[] {
-    return [...this.sessions.entries()]
-      .filter(([, record]) => record.checkout_id === checkoutId)
-      .toSorted(
-        ([leftId, left], [rightId, right]) =>
-          left.created_at - right.created_at || leftId.localeCompare(rightId),
-      )
-      .map(([sessionId]) => sessionId)
-  }
-
-  listCheckouts(): CheckoutRecord[] {
-    return [...this.checkouts.entries()]
-      .map(([, record]) => parseSchema(checkoutRecordSchema, record, 'checkout record'))
-      .toSorted((left, right) => left.createdAt - right.createdAt)
-  }
-
-  checkout(id: string): CheckoutRecord | undefined {
-    const record = this.checkouts.get(id)
-    return record === undefined
-      ? undefined
-      : parseSchema(checkoutRecordSchema, record, 'checkout record')
-  }
-
-  storedCheckouts(): [string, StoredCheckoutRecord][] {
-    return [...this.checkouts.entries()]
-  }
-
-  async putCheckout(record: CheckoutRecord): Promise<void> {
-    await this.checkouts.put(
-      record.id,
-      parseSchema(checkoutRecordSchema, record, 'checkout record'),
-    )
-  }
-
-  /** 只删除确认没有任何成员的 Checkout；不级联删除会话数据。 */
-  async deleteEmptyCheckout(id: string): Promise<boolean> {
-    return await this.serializeMembership(async () => {
-      if ([...this.sessions.entries()].some(([, record]) => record.checkout_id === id)) return false
-      await this.checkoutArchiveBatches.delete(id)
-      return await this.checkouts.delete(id)
-    })
-  }
-
-  archiveBatchOf(checkoutId: string): CheckoutArchiveBatch | undefined {
-    return this.checkoutArchiveBatches.get(checkoutId)
-  }
-
-  async setArchiveBatch(checkoutId: string, batch: CheckoutArchiveBatch): Promise<void> {
-    await this.checkoutArchiveBatches.put(checkoutId, batch)
-  }
-
-  async clearArchiveBatch(checkoutId: string): Promise<void> {
-    await this.checkoutArchiveBatches.delete(checkoutId)
   }
 }

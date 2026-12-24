@@ -1,4 +1,4 @@
-/** Session Controller fork 桥：普通 Session 继承源 Checkout，Hub Session 路由到 adapter fork 与能力校验。 */
+/** Session Controller fork 桥：普通 Session 继承源归属，Hub Session 路由到 adapter fork 与能力校验。 */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionForkRequestLike, SessionForkValueLike } from '../ambient.ts'

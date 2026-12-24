@@ -11,24 +11,12 @@ import type {
 import type { AdapterView } from './adapter-registry.ts'
 import { externalToolsOf } from './records.ts'
 import type { JsonValue } from '../shared/schema/common.ts'
-import type { CheckoutRecord } from '../shared/schema/storage.ts'
 import type { AgentSnapshot } from './session-operations.ts'
 
 export const DEFAULT_QUERY_LIMIT = 50
 export const MAX_QUERY_LIMIT = 200
 export const DEFAULT_ACTIVITY_LIMIT = 20
 export const MAX_ACTIVITY_LIMIT = 100
-
-export interface CheckoutOutput {
-  readonly checkoutId: string
-  /** title 为 null 表示未自定义标题，自动跟随首会话标题。 */
-  readonly title: string | null
-  readonly path: string
-  readonly kind: 'local' | 'worktree'
-  readonly workspaceId: string
-  readonly archived: boolean
-  readonly createdAt: number
-}
 
 interface AdapterOutputBase {
   readonly id: string
@@ -81,13 +69,6 @@ const agentCursorSchema = z.object({
   updatedAt: z.number(),
   sessionId: z.string(),
 })
-const checkoutCursorSchema = z.object({
-  v: z.literal(1),
-  archived: z.boolean(),
-  createdAt: z.number(),
-  checkoutId: z.string(),
-})
-
 export function normalizeLimit(value: number | undefined, fallback: number, max: number): number {
   if (value === undefined) return fallback
   if (!Number.isSafeInteger(value) || value <= 0)
@@ -394,84 +375,4 @@ export function projectAgentList(
   const nextCursor =
     filtered.length > page.limit && last !== undefined ? encodeAgentCursor(last) : undefined
   return { agents: outputsPage, ...(nextCursor === undefined ? {} : { nextCursor }) }
-}
-
-export interface CheckoutPageCursor {
-  readonly archived: boolean
-  readonly createdAt: number
-  readonly checkoutId: string
-}
-
-export interface CheckoutListPage {
-  readonly limit: number
-  readonly cursorKey?: CheckoutPageCursor
-}
-
-function checkoutSortKey(output: CheckoutOutput): CheckoutPageCursor {
-  return { archived: output.archived, createdAt: output.createdAt, checkoutId: output.checkoutId }
-}
-
-function compareCheckoutSortKeys(left: CheckoutPageCursor, right: CheckoutPageCursor): number {
-  if (left.archived !== right.archived) return left.archived ? 1 : -1
-  if (left.createdAt !== right.createdAt) return right.createdAt - left.createdAt
-  return left.checkoutId.localeCompare(right.checkoutId)
-}
-
-function encodeCheckoutCursor(output: CheckoutOutput): string {
-  return encodeCursor({
-    v: 1,
-    archived: output.archived,
-    createdAt: output.createdAt,
-    checkoutId: output.checkoutId,
-  })
-}
-
-function decodeCheckoutCursor(value: string): CheckoutPageCursor {
-  const parsed = decodeCursorPayload(value, checkoutCursorSchema)
-  return { archived: parsed.archived, createdAt: parsed.createdAt, checkoutId: parsed.checkoutId }
-}
-
-function checkoutOutput(record: CheckoutRecord): CheckoutOutput {
-  return {
-    checkoutId: record.id,
-    title: record.title,
-    path: record.path,
-    kind: record.kind,
-    workspaceId: record.workspaceId,
-    archived: record.archived,
-    createdAt: record.createdAt,
-  }
-}
-
-/** 在读取 Checkout 记录前完成 limit 与 cursor 校验，非法参数立刻抛出 TypeError。 */
-export function prepareCheckoutListPage(options: {
-  readonly limit?: number
-  readonly cursor?: string
-}): CheckoutListPage {
-  const limit = normalizeLimit(options.limit, DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT)
-  if (options.cursor === undefined) return { limit }
-  return { limit, cursorKey: decodeCheckoutCursor(options.cursor) }
-}
-
-/** 工具侧统一负责 checkout 列表的排序、游标分页与字段裁剪。 */
-export function projectCheckoutList(
-  records: readonly CheckoutRecord[],
-  page: CheckoutListPage,
-): { readonly checkouts: readonly CheckoutOutput[]; readonly nextCursor?: string } {
-  let filtered = records
-    .map(checkoutOutput)
-    .toSorted((left, right) =>
-      compareCheckoutSortKeys(checkoutSortKey(left), checkoutSortKey(right)),
-    )
-  const cursorKey = page.cursorKey
-  if (cursorKey !== undefined) {
-    filtered = filtered.filter(
-      (output) => compareCheckoutSortKeys(checkoutSortKey(output), cursorKey) > 0,
-    )
-  }
-  const outputsPage = filtered.slice(0, page.limit)
-  const last = outputsPage.at(-1)
-  const nextCursor =
-    filtered.length > page.limit && last !== undefined ? encodeCheckoutCursor(last) : undefined
-  return { checkouts: outputsPage, ...(nextCursor === undefined ? {} : { nextCursor }) }
 }

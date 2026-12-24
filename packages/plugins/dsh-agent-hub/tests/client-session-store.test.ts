@@ -33,6 +33,7 @@ function sessionState(sessionId: string, status: HubSessionState['status']): Hub
   const base = {
     sessionId,
     adapterId: 'fake',
+    workspaceId: null,
     selection: { model: 'fake-model', reasoningEffort: null },
     config: { model: 'fake-model', reasoningEffort: null, providerOptions: {} },
     capabilities: {
@@ -56,11 +57,11 @@ function sessionState(sessionId: string, status: HubSessionState['status']): Hub
     },
     revertableMessageIds: [],
   }
-  if (status === 'cold') return { ...base, status: 'cold', checkoutId: 'checkout', catalog: null }
+  if (status === 'cold') return { ...base, status: 'cold', parentSessionId: null, catalog: null }
   return {
     ...base,
     status,
-    checkoutId: 'checkout',
+    parentSessionId: null,
     catalog: {
       models: [],
       modes: [],
@@ -321,7 +322,7 @@ function revertChildResponse(childId: string): Response {
     JSON.stringify({
       sessionId: childId,
       adapterId: 'fake',
-      checkoutId: 'checkout',
+      parentSessionId: null,
       status: 'idle',
     }),
     {

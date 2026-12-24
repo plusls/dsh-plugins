@@ -13,6 +13,7 @@ import {
   timelineRecordEvents,
   withCtx,
   workspaceDir,
+  workspaceOwner,
 } from './support/hub-harness.ts'
 import {
   externalToolCallSchema,
@@ -108,7 +109,7 @@ describe('agent hub: external harness tools', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'tools',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       expect(events.some((event) => event.type === 'tool/call')).toBe(false)
@@ -164,7 +165,7 @@ describe('agent hub: external harness tools', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'abort',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const stored = await storedEvents(ctx, summary.sessionId)
@@ -197,7 +198,7 @@ describe('agent hub: external harness tools', () => {
       const summary = await ctx.agentHub.startAgent({
         message: 'no capability',
         runtime: { kind: 'adapter', adapterId: 'fake' },
-        target: { kind: 'new-checkout', cwd: root },
+        owner: await workspaceOwner(ctx, root),
       })
       await liveAgent(ctx, summary.sessionId).whenIdle()
       const turnEnd = events.findLast((event) => event.type === 'turn/end')
@@ -252,7 +253,7 @@ describe('agent hub: external harness tools', () => {
         const summary = await ctx.agentHub.startAgent({
           message: 'invalid',
           runtime: { kind: 'adapter', adapterId: 'fake' },
-          target: { kind: 'new-checkout', cwd: root },
+          owner: await workspaceOwner(ctx, root),
         })
         await liveAgent(ctx, summary.sessionId).whenIdle()
         const turnEnd = events.findLast((event) => event.type === 'turn/end')

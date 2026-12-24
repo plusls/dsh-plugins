@@ -1,4 +1,4 @@
-/** Agent Hub 管理页：适配器状态、原生会话导入与已归档 Checkout 管理。 */
+/** Agent Hub 管理页：适配器状态与原生会话导入。 */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type {
@@ -6,30 +6,21 @@ import type {
   PropsRuntime,
   TranslateNS,
 } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
-import { Button, SegmentedTabs, StateDot, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   importHubSession,
   listHubSessions,
   refreshHubAdapters,
-  setHubCheckoutArchived,
   type HubAdapterView,
-  type HubCheckoutView,
   type HubSessionSummary,
+  type HubWorkspaceView,
 } from './api.ts'
-import {
-  CheckoutPicker,
-  checkoutSelectionPayload,
-  EMPTY_CHECKOUT_SELECTION,
-  type CheckoutSelection,
-} from './CheckoutPicker.tsx'
-import { checkoutDisplayTitle, useHubData } from './hub-data.ts'
+import { useHubData } from './hub-data.ts'
 import { PANEL_STYLES, SESSION_MARK_STYLES } from './styles.ts'
 import { errorText } from '../shared/error-text.ts'
 
 export type AgentHubPageProps = PropsRuntime<'main'> & PropsLocale<'agentHub'>
 
-/** 左侧栏入口图标。 */
 export function AgentHubIcon(): ReactNode {
   return (
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
@@ -45,21 +36,22 @@ export function AgentHubIcon(): ReactNode {
 
 interface NativeSessionImportProps {
   readonly adapter: HubAdapterView
-  readonly checkouts: readonly HubCheckoutView[]
-  readonly sessionState: SessionListState
+  readonly workspaces: readonly HubWorkspaceView[]
   readonly t: TranslateNS<'agentHub'>
 }
 
-/** 单个 adapter 的原生会话拉取与导入控件。 */
+/** 单个 adapter 的原生会话拉取与导入控件；导入目标选择 Workspace owner。 */
 function NativeSessionImport(props: NativeSessionImportProps): ReactNode {
-  const { adapter, checkouts, sessionState, t } = props
+  const { adapter, workspaces, t } = props
   const [open, setOpen] = useState(false)
   const [sessions, setSessions] = useState<readonly HubSessionSummary[] | undefined>(undefined)
   const [selected, setSelected] = useState<number | undefined>(undefined)
-  const [selection, setSelection] = useState<CheckoutSelection>(EMPTY_CHECKOUT_SELECTION)
+  const [workspaceId, setWorkspaceId] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
-  const target = checkoutSelectionPayload(selection, checkouts)
+  const targetWorkspaceId = workspaces.some((workspace) => workspace.id === workspaceId)
+    ? workspaceId
+    : undefined
 
   const blockedReason = !adapter.status.available
     ? t('unavailable') + ': ' + adapter.status.diagnostic
@@ -82,7 +74,7 @@ function NativeSessionImport(props: NativeSessionImportProps): ReactNode {
   }
 
   const importSelected = async (): Promise<void> => {
-    if (sessions === undefined || selected === undefined || target === undefined) return
+    if (sessions === undefined || selected === undefined || targetWorkspaceId === undefined) return
     const summary = sessions[selected]
     if (summary === undefined) return
     setBusy(true)
@@ -91,12 +83,12 @@ function NativeSessionImport(props: NativeSessionImportProps): ReactNode {
       await importHubSession({
         adapterId: adapter.id,
         persistence: summary.persistence,
-        ...(target === null ? {} : { target }),
+        owner: { kind: 'workspace', workspaceId: targetWorkspaceId },
         ...(summary.title === undefined ? {} : { title: summary.title }),
       })
       setSessions(undefined)
       setSelected(undefined)
-      setSelection(EMPTY_CHECKOUT_SELECTION)
+      setWorkspaceId('')
       setOpen(false)
     } catch (caught: unknown) {
       setError(t('importFailed') + ': ' + errorText(caught))
@@ -157,20 +149,31 @@ function NativeSessionImport(props: NativeSessionImportProps): ReactNode {
                   </span>
                 </label>
               ))}
-              <CheckoutPicker
-                checkouts={checkouts}
-                sessions={sessionState}
-                selection={selection}
+              <select
+                className="ahb-select"
+                value={workspaceId}
                 disabled={busy}
-                t={t}
-                onChange={setSelection}
-              />
+                aria-label={t('selectWorkspace')}
+                onChange={(event) => {
+                  setWorkspaceId(event.target.value)
+                }}
+              >
+                <option value="">{t('selectWorkspace')}</option>
+                {workspaces.map((workspace) => (
+                  <option key={workspace.id} value={workspace.id}>
+                    {workspace.title}
+                  </option>
+                ))}
+              </select>
               <div>
                 <Button
                   variant="outline"
                   size="sm"
                   disabled={
-                    busy || blockedReason !== undefined || selected === undefined || target === null
+                    busy ||
+                    blockedReason !== undefined ||
+                    selected === undefined ||
+                    targetWorkspaceId === undefined
                   }
                   onClick={() => {
                     void importSelected()
@@ -187,42 +190,6 @@ function NativeSessionImport(props: NativeSessionImportProps): ReactNode {
   )
 }
 
-interface CheckoutRowProps {
-  readonly checkout: HubCheckoutView
-  readonly title: string
-  readonly busy: boolean
-  readonly t: TranslateNS<'agentHub'>
-  readonly onToggleArchive: () => void
-}
-
-function CheckoutRow({ checkout, title, busy, t, onToggleArchive }: CheckoutRowProps): ReactNode {
-  return (
-    <div className="ahb-pageRow">
-      <div className="ahb-pageRowLine">
-        <span className="ahb-pageRowMain">
-          <span className="ahb-pageRowTitle">
-            {title}
-            {checkout.archived ? <Tag>{t('archived')}</Tag> : null}
-          </span>
-          <span className="ahb-pageRowMeta ahb-wrap">{checkout.path}</span>
-        </span>
-        {checkout.archived ? (
-          <span className="ahb-pageRowActions">
-            <Button variant="outline" size="sm" disabled={busy} onClick={onToggleArchive}>
-              {t('unarchive')}
-            </Button>
-          </span>
-        ) : null}
-      </div>
-      <div className="ahb-pageRowBody">
-        <span className="ahb-pageRowTags">
-          <Tag>{checkout.kind}</Tag>
-        </span>
-      </div>
-    </div>
-  )
-}
-
 export function AgentHubPage(props: AgentHubPageProps): ReactNode {
   const { t, useSessions, useWorkspaces, useSessionStatus } = props
   const sessions = useSessions((state) => state)
@@ -230,9 +197,7 @@ export function AgentHubPage(props: AgentHubPageProps): ReactNode {
   const sessionStatuses = useSessionStatus((state) => state)
   const data = useHubData(sessions, workspaces, sessionStatuses)
   const [actionError, setActionError] = useState<string | undefined>(undefined)
-  const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
-  const [showArchived, setShowArchived] = useState(false)
   const autoRefreshed = useRef(false)
 
   const refreshAdapters = useCallback(async (): Promise<void> => {
@@ -253,21 +218,6 @@ export function AgentHubPage(props: AgentHubPageProps): ReactNode {
     void refreshAdapters()
   }, [refreshAdapters])
 
-  const act = useCallback(
-    async (operation: () => Promise<unknown>) => {
-      setBusy(true)
-      setActionError(undefined)
-      try {
-        await operation()
-      } catch (caught: unknown) {
-        setActionError(t('actionFailed') + ': ' + errorText(caught))
-      } finally {
-        setBusy(false)
-      }
-    },
-    [t],
-  )
-
   if (data.hub === undefined) {
     return (
       <div className="ahb-page">
@@ -282,9 +232,9 @@ export function AgentHubPage(props: AgentHubPageProps): ReactNode {
       </div>
     )
   }
+
   const state = data.hub
   const error = data.error ?? actionError
-  const visibleCheckouts = state.checkouts.filter((checkout) => checkout.archived === showArchived)
   return (
     <div className="ahb-page">
       <style>{SESSION_MARK_STYLES + PANEL_STYLES}</style>
@@ -305,7 +255,7 @@ export function AgentHubPage(props: AgentHubPageProps): ReactNode {
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={refreshing || busy}
+                  disabled={refreshing}
                   onClick={() => {
                     void refreshAdapters()
                   }}
@@ -318,126 +268,55 @@ export function AgentHubPage(props: AgentHubPageProps): ReactNode {
               <p className="ahb-muted">{t('noAdapters')}</p>
             ) : (
               <div className="ahb-pageRows">
-                {state.adapters.map((adapter) => {
-                  const warnings = adapter.status.warnings
-                  const info = adapter.status.info
-                  return (
-                    <div className="ahb-pageGroup" key={adapter.id}>
-                      <div className="ahb-pageRow">
-                        <div className="ahb-pageRowLine">
-                          <span className="ahb-pageRowMain">
-                            <span className="ahb-pageRowTitle">
-                              <StateDot state={adapter.status.available ? 'done' : 'error'} />
-                              {adapter.displayName === undefined ? adapter.id : adapter.displayName}
-                            </span>
-                            <span className="ahb-pageRowMeta ahb-wrap">
-                              {adapter.status.available
-                                ? t('available')
-                                : t('unavailable') + ': ' + adapter.status.diagnostic}
-                            </span>
+                {state.adapters.map((adapter) => (
+                  <div className="ahb-pageGroup" key={adapter.id}>
+                    <div className="ahb-pageRow">
+                      <div className="ahb-pageRowLine">
+                        <span className="ahb-pageRowMain">
+                          <span className="ahb-pageRowTitle">
+                            <StateDot state={adapter.status.available ? 'done' : 'error'} />
+                            {adapter.displayName === undefined ? adapter.id : adapter.displayName}
                           </span>
-                        </div>
-                        {warnings.length === 0 ? null : (
-                          <div className="ahb-pageRowBody">
-                            {warnings.map((warning, index) => (
-                              <span
-                                className="ahb-warning"
-                                key={adapter.id + ':warning:' + String(index)}
-                              >
-                                {t('warning')}: {warning}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        {info.length === 0 ? null : (
-                          <div className="ahb-pageRowBody ahb-adapterInfoList">
-                            {info.map((item, index) => (
-                              <div
-                                className="ahb-adapterInfo"
-                                key={adapter.id + ':info:' + String(index)}
-                              >
-                                <span className="ahb-adapterInfoLabel">{item.label}</span>
-                                <span className="ahb-adapterInfoValue">{item.value}</span>
-                                {item.description === null ? null : (
-                                  <span className="ahb-adapterInfoDescription">
-                                    {item.description}
-                                  </span>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
+                          <span className="ahb-pageRowMeta ahb-wrap">
+                            {adapter.status.available
+                              ? t('available')
+                              : t('unavailable') + ': ' + adapter.status.diagnostic}
+                          </span>
+                        </span>
                       </div>
-                      <NativeSessionImport
-                        adapter={adapter}
-                        checkouts={state.checkouts}
-                        sessionState={sessions}
-                        t={t}
-                      />
+                      {adapter.status.warnings.length === 0 ? null : (
+                        <div className="ahb-pageRowBody">
+                          {adapter.status.warnings.map((warning, index) => (
+                            <span
+                              className="ahb-warning"
+                              key={adapter.id + ':warning:' + String(index)}
+                            >
+                              {t('warning')}: {warning}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {adapter.status.info.length === 0 ? null : (
+                        <div className="ahb-pageRowBody ahb-adapterInfoList">
+                          {adapter.status.info.map((item, index) => (
+                            <div
+                              className="ahb-adapterInfo"
+                              key={adapter.id + ':info:' + String(index)}
+                            >
+                              <span className="ahb-adapterInfoLabel">{item.label}</span>
+                              <span className="ahb-adapterInfoValue">{item.value}</span>
+                              {item.description === null ? null : (
+                                <span className="ahb-adapterInfoDescription">
+                                  {item.description}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  )
-                })}
-              </div>
-            )}
-          </section>
-          <section className="ahb-pageSection">
-            <div className="ahb-sectionHead">
-              <SegmentedTabs
-                items={[
-                  {
-                    value: 'active',
-                    label: t('checkouts'),
-                    id: 'agent-hub-checkouts-tab',
-                    panelId: 'agent-hub-checkouts-panel',
-                  },
-                  {
-                    value: 'archived',
-                    label: t('archivedCheckouts'),
-                    id: 'agent-hub-archived-checkouts-tab',
-                    panelId: 'agent-hub-checkouts-panel',
-                  },
-                ]}
-                value={showArchived ? 'archived' : 'active'}
-                onChange={(next) => {
-                  setShowArchived(next === 'archived')
-                }}
-                label={t('checkoutFilter')}
-                size="sm"
-              />
-            </div>
-            {visibleCheckouts.length === 0 ? (
-              <p
-                id="agent-hub-checkouts-panel"
-                role="tabpanel"
-                aria-labelledby={
-                  showArchived ? 'agent-hub-archived-checkouts-tab' : 'agent-hub-checkouts-tab'
-                }
-                className="ahb-muted"
-              >
-                {showArchived ? t('noArchivedCheckouts') : t('noCheckouts')}
-              </p>
-            ) : (
-              <div
-                id="agent-hub-checkouts-panel"
-                role="tabpanel"
-                aria-labelledby={
-                  showArchived ? 'agent-hub-archived-checkouts-tab' : 'agent-hub-checkouts-tab'
-                }
-                className="ahb-pageRows"
-              >
-                {visibleCheckouts.map((checkout) => (
-                  <CheckoutRow
-                    key={checkout.id}
-                    checkout={checkout}
-                    title={checkoutDisplayTitle(checkout, sessions)}
-                    busy={busy}
-                    t={t}
-                    onToggleArchive={() => {
-                      void act(async () => {
-                        await setHubCheckoutArchived(checkout.id, false)
-                      })
-                    }}
-                  />
+                    <NativeSessionImport adapter={adapter} workspaces={state.workspaces} t={t} />
+                  </div>
                 ))}
               </div>
             )}

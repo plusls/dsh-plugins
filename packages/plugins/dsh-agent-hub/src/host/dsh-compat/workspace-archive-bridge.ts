@@ -1,6 +1,8 @@
-/** WorkspaceRegistry.archiveSession 包装：把 Checkout 首会话的归档请求重定向为 Checkout 归档语义。 */
+/** WorkspaceRegistry 归档/恢复包装：把原生入口接入 session_group 级联语义。 */
 
+import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { WorkspaceRegistryLike } from '../ambient.ts'
 import { methodOf, replaceInstanceMethod } from '../../shared/prototype-method.ts'
 
@@ -9,14 +11,21 @@ export interface ArchiveSessionOptionsLike {
 }
 
 export interface WorkspaceArchiveBridgeHooks {
-  /** 返回要重定向的 Checkout id；非首会话、已归档 Checkout 或已归档 Session 返回 undefined。 */
-  firstSessionCheckout: (sessionId: string) => string | undefined
-  /** 以 Checkout 归档语义处理首会话归档；活跃且未要求停止时应抛 WorkspaceActiveSessionError。 */
-  archiveFirstSession: (sessionId: SessionId, options: ArchiveSessionOptionsLike) => Promise<void>
+  archive: (
+    sessionId: SessionId,
+    options: ArchiveSessionOptionsLike,
+    direct: () => Promise<void>,
+  ) => Promise<void>
+  unarchive: (sessionId: SessionId, direct: () => Promise<void>) => Promise<void>
+  archiveAll?: (
+    workspaceId: string,
+    direct: (workspaceId: string) => Promise<readonly SessionId[] | undefined>,
+  ) => Promise<readonly SessionId[] | undefined>
 }
 
 export interface WorkspaceArchiveBridge {
   archiveSessionDirect: (sessionId: SessionId, options?: ArchiveSessionOptionsLike) => Promise<void>
+  unarchiveSessionDirect: (sessionId: SessionId) => Promise<void>
   restore: () => void
 }
 
@@ -24,42 +33,77 @@ function isArchiveMethod(value: unknown): value is WorkspaceRegistryLike['archiv
   return typeof value === 'function'
 }
 
+function isUnarchiveMethod(value: unknown): value is WorkspaceRegistryLike['unarchiveSession'] {
+  return typeof value === 'function'
+}
+
+type ArchiveAllMethod = NonNullable<WorkspaceRegistryLike['archiveAllSessions']>
+
+function isArchiveAllMethod(value: unknown): value is ArchiveAllMethod {
+  return typeof value === 'function'
+}
+
 export function installWorkspaceArchiveBridge(
   registry: WorkspaceRegistryLike,
   hooks: WorkspaceArchiveBridgeHooks,
 ): WorkspaceArchiveBridge {
-  const original = methodOf(registry, 'archiveSession')
-  if (!isArchiveMethod(original))
-    throw new Error('workspaceRegistry.archiveSession is not a method')
-  const originalArchive = original
-  const activeFirstSessions = new Set<string>()
-  const direct = async (
+  const originalArchive = methodOf(registry, 'archiveSession')
+  const originalUnarchive = methodOf(registry, 'unarchiveSession')
+  const originalArchiveAll = methodOf(registry, 'archiveAllSessions')
+  if (!isArchiveMethod(originalArchive) || !isUnarchiveMethod(originalUnarchive)) {
+    throw new Error('workspaceRegistry archive methods are unavailable')
+  }
+  const archiveMethod = originalArchive
+  const unarchiveMethod = originalUnarchive
+  const archiveAllMethod = isArchiveAllMethod(originalArchiveAll) ? originalArchiveAll : undefined
+  const directArchiveAll = async (
+    workspaceId: string,
+  ): Promise<readonly SessionId[] | undefined> => {
+    if (archiveAllMethod === undefined) return undefined
+    return await archiveAllMethod.call(registry, brandString<WorkspaceId>(workspaceId))
+  }
+  const directArchive = async (
     sessionId: SessionId,
     options?: ArchiveSessionOptionsLike,
   ): Promise<void> => {
-    await originalArchive.call(
+    await archiveMethod.call(
       registry,
       sessionId,
       options === undefined ? undefined : { ...options },
     )
   }
-  const wrapped: WorkspaceRegistryLike['archiveSession'] = async function (sessionId, options) {
-    const key = String(sessionId)
-    if (activeFirstSessions.has(key) || registry.archivedSessionIds.includes(sessionId)) {
-      return await direct(sessionId, options)
-    }
-    const checkoutId = hooks.firstSessionCheckout(key)
-    if (checkoutId === undefined) return await direct(sessionId, options)
-    activeFirstSessions.add(key)
-    try {
-      await hooks.archiveFirstSession(sessionId, options ?? {})
-    } finally {
-      activeFirstSessions.delete(key)
-    }
+  const directUnarchive = async (sessionId: SessionId): Promise<void> => {
+    await unarchiveMethod.call(registry, sessionId)
   }
-  const restore = replaceInstanceMethod(registry, 'archiveSession', wrapped)
+  const wrappedArchive: WorkspaceRegistryLike['archiveSession'] = async function (
+    sessionId,
+    options,
+  ) {
+    await hooks.archive(
+      sessionId,
+      options === undefined ? {} : { ...options },
+      async () => await directArchive(sessionId, options),
+    )
+  }
+  const wrappedUnarchive: WorkspaceRegistryLike['unarchiveSession'] = async function (sessionId) {
+    await hooks.unarchive(sessionId, async () => await directUnarchive(sessionId))
+  }
+  const restoreArchive = replaceInstanceMethod(registry, 'archiveSession', wrappedArchive)
+  const restoreUnarchive = replaceInstanceMethod(registry, 'unarchiveSession', wrappedUnarchive)
+  let restoreArchiveAll: (() => void) | undefined
+  if (archiveAllMethod !== undefined && hooks.archiveAll !== undefined) {
+    const wrappedArchiveAll: ArchiveAllMethod = async function (workspaceId) {
+      return await hooks.archiveAll!(String(workspaceId), directArchiveAll)
+    }
+    restoreArchiveAll = replaceInstanceMethod(registry, 'archiveAllSessions', wrappedArchiveAll)
+  }
   return {
-    archiveSessionDirect: direct,
-    restore,
+    archiveSessionDirect: directArchive,
+    unarchiveSessionDirect: directUnarchive,
+    restore: () => {
+      restoreArchiveAll?.()
+      restoreUnarchive()
+      restoreArchive()
+    },
   }
 }

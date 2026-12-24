@@ -38,8 +38,6 @@ export interface ToolHostInit {
 export type ToolHostDescriptor = HarnessToolDefinition
 export type ToolHostOutcome = HarnessToolResult
 
-const CHECKOUT_MUTATING_TOOLS = new Set(['enter_worktree', 'exit_worktree'])
-
 export class HubToolHost {
   private fallbackToolStep: ToolStep | undefined
 
@@ -53,21 +51,14 @@ export class HubToolHost {
     const turn = this.host.currentTurn()
     const step = turn === undefined ? this.fallbackToolStep : turn.toolStep
     if (step === undefined) throw new Error('no active harness tool step')
-    return step.declarations
-      .filter((definition) => !CHECKOUT_MUTATING_TOOLS.has(definition.name))
-      .map((definition) => ({
-        name: definition.name,
-        description: definition.description,
-        parameters: definition.parameters,
-      }))
+    return step.declarations.map((definition) => ({
+      name: definition.name,
+      description: definition.description,
+      parameters: definition.parameters,
+    }))
   }
 
   async executeTool(request: HarnessToolCall): Promise<ToolHostOutcome> {
-    if (CHECKOUT_MUTATING_TOOLS.has(request.name)) {
-      throw new Error(
-        'Hub Agents have a fixed checkout; start an Agent in the target checkout instead',
-      )
-    }
     const claim = await this.host.claimToolCall(request)
     const signal = AbortSignal.any([request.signal, claim.signal, this.host.lifetimeSignal])
     try {

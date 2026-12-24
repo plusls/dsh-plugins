@@ -1,16 +1,13 @@
-/** SessionLifecycle 的共享类型与纯辅助函数：会话 ID、配置记录、origin 能力校验和目录规范化。 */
+/** SessionLifecycle 的共享类型与纯辅助函数：会话 ID、配置记录与 origin 能力校验。 */
 
 import { randomUUID } from 'node:crypto'
-import { stat } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { realpathNormalize } from '@deepseek-ai/dsh-workspace'
 import type { AgentHandle, AgentOptions, AgentSetup, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
 import type { SessionEvent, SessionHeaderMeta, SessionId } from '@deepseek-ai/dsh-session'
 import type { Context } from '@deepseek-ai/cordis'
 import { normalizeSessionTitle } from '@deepseek-ai/dsh-session-title'
-import type { HubAgent, HubCheckoutBinding } from './agent.ts'
+import type { HubAgent } from './agent.ts'
 import type { AdapterEntry, AdapterRegistry } from './adapter-registry.ts'
 import {
   HUB_SESSION_PREFIX,
@@ -25,19 +22,12 @@ import {
   type HarnessProviderOptions,
 } from '../shared/contract.ts'
 import type { RegisteredAdapterInfo } from './models.ts'
-import type {
-  CheckoutRecord,
-  SessionAdapterConfig,
-  StoredSessionRecord,
-} from '../shared/schema/storage.ts'
+import type { AdapterSessionRecord, SessionAdapterConfig } from '../shared/schema/storage.ts'
 import type { HubRelations } from './relations.ts'
 import type { LiveAgentPublisher } from './live-agent-publisher.ts'
-import type { CheckoutManager } from './checkout-manager.ts'
-import type { HubAgentSummary, HubLiveAgentSummary } from '../shared/schema/hub.ts'
-import type { SessionRuntime } from '../shared/schema/session-runtime.ts'
+import type { SessionGroupManager } from './session-group.ts'
+import type { HubAgentSummary, HubLiveAgentSummary, SessionOwner } from '../shared/schema/hub.ts'
 import { titleOfEvents, type HubActiveTurnBehavior } from './tool-views.ts'
-import { sessionRuntimeOfRecord } from './session-runtime.ts'
-import { readHubSessionHeader } from './session-read.ts'
 import type { ServiceCallOptions } from './public-service.ts'
 
 type StartHubAgentPayload = import('../shared/schema/hub.ts').HubStartAgentPayload
@@ -57,14 +47,11 @@ export function isDshStartAgentOptions(
   return options.runtime.kind === 'dsh'
 }
 
-/** 在已有 Checkout 中创建一个尚无首条消息的 Hub Session。 */
+/** 在指定 owner 下创建一个尚无首条消息的 Hub Session。 */
 export interface StartBlankHubAgentOptions {
-  readonly checkoutId: string
+  readonly owner?: SessionOwner
+  readonly callerSessionId?: string
   readonly adapterId: string
-  /** 为 true 时优先复用同 Checkout 内同 adapter 的未启动 Hub Session。 */
-  readonly reuseBlank?: boolean
-  /** 内部调用指定的初始当前目录；省略时使用 Checkout 默认路径。 */
-  readonly workingDirectory?: string
   readonly model?: string
   readonly reasoningEffort?: string
   readonly agentPreset?: string
@@ -111,7 +98,7 @@ export interface SessionLifecycleDeps {
   readonly adapters: AdapterRegistry
   readonly relations: HubRelations
   readonly publisher: LiveAgentPublisher
-  readonly checkouts: CheckoutManager
+  readonly groups: SessionGroupManager
 }
 
 export interface RequestedSelection {
@@ -135,7 +122,6 @@ export interface PublishCreateParams extends PublishBaseParams {
   readonly requestedSelection?: RequestedSelection
   readonly meta?: SessionHeaderMeta
   readonly origin: HarnessCreateOrigin
-  readonly binding: HubCheckoutBinding
   readonly workingDirectory?: string
   readonly initialConfig?: SessionAdapterConfig
   readonly initialLaunchConfig?: HarnessLaunchConfig
@@ -148,7 +134,6 @@ export interface PublishCreateParams extends PublishBaseParams {
 
 export interface PublishResumeParams extends PublishBaseParams {
   readonly mode: 'resume'
-  readonly checkoutId: string
   /** 冷恢复按 origin、句柄与 step/start 选择的启动语义；省略时按 resume。 */
   readonly launchOrigin?: HarnessLaunchOrigin
 }
@@ -159,7 +144,6 @@ export type HubHandle = AgentHandle & { readonly agent: HubAgent }
 
 export interface PublishCreatedInput {
   readonly entry: AdapterEntry
-  readonly binding: HubCheckoutBinding
   readonly sessionId: SessionId
   readonly cwd: string
   readonly workingDirectory?: string | undefined
@@ -196,43 +180,30 @@ export function normalizeTitleOption(title: string | undefined): string | undefi
   return normalized
 }
 
-export async function sessionCreatedAt(ctx: Context, sessionId: SessionId): Promise<number> {
-  const header = await readHubSessionHeader(ctx, sessionId)
-  return header.createdAt
-}
-
-export function requireSessionCheckout(relations: HubRelations, sessionId: string): CheckoutRecord {
-  const checkout = relations.checkoutOfSession(sessionId)
-  if (checkout === undefined) throw new Error('session has no checkout binding: ' + sessionId)
-  return checkout
-}
-
-/** 管理工具只有处理绑定了 Checkout 的会话；记录和 Checkout 必须同时存在。 */
+/** 管理工具只处理有 adapter 会话记录的会话。 */
 export interface ManagedSession {
   readonly sessionId: string
-  readonly record: StoredSessionRecord
-  readonly checkout: CheckoutRecord
-  readonly runtime: SessionRuntime
+  readonly record: AdapterSessionRecord
 }
 
 export function requireManagedSession(relations: HubRelations, sessionId: string): ManagedSession {
-  const record = relations.sessionRecord(sessionId)
-  if (record === undefined) throw new Error('session has no checkout binding: ' + sessionId)
-  const checkout = relations.checkout(record.checkout_id)
-  if (checkout === undefined) throw new Error('session checkout is missing: ' + sessionId)
-  return { sessionId, record, checkout, runtime: sessionRuntimeOfRecord(record) }
+  const record = relations.adapterSession(sessionId)
+  if (record === undefined) throw new Error('session has no adapter session record: ' + sessionId)
+  return { sessionId, record }
 }
 
 export function hubLiveAgentSummaryOf(
   hub: HubAgent,
   relations: HubRelations,
   createdBy: string | undefined,
+  workspaceId: string | null,
 ): HubLiveAgentSummary {
   const model = hub.model.current()
   return {
     sessionId: String(hub.id),
     adapterId: hub.adapterId,
-    checkoutId: requireSessionCheckout(relations, String(hub.id)).id,
+    parentSessionId: relations.sessionGroupParentOf(String(hub.id)) ?? null,
+    workspaceId,
     status: hub.status,
     title: titleOfEvents(hub.session.snapshotEvents()),
     model: model?.model ?? null,
@@ -245,8 +216,9 @@ export function hubAgentSummaryOf(
   hub: HubAgent,
   relations: HubRelations,
   createdBy: string | undefined,
+  workspaceId: string | null,
 ): HubAgentSummary {
-  return { runtime: 'adapter', ...hubLiveAgentSummaryOf(hub, relations, createdBy) }
+  return { runtime: 'adapter', ...hubLiveAgentSummaryOf(hub, relations, createdBy, workspaceId) }
 }
 
 export function recordedSelection(events: readonly SessionEvent[]): ModelSelection | undefined {
@@ -306,54 +278,6 @@ export async function resolvePresetId(
 
 export function newSessionId(adapterId: string): SessionId {
   return brandString<SessionId>(HUB_SESSION_PREFIX + adapterId + '-' + randomUUID())
-}
-
-export async function canonicalExistingDirectory(cwd: string): Promise<string> {
-  const canonical = await realpathNormalize(resolve(cwd))
-  if (!(await stat(canonical)).isDirectory())
-    throw new Error('cwd is not a directory: ' + canonical)
-  return canonical
-}
-
-function isMissingPathError(error: unknown): boolean {
-  return (
-    typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
-  )
-}
-
-/**
- * 规范化已归档会话的目录路径，允许末尾目录已被回收。
- * 目录存在时与 canonicalExistingDirectory 一致；缺失时解析最近仍存在的祖先并拼回缺失部分。
- */
-export async function canonicalArchivedDirectory(cwd: string): Promise<string> {
-  const absolute = resolve(cwd)
-  try {
-    return await canonicalExistingDirectory(absolute)
-  } catch (error: unknown) {
-    if (!isMissingPathError(error)) throw error
-  }
-  const segments = [basename(absolute)]
-  let current = dirname(absolute)
-  for (;;) {
-    try {
-      const canonicalAncestor = await realpathNormalize(current)
-      if (!(await stat(canonicalAncestor)).isDirectory()) {
-        throw new Error('cwd ancestor is not a directory: ' + canonicalAncestor)
-      }
-      return resolve(canonicalAncestor, ...segments.toReversed())
-    } catch (error: unknown) {
-      if (!isMissingPathError(error)) throw error
-      const parent = dirname(current)
-      if (parent === current) return absolute
-      segments.push(basename(current))
-      current = parent
-    }
-  }
-}
-
-export function pathWithinWorkspace(workspacePath: string, path: string): boolean {
-  const rel = relative(workspacePath, path)
-  return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
 }
 
 export function configRecord(

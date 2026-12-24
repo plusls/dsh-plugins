@@ -1,11 +1,10 @@
-/** 客户端草稿发送桥测试：adapter 草稿经 Hub 提交、等待运行时与标题同步且不触碰占位会话本地状态。 */
+/** 客户端草稿发送桥测试：adapter 草稿经 Hub 提交、等待运行时切换且不触碰占位会话本地状态。 */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   changeDraftRuntime,
   configureDraftSession,
   submitDraftPrompt,
-  syncDraftCheckoutTitle,
   waitForDraftMutations,
 } from '../src/client/draft-session.ts'
 import { installAdapterCommandGuard } from '../src/client/dsh-compat/index.ts'
@@ -120,43 +119,6 @@ describe('client draft send bridge', () => {
     }
   })
 
-  it('keeps the draft when a pending runtime switch fails', async () => {
-    const { released, realSession, conversation } = createDraftSendFixture()
-    const submitted: unknown[] = []
-    const gate = Promise.withResolvers<void>()
-    vi.stubGlobal('fetch', async () => {
-      await gate.promise
-      return new Response(JSON.stringify({ error: 'adapter unavailable' }), {
-        status: 500,
-        headers: { 'content-type': 'application/json' },
-      })
-    })
-    const restore = installConversationDraftSendBridge(conversation, {
-      isAdapterDraft: () => true,
-      submitDraftPrompt: async (sessionId, request) => {
-        submitted.push({ sessionId, request })
-        return { accepted: true, sessionId: 'hub-never' }
-      },
-      onCommitted: () => {},
-    })
-    try {
-      const changing = changeDraftRuntime('session-draft', {
-        kind: 'adapter',
-        adapterId: 'missing',
-      })
-      const sending = conversation.sendSession(realSession, 'keep me', [], 'queue')
-      gate.resolve()
-      await expect(changing).rejects.toThrow(/adapter unavailable/)
-      await expect(sending).rejects.toThrow(/adapter unavailable/)
-      expect(submitted).toEqual([])
-      expect(realSession.beginCalls).toBe(0)
-      expect(realSession.promptCalls).toBe(0)
-      expect(released).toEqual([])
-    } finally {
-      restore()
-    }
-  })
-
   it('waits for pending draft runtime changes and propagates failures', async () => {
     const gate = Promise.withResolvers<void>()
     vi.stubGlobal('fetch', async () => {
@@ -177,7 +139,7 @@ describe('client draft send bridge', () => {
     await expect(waitForDraftMutations('session-runtime')).resolves.toBeUndefined()
   })
 
-  it('keeps the draft when a failed runtime switch is followed by a successful title sync', async () => {
+  it('keeps the draft when a failed runtime switch is followed by a successful configure', async () => {
     const { released, realSession, conversation } = createDraftSendFixture()
     const submitted: unknown[] = []
     const gate = Promise.withResolvers<void>()
@@ -198,8 +160,19 @@ describe('client draft send bridge', () => {
           JSON.stringify({
             sessionId: 'session-draft',
             runtime: { kind: 'adapter', adapterId: 'fake-a' },
-            target: { kind: 'new-checkout', workspaceId: 'workspace-project', checkoutTitle: null },
+            owner: { kind: 'workspace', workspaceId: 'workspace-project' },
             config: null,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (type === 'configureDraft') {
+        return new Response(
+          JSON.stringify({
+            sessionId: 'session-draft',
+            runtime: { kind: 'adapter', adapterId: 'fake-a' },
+            owner: { kind: 'workspace', workspaceId: 'workspace-project' },
+            config: { model: 'pending-model', reasoningEffort: null, providerOptions: {} },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
@@ -229,11 +202,11 @@ describe('client draft send bridge', () => {
         kind: 'adapter',
         adapterId: 'missing',
       })
-      const title = syncDraftCheckoutTitle('session-draft', 'pending title')
+      const configuring = configureDraftSession('session-draft', { model: 'pending-model' })
       const sending = conversation.sendSession(realSession, 'keep me', [], 'queue')
       gate.resolve()
       await expect(switching).rejects.toThrow(/adapter unavailable/)
-      await title
+      await configuring
       await expect(sending).rejects.toThrow(/adapter unavailable/)
       expect(submitted).toEqual([])
       expect(released).toEqual([])
@@ -270,7 +243,7 @@ describe('client draft send bridge', () => {
           JSON.stringify({
             sessionId,
             runtime: { kind: 'adapter', adapterId: 'a' },
-            target: { kind: 'new-checkout', workspaceId: 'workspace-project', checkoutTitle: null },
+            owner: { kind: 'workspace', workspaceId: 'workspace-project' },
             config: { model: 'a-model', reasoningEffort: null, providerOptions: {} },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
@@ -282,7 +255,7 @@ describe('client draft send bridge', () => {
           JSON.stringify({
             sessionId,
             runtime: { kind: 'adapter', adapterId: 'b' },
-            target: { kind: 'new-checkout', workspaceId: 'workspace-project', checkoutTitle: null },
+            owner: { kind: 'workspace', workspaceId: 'workspace-project' },
             config: null,
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
@@ -315,27 +288,38 @@ describe('client draft send bridge', () => {
     }
   })
 
-  it('waits for queued draft checkout title syncs before submitting', async () => {
+  it('waits for queued draft mutations before submitting', async () => {
     const gate = Promise.withResolvers<void>()
     const bodies: string[] = []
     vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
       const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
       const type = typeof body === 'object' && body !== null ? Reflect.get(body, 'type') : undefined
       if (typeof type === 'string') bodies.push(type)
-      if (type === 'setDraftCheckoutTitle') await gate.promise
+      if (type === 'configureDraft') await gate.promise
       if (type === 'submitDraftPrompt') {
         return new Response(JSON.stringify({ accepted: true, sessionId: 'hub-title-new' }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         })
       }
+      if (type === 'configureDraft') {
+        return new Response(
+          JSON.stringify({
+            sessionId: 'session-title',
+            runtime: { kind: 'adapter', adapterId: 'a' },
+            owner: { kind: 'workspace', workspaceId: 'workspace-project' },
+            config: null,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       })
     })
-    const first = syncDraftCheckoutTitle('session-title', 'A')
-    const second = syncDraftCheckoutTitle('session-title', 'B')
+    const first = configureDraftSession('session-title', { model: 'A' })
+    const second = configureDraftSession('session-title', { model: 'B' })
     const submitting = submitDraftPrompt('session-title', {
       requestId: 'title-request',
       mode: 'queue',
@@ -347,11 +331,7 @@ describe('client draft send bridge', () => {
       expect(bodies).not.toContain('submitDraftPrompt')
       gate.resolve()
       await Promise.all([first, second, submitting])
-      expect(bodies).toEqual([
-        'setDraftCheckoutTitle',
-        'setDraftCheckoutTitle',
-        'submitDraftPrompt',
-      ])
+      expect(bodies).toEqual(['configureDraft', 'configureDraft', 'submitDraftPrompt'])
     } finally {
       gate.resolve()
     }

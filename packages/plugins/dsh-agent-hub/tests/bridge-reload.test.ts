@@ -31,6 +31,7 @@ interface SessionDataLike {
 class FakeWorkspaceRegistry implements WorkspaceRegistryLike {
   archivedSessionIds: SessionId[] = []
   calls: string[] = []
+  unarchiveCalls: string[] = []
   readonly environments = {
     mainDirectory: (): string => {
       throw new Error('unused')
@@ -44,7 +45,9 @@ class FakeWorkspaceRegistry implements WorkspaceRegistryLike {
     this.calls.push('archive:' + String(sessionId) + ':' + String(options?.stopActivity === true))
   }
 
-  async unarchiveSession(): Promise<void> {}
+  async unarchiveSession(sessionId: SessionId): Promise<void> {
+    this.unarchiveCalls.push(String(sessionId))
+  }
 
   list(): readonly [] {
     return []
@@ -150,82 +153,106 @@ describe('agent hub: 插件重载后的方法桥接', () => {
     ctx.provide('workspaceRegistry', service)
     const registry = workspaceRegistryOf(ctx)
     const stale = installWorkspaceArchiveBridge(registry, {
-      firstSessionCheckout: () => {
+      archive: async () => {
         throw new Error("domain 'agent_hub' is closed")
       },
-      archiveFirstSession: async () => {
-        throw new Error('stale archive first session')
+      unarchive: async () => {
+        throw new Error("domain 'agent_hub' is closed")
       },
     })
     expect(Object.hasOwn(service, 'archiveSession')).toBe(true)
+    expect(Object.hasOwn(service, 'unarchiveSession')).toBe(true)
     stale.restore()
     expect(Object.hasOwn(service, 'archiveSession')).toBe(false)
+    expect(Object.hasOwn(service, 'unarchiveSession')).toBe(false)
 
-    const firstSessions = new Set<string>()
+    const redirected = new Set<string>()
     const archivedFirst: string[] = []
+    const unarchived: string[] = []
     const fresh = installWorkspaceArchiveBridge(registry, {
-      firstSessionCheckout: (sessionId) =>
-        firstSessions.has(sessionId) ? 'checkout-fresh' : undefined,
-      archiveFirstSession: async (sessionId) => {
-        archivedFirst.push(String(sessionId))
+      archive: async (sessionId, _options, direct) => {
+        if (redirected.has(String(sessionId))) {
+          archivedFirst.push(String(sessionId))
+          return
+        }
+        await direct()
+      },
+      unarchive: async (sessionId, direct) => {
+        unarchived.push(String(sessionId))
+        await direct()
       },
     })
     const normal = brandString<SessionId>('session-normal')
     await registry.archiveSession(normal)
     expect(service.calls).toEqual(['archive:' + String(normal) + ':false'])
+    expect(archivedFirst).toEqual([])
 
     const first = brandString<SessionId>('session-first')
-    firstSessions.add(String(first))
+    redirected.add(String(first))
     await registry.archiveSession(first)
     expect(archivedFirst).toEqual([String(first)])
     expect(service.calls).toHaveLength(1)
+    await registry.unarchiveSession(normal)
+    expect(unarchived).toEqual([String(normal)])
+    expect(service.unarchiveCalls).toEqual([String(normal)])
 
     fresh.restore()
     expect(Object.hasOwn(service, 'archiveSession')).toBe(false)
+    expect(Object.hasOwn(service, 'unarchiveSession')).toBe(false)
     const after = brandString<SessionId>('session-after')
     await registry.archiveSession(after)
+    await registry.unarchiveSession(after)
     expect(service.calls).toEqual([
       'archive:' + String(normal) + ':false',
       'archive:' + String(after) + ':false',
     ])
+    expect(service.unarchiveCalls).toEqual([String(normal), String(after)])
   })
 
-  it('keeps concurrent first-session archives from different checkouts inside their own cascade', async () => {
+  it('direct archive helpers bypass hooks and forward options to native methods', async () => {
     const service = new FakeWorkspaceRegistry()
     const ctx = new Context()
     ctx.provide('workspaceRegistry', service)
     const registry = workspaceRegistryOf(ctx)
-    const firstSessions = new Set<string>()
-    const archivedFirst: string[] = []
-    const started = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const hookCalls: string[] = []
     const bridge = installWorkspaceArchiveBridge(registry, {
-      firstSessionCheckout: (sessionId) =>
-        firstSessions.has(sessionId) ? 'checkout-' + sessionId : undefined,
-      archiveFirstSession: async (sessionId) => {
-        archivedFirst.push(String(sessionId))
-        if (String(sessionId) === 'session-first-a') {
-          started.resolve()
-          await release.promise
-        }
+      archive: async (sessionId, options) => {
+        hookCalls.push('archive:' + String(sessionId) + ':' + String(options.stopActivity === true))
+      },
+      unarchive: async (sessionId) => {
+        hookCalls.push('unarchive:' + String(sessionId))
       },
     })
-    const firstA = brandString<SessionId>('session-first-a')
-    const firstB = brandString<SessionId>('session-first-b')
-    firstSessions.add(String(firstA))
-    firstSessions.add(String(firstB))
     try {
-      const archivingA = registry.archiveSession(firstA, { stopActivity: true })
-      await started.promise
-      await registry.archiveSession(firstB)
-      expect(archivedFirst).toEqual([String(firstA), String(firstB)])
-      expect(service.calls).toEqual([])
-      release.resolve()
-      await archivingA
+      const direct = brandString<SessionId>('session-direct')
+      await bridge.archiveSessionDirect(direct, { stopActivity: true })
+      expect(service.calls).toEqual(['archive:session-direct:true'])
+      expect(hookCalls).toEqual([])
+
+      const wrapped = brandString<SessionId>('session-wrapped')
+      await registry.archiveSession(wrapped)
+      expect(service.calls).toEqual(['archive:session-direct:true'])
+      expect(hookCalls).toEqual(['archive:session-wrapped:false'])
+
+      await bridge.archiveSessionDirect(wrapped)
+      expect(service.calls).toEqual([
+        'archive:session-direct:true',
+        'archive:session-wrapped:false',
+      ])
+      expect(hookCalls).toEqual(['archive:session-wrapped:false'])
+
+      await bridge.unarchiveSessionDirect(direct)
+      expect(service.unarchiveCalls).toEqual(['session-direct'])
+      expect(hookCalls).toEqual(['archive:session-wrapped:false'])
+
+      await registry.unarchiveSession(wrapped)
+      expect(service.unarchiveCalls).toEqual(['session-direct'])
+      expect(hookCalls).toEqual(['archive:session-wrapped:false', 'unarchive:session-wrapped'])
     } finally {
-      release.resolve()
       bridge.restore()
     }
+    expect(Object.hasOwn(service, 'archiveSession')).toBe(false)
+    expect(Object.hasOwn(service, 'unarchiveSession')).toBe(false)
   })
 
   it('registry bridge restores its three methods and delegates native createFromData cleanly', async () => {

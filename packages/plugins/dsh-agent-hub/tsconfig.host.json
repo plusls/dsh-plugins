@@ -5,10 +5,9 @@
   },
   "include": ["src/host", "src/shared", "tests"],
   "exclude": [
-    "tests/client-attention.test.ts",
-    "tests/client-tree.test.ts",
     "tests/client-session-store.test.ts",
     "tests/client-draft-send.test.ts",
+    "tests/client-workspace-new.test.ts",
     "tests/external-tool-renderers.test.ts"
   ]
 }

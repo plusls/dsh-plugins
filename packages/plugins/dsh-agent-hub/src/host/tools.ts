@@ -10,15 +10,13 @@ import {
   persistenceSchema,
   providerOptionsValueSchema,
 } from '../shared/schema/adapter.ts'
-import { hubTargetLocationSchema, type HubTargetLocation } from '../shared/schema/hub.ts'
+import { sessionOwnerSchema, type SessionOwner } from '../shared/schema/hub.ts'
 import type { AgentHubService } from './service.ts'
 import {
   projectAdapterCatalog,
   projectAdapterList,
   projectAgentList,
-  projectCheckoutList,
   prepareAgentListPage,
-  prepareCheckoutListPage,
 } from './tool-views.ts'
 
 const toolRuntimeSchema = z.discriminatedUnion('kind', [
@@ -30,20 +28,20 @@ const toolRuntimeSchema = z.discriminatedUnion('kind', [
   }),
 ])
 
-const targetParameter = {
-  description: 'Target checkout or working directory. Omit to use the calling session Checkout.',
+const ownerParameter = {
+  description:
+    'Session owner: an Agent or a Workspace. Omit to use the calling Agent; explicit targets must be an existing Agent or Workspace.',
   oneOf: [
     {
       type: 'object',
       additionalProperties: false,
       properties: {
-        kind: {
+        kind: { type: 'string', const: 'agent', required: true, description: 'Agent owner.' },
+        sessionId: {
           type: 'string',
-          const: 'checkout',
           required: true,
-          description: 'Use an existing checkout.',
+          description: 'Session id of the owning Agent.',
         },
-        checkoutId: { type: 'string', required: true, description: 'Existing checkout id.' },
       },
     },
     {
@@ -52,14 +50,14 @@ const targetParameter = {
       properties: {
         kind: {
           type: 'string',
-          const: 'new-checkout',
+          const: 'workspace',
           required: true,
-          description: 'Create a new checkout at an existing directory.',
+          description: 'Workspace owner.',
         },
-        cwd: {
+        workspaceId: {
           type: 'string',
           required: true,
-          description: 'Existing working directory for the new checkout.',
+          description: 'Workspace id of the owner.',
         },
       },
     },
@@ -112,6 +110,10 @@ function parseProviderOptions(
   return parseSchema(providerOptionsValueSchema, value, name)
 }
 
+function parseOwner(value: unknown): SessionOwner | undefined {
+  return value === undefined ? undefined : parseSchema(sessionOwnerSchema, value, 'owner')
+}
+
 /** 工具参数根对象默认开放，显式拒绝未声明的顶层字段，避免旧参数被静默忽略。 */
 function assertKnownArguments(toolName: string, args: object, allowed: readonly string[]): void {
   const unknown = Object.keys(args).filter((key) => !allowed.includes(key))
@@ -124,10 +126,6 @@ function assertKnownArguments(toolName: string, args: object, allowed: readonly 
         unknown.join(', '),
     )
   }
-}
-
-function parseTarget(value: unknown): HubTargetLocation | undefined {
-  return value === undefined ? undefined : parseSchema(hubTargetLocationSchema, value, 'target')
 }
 
 function launchConfig(
@@ -174,7 +172,7 @@ function configHintError(
     return error
   return new Error(
     error.message +
-      '. Call hub_inspect_adapter to list valid launch options for this adapter and checkout directory.',
+      '. Call hub_inspect_adapter to list valid launch options for this adapter and environment.',
     { cause: error },
   )
 }
@@ -196,24 +194,24 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_inspect_adapter',
       description:
-        'Read the default launch configuration, selectable models and modes, and providerOptionsSchema for one adapter in a working directory. Call only when non-default launch or configuration values are needed; no Session or Checkout is created.',
+        'Read the default launch configuration, selectable models and modes, and providerOptionsSchema for one adapter in an inherited environment. Call only when non-default launch or configuration values are needed; no Session is created.',
       parameters: {
         adapterId: {
           type: 'string',
           required: true,
           description: 'Registered harness adapter id.',
         },
-        target: targetParameter,
+        owner: ownerParameter,
       },
       output: stringOutput(),
       async execute(args, exec) {
-        assertKnownArguments('hub_inspect_adapter', args, ['adapterId', 'target'])
-        const target = parseTarget(args.target)
+        assertKnownArguments('hub_inspect_adapter', args, ['adapterId', 'owner'])
+        const owner = parseOwner(args.owner)
         const info = await hub.describeCatalog({
           adapterId: args.adapterId,
-          ...(target === undefined ? {} : { target }),
-          config: { mode: null },
+          ...(owner === undefined ? {} : { owner }),
           ...(exec.agent === undefined ? {} : { callerSessionId: String(exec.agent.id) }),
+          config: { mode: null },
           signal: exec.signal,
         })
         return JSON.stringify(projectAdapterCatalog(info))
@@ -224,7 +222,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_start_agent',
       description:
-        'Start a new peer agent with an initial message. Omit target to run in the calling session Checkout, or pass checkout for an existing Checkout or new-checkout to create one at an existing directory. Choose runtime kind dsh for a native DSH session, or kind adapter with adapterId for a registered harness adapter. providerOptions is adapter-only and defined by the adapter providerOptionsSchema.',
+        'Start a new peer agent with an initial message. Omit owner to place it under the calling Agent; pass owner to place it under another Agent or a Workspace. Child agents inherit the owner environment and are not added to a Workspace. Choose runtime kind dsh for a native DSH session, or kind adapter with adapterId for a registered harness adapter.',
       parameters: {
         runtime: runtimeParameter,
         message: {
@@ -236,7 +234,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
           type: 'string',
           description: 'Optional session title shown immediately in listings.',
         },
-        target: targetParameter,
+        owner: ownerParameter,
         model: {
           type: 'string',
           description:
@@ -259,18 +257,18 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
           'runtime',
           'message',
           'title',
-          'target',
+          'owner',
           'model',
           'reasoningEffort',
           'agentPreset',
           'mode',
         ])
         const runtime = parseSchema(toolRuntimeSchema, args.runtime, 'runtime')
-        const target = parseTarget(args.target)
+        const owner = parseOwner(args.owner)
         const common = {
           message: args.message,
           ...(args.title === undefined ? {} : { title: args.title }),
-          ...(target === undefined ? {} : { target }),
+          ...(owner === undefined ? {} : { owner }),
           ...(args.model === undefined ? {} : { model: args.model }),
           ...(args.reasoningEffort === undefined ? {} : { reasoningEffort: args.reasoningEffort }),
           ...(args.agentPreset === undefined ? {} : { agentPreset: args.agentPreset }),
@@ -317,7 +315,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_list_agents',
       description:
-        'List managed Agent Hub sessions, including Hub adapter sessions and native DSH sessions bound to a checkout. Native sessions have adapterId null. Archived entries are hidden unless includeArchived is true. Use filters and cursor paging as the result set grows.',
+        'List managed Agent Hub sessions, including adapter sessions and native DSH sessions in Workspace or session_group ownership. Omit parentSessionId to disable owner filtering, pass null to list Workspace-level agents, or pass a Session id to list its direct child agents. Archived entries are hidden unless includeArchived is true.',
       parameters: {
         statuses: {
           type: 'array',
@@ -329,7 +327,11 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
           description:
             'Only return agents using this harness adapter; native DSH sessions are excluded when set.',
         },
-        checkoutId: { type: 'string', description: 'Only return agents bound to this checkout.' },
+        parentSessionId: {
+          description:
+            'Owner filter. Omit to keep all agents, pass null for Workspace-level agents, or pass an Agent Session id for its direct children.',
+          oneOf: [{ type: 'string' }, { type: 'null' }],
+        },
         includeArchived: {
           type: 'boolean',
           description: 'Include archived agents when true; defaults to false.',
@@ -345,6 +347,14 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
       },
       output: stringOutput(),
       async execute(args) {
+        assertKnownArguments('hub_list_agents', args, [
+          'statuses',
+          'adapterId',
+          'parentSessionId',
+          'includeArchived',
+          'limit',
+          'cursor',
+        ])
         const page = prepareAgentListPage({
           ...(args.limit === undefined ? {} : { limit: args.limit }),
           ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
@@ -352,7 +362,9 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
         const snapshots = await hub.listAgentSnapshots({
           ...(args.statuses === undefined ? {} : { statuses: args.statuses }),
           ...(args.adapterId === undefined ? {} : { adapterId: args.adapterId }),
-          ...(args.checkoutId === undefined ? {} : { checkoutId: args.checkoutId }),
+          ...(Object.hasOwn(args, 'parentSessionId')
+            ? { parentSessionId: args.parentSessionId }
+            : {}),
           ...(args.includeArchived === undefined ? {} : { includeArchived: args.includeArchived }),
         })
         return JSON.stringify(projectAgentList(snapshots, page))
@@ -363,7 +375,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_session_state',
       description:
-        'Read one managed session identity, status, working directory, timestamps, and current configuration. Native DSH sessions bound to a checkout report adapterId null and their model and permission preset.',
+        'Read one managed session identity, status, working directory, owner, timestamps, and current configuration. Native DSH sessions report adapterId null and their model and permission preset.',
       parameters: {
         sessionId: { type: 'string', required: true, description: 'Agent Hub session id.' },
       },
@@ -377,7 +389,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_session_activity',
       description:
-        'Read recent meaningful activity for one managed session: user or agent messages, assistant text replies, tool call summaries, and turn-end events. Supports both Hub adapter sessions and bound native DSH sessions.',
+        'Read recent meaningful activity for one managed session: user or agent messages, assistant text replies, tool call summaries, and turn-end events. Supports adapter sessions and native DSH sessions, including child agents outside a Workspace.',
       parameters: {
         sessionId: { type: 'string', required: true, description: 'Agent Hub session id.' },
         limit: {
@@ -405,14 +417,14 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_configure_agent',
       description:
-        'Change the title or runtime configuration of a managed session. For Hub adapter sessions: model, reasoning effort, mode, and provider options. For bound native DSH sessions: title, model, reasoning effort, and permission preset via mode; providerOptions is rejected. Runtime changes resume a cold session when needed.',
+        'Change the title or runtime configuration of a managed session. For Hub adapter sessions: model, reasoning effort, mode, and provider options. For native DSH sessions: title, model, reasoning effort, and permission preset via mode; providerOptions is rejected. Runtime changes resume a cold session when needed.',
       parameters: {
         sessionId: { type: 'string', required: true, description: 'Agent Hub session id.' },
         title: { type: 'string', description: 'New non-empty session title.' },
         model: {
           type: 'string',
           description:
-            'New model id; for bound native DSH sessions use <provider>/<model> to switch provider, or a model id within the current provider.',
+            'New model id; for native DSH sessions use <provider>/<model> to switch provider, or a model id within the current provider.',
         },
         reasoningEffort: {
           type: 'string',
@@ -452,7 +464,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_revert_agent',
       description:
-        'Revert a Hub adapter session conversation at a user or assistant message by forking a new DSH Session; the original log stays immutable. Native DSH sessions are rejected.',
+        'Revert a Hub adapter session conversation at a user or assistant message by forking a new DSH Session under the same owner; the original log stays immutable. Native DSH sessions are rejected.',
       parameters: {
         sessionId: { type: 'string', required: true, description: 'Source Agent Hub session id.' },
         messageId: {
@@ -475,40 +487,23 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
   )
   ctx.tools.register(
     defineTool({
-      name: 'hub_list_checkouts',
+      name: 'hub_change_owner',
       description:
-        'List Agent Hub checkouts, optionally filtered by working directory or workspace. Archived checkouts are hidden unless includeArchived is true.',
+        'Change the owner of a session. Passing an Agent moves it under that Agent; passing its inherited Workspace promotes it to a direct Workspace member. Cannot change owner across Workspaces or while archived.',
       parameters: {
-        cwd: {
-          type: 'string',
-          description: 'Match checkouts whose path equals this directory or contains it.',
-        },
-        workspaceId: { type: 'string', description: 'Only return checkouts in this workspace.' },
-        includeArchived: {
-          type: 'boolean',
-          description: 'Include archived checkouts when true; defaults to false.',
-        },
-        limit: {
-          type: 'number',
-          description: 'Maximum entries to return; defaults to 50, max 200.',
-        },
-        cursor: {
-          type: 'string',
-          description: 'Opaque cursor returned as nextCursor by a previous call.',
+        sessionId: { type: 'string', required: true, description: 'Session to move.' },
+        owner: {
+          ...ownerParameter,
+          description: 'New owner: an existing Agent or a Workspace.',
+          required: true,
         },
       },
       output: stringOutput(),
       async execute(args) {
-        const page = prepareCheckoutListPage({
-          ...(args.limit === undefined ? {} : { limit: args.limit }),
-          ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
-        })
-        const records = await hub.queryCheckouts({
-          ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
-          ...(args.workspaceId === undefined ? {} : { workspaceId: args.workspaceId }),
-          ...(args.includeArchived === undefined ? {} : { includeArchived: args.includeArchived }),
-        })
-        return JSON.stringify(projectCheckoutList(records, page))
+        assertKnownArguments('hub_change_owner', args, ['sessionId', 'owner'])
+        const owner = parseOwner(args.owner)
+        if (owner === undefined) throw new TypeError('owner is required')
+        return JSON.stringify(await hub.changeOwner(args.sessionId, owner))
       },
     }),
   )
@@ -542,7 +537,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_import_session',
       description:
-        'Import one native harness session into a new DSH Session using its persisted handle.',
+        'Import one native harness session into a new DSH Session using its persisted handle. Omit owner to place it under the calling Agent; pass owner to place it under another Agent or a Workspace.',
       parameters: {
         adapterId: {
           type: 'string',
@@ -554,7 +549,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
           required: true,
           description: 'Harness persistence handle as JSON, from list output.',
         },
-        target: targetParameter,
+        owner: ownerParameter,
         title: { type: 'string', description: 'Optional Session title.' },
         model: { type: 'string', description: 'Harness-native model id.' },
         reasoningEffort: { type: 'string', description: 'Harness reasoning effort id.' },
@@ -572,7 +567,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
         assertKnownArguments('hub_import_session', args, [
           'adapterId',
           'persistence',
-          'target',
+          'owner',
           'title',
           'model',
           'reasoningEffort',
@@ -589,12 +584,12 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
         const persistence = parseSchema(persistenceSchema, persistenceValue, 'persistence')
         const providerOptions = parseProviderOptions(args.providerOptions)
         const config = launchConfig(args.mode, providerOptions)
-        const target = parseTarget(args.target)
+        const owner = parseOwner(args.owner)
         return JSON.stringify(
           await hub.importSession({
             adapterId: args.adapterId,
             persistence,
-            ...(target === undefined ? {} : { target }),
+            ...(owner === undefined ? {} : { owner }),
             ...(args.title === undefined ? {} : { title: args.title }),
             ...(args.model === undefined ? {} : { model: args.model }),
             ...(args.reasoningEffort === undefined
@@ -614,7 +609,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_send_message',
       description:
-        'Send a follow-up message to a managed session, including Hub adapter sessions and native DSH sessions bound to a checkout. Cold sessions are resumed first. activeTurnBehavior controls queue, steer, or interrupt handling while the target is running.',
+        'Send a follow-up message to a managed session, including adapter sessions and native DSH sessions. Cold sessions are resumed first. activeTurnBehavior controls queue, steer, or interrupt handling while the target is running.',
       parameters: {
         sessionId: { type: 'string', required: true, description: 'Target Agent Hub session id.' },
         text: { type: 'string', required: true, description: 'Message text.' },
@@ -648,7 +643,7 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_cancel_agent',
       description:
-        'Cancel the active turn of a live managed session (Hub adapter or bound native DSH session); the session stays alive.',
+        'Cancel the active turn of a live managed session (adapter or native DSH session); the session stays alive.',
       parameters: {
         sessionId: { type: 'string', required: true, description: 'Target agent session id.' },
       },
@@ -663,22 +658,23 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_link_agents',
       description:
-        'Add a removable dependency edge from one agent session to another. It does not start, stop, or reparent either agent.',
+        'Add a removable dependency edge from one agent session to another. It does not start, stop, or change either agent ownership.',
       parameters: {
-        parentSessionId: {
+        fromSessionId: {
           type: 'string',
           required: true,
-          description: 'Parent/owner side session id.',
+          description: 'Dependency source session id.',
         },
-        childSessionId: {
+        toSessionId: {
           type: 'string',
           required: true,
-          description: 'Child/dependent session id.',
+          description: 'Dependent target session id.',
         },
       },
       output: stringOutput(),
       async execute(args) {
-        return JSON.stringify(await hub.linkAgents(args.parentSessionId, args.childSessionId))
+        assertKnownArguments('hub_link_agents', args, ['fromSessionId', 'toSessionId'])
+        return JSON.stringify(await hub.linkAgents(args.fromSessionId, args.toSessionId))
       },
     }),
   )
@@ -686,23 +682,24 @@ export function registerHubTools(ctx: Context, hub: AgentHubService): void {
     defineTool({
       name: 'hub_unlink_agents',
       description:
-        'Remove a dependency edge between two agents. Lifecycle and the immutable birth relation are unchanged.',
+        'Remove a dependency edge between two agents. Ownership, lifecycle, and the immutable birth relation are unchanged.',
       parameters: {
-        parentSessionId: {
+        fromSessionId: {
           type: 'string',
           required: true,
-          description: 'Parent/owner side session id.',
+          description: 'Dependency source session id.',
         },
-        childSessionId: {
+        toSessionId: {
           type: 'string',
           required: true,
-          description: 'Child/dependent session id.',
+          description: 'Dependent target session id.',
         },
       },
       output: stringOutput(),
       async execute(args) {
+        assertKnownArguments('hub_unlink_agents', args, ['fromSessionId', 'toSessionId'])
         return JSON.stringify({
-          removed: await hub.unlinkAgents(args.parentSessionId, args.childSessionId),
+          removed: await hub.unlinkAgents(args.fromSessionId, args.toSessionId),
         })
       },
     }),

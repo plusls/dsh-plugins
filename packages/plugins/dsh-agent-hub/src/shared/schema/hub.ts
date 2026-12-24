@@ -20,7 +20,7 @@ import {
   type HarnessSessionSummary,
 } from './adapter.ts'
 import { nonEmptyStringSchema, positiveIntegerSchema } from './common.ts'
-import { checkoutRecordSchema, dependencyRecordSchema, type CheckoutRecord } from './storage.ts'
+import { dependencyRecordSchema } from './storage.ts'
 import type { TimelineRecord, TimelineViewEntry } from './timeline.ts'
 import type { SessionRuntimeTarget } from './session-runtime.ts'
 
@@ -34,15 +34,17 @@ export const hubAdapterViewSchema = z.strictObject({
 })
 export type HubAdapterView = z.infer<typeof hubAdapterViewSchema>
 
-export const hubCheckoutViewSchema = checkoutRecordSchema.extend({
-  sessionIds: z.array(nonEmptyStringSchema),
-})
-export type HubCheckoutView = z.infer<typeof hubCheckoutViewSchema>
+/** 会话所有者：Workspace 或另一个 Agent。工具、HTTP、草稿与内部类型统一复用。 */
+export const sessionOwnerSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('agent'), sessionId: nonEmptyStringSchema }),
+  z.strictObject({ kind: z.literal('workspace'), workspaceId: nonEmptyStringSchema }),
+])
+export type SessionOwner = z.infer<typeof sessionOwnerSchema>
 
-export const hubCheckoutSessionCreatedSchema = z.strictObject({
+export const hubDraftSessionCreatedSchema = z.strictObject({
   sessionId: nonEmptyStringSchema,
 })
-export type HubCheckoutSessionCreated = z.infer<typeof hubCheckoutSessionCreatedSchema>
+export type HubDraftSessionCreated = z.infer<typeof hubDraftSessionCreatedSchema>
 
 /** 新建会话前选择的运行时目标；创建后运行时固定。 */
 export const sessionRuntimeTargetSchema = z.discriminatedUnion('kind', [
@@ -50,69 +52,24 @@ export const sessionRuntimeTargetSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('adapter'), adapterId: nonEmptyStringSchema }),
 ]) satisfies z.ZodType<SessionRuntimeTarget>
 
-/** 草稿会话的目标：新建 Checkout 或绑定已有 Checkout。 */
-export const hubDraftSessionTargetSchema = z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('new-checkout'),
-    workspaceId: nonEmptyStringSchema,
-    /** checkoutTitle 为 null 表示未自定义标题，自动跟随首会话标题。 */
-    checkoutTitle: nonEmptyStringSchema.nullable(),
-  }),
-  z.strictObject({
-    kind: z.literal('existing-checkout'),
-    checkoutId: nonEmptyStringSchema,
-  }),
-])
-export type HubDraftSessionTarget = z.infer<typeof hubDraftSessionTargetSchema>
-
 export const hubDraftSessionViewSchema = z.strictObject({
   sessionId: nonEmptyStringSchema,
   runtime: sessionRuntimeTargetSchema,
-  target: hubDraftSessionTargetSchema,
+  owner: sessionOwnerSchema,
   /** adapter 草稿已解析的配置；原生 dsh 草稿为 null。 */
   config: configStateSchema.nullable(),
 })
 export type HubDraftSessionView = z.infer<typeof hubDraftSessionViewSchema>
-
-export const hubActionOkSchema = z.strictObject({ ok: z.literal(true) })
-export type HubActionOk = z.infer<typeof hubActionOkSchema>
-
-/** 创建或查询会话时对目标 Checkout / 目录的互斥定位；省略表示调用方当前 Checkout。 */
-export const hubTargetLocationSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('checkout'), checkoutId: nonEmptyStringSchema }),
-  z.strictObject({ kind: z.literal('new-checkout'), cwd: nonEmptyStringSchema }),
-])
-export type HubTargetLocation = z.infer<typeof hubTargetLocationSchema>
-
-export const hubCheckoutActivitySchema = z.strictObject({
-  kind: nonEmptyStringSchema,
-  items: z.array(
-    z.strictObject({
-      id: nonEmptyStringSchema,
-      label: z.string().optional(),
-    }),
-  ),
-})
-export type HubCheckoutActivity = z.infer<typeof hubCheckoutActivitySchema>
-
-export const hubCheckoutArchivePreviewSchema = z.strictObject({
-  checkoutId: nonEmptyStringSchema,
-  sessionIds: z.array(nonEmptyStringSchema),
-  active: z.array(
-    z.strictObject({
-      sessionId: nonEmptyStringSchema,
-      activities: z.array(hubCheckoutActivitySchema),
-    }),
-  ),
-})
-export type HubCheckoutArchivePreview = z.infer<typeof hubCheckoutArchivePreviewSchema>
 
 /** 在线已入组 HubAgent 的摘要；HubState.agents 只包含这一种外部 adapter 会话。 */
 export const hubLiveAgentSummarySchema = z.strictObject({
   sessionId: nonEmptyStringSchema,
   /** 在线 HubAgent 的 adapter id，恒非空。 */
   adapterId: nonEmptyStringSchema,
-  checkoutId: nonEmptyStringSchema,
+  /** 直属 Workspace 时为 null。 */
+  parentSessionId: nonEmptyStringSchema.nullable(),
+  /** 沿 owner 链继承到的 Workspace；无继承 Workspace 时为 null。 */
+  workspaceId: nonEmptyStringSchema.nullable(),
   status: z.enum(['idle', 'running']),
   /** title 为 null 表示会话尚无标题。 */
   title: nonEmptyStringSchema.nullable(),
@@ -126,7 +83,10 @@ export type HubLiveAgentSummary = z.infer<typeof hubLiveAgentSummarySchema>
 
 const hubAgentSummaryBaseFields = {
   sessionId: nonEmptyStringSchema,
-  checkoutId: nonEmptyStringSchema,
+  /** 直属 Workspace 时为 null。 */
+  parentSessionId: nonEmptyStringSchema.nullable(),
+  /** 沿 owner 链继承到的 Workspace；无继承 Workspace 时为 null。 */
+  workspaceId: nonEmptyStringSchema.nullable(),
   status: z.enum(['idle', 'running']),
   /** title 为 null 表示会话尚无标题。 */
   title: nonEmptyStringSchema.nullable(),
@@ -154,7 +114,7 @@ export const hubAgentSummarySchema = z.discriminatedUnion('runtime', [
 ])
 export type HubAgentSummary = z.infer<typeof hubAgentSummarySchema>
 
-/** 从 Hub SQLite sessions 行读取的 adapter 身份，供客户端按 sessionId 定位渲染器。 */
+/** 从 Hub SQLite adapter_sessions 表读取的 adapter 身份，供客户端按 sessionId 定位渲染器。 */
 export const hubSessionAdapterSchema = z.strictObject({
   sessionId: nonEmptyStringSchema,
   adapterType: nonEmptyStringSchema,
@@ -177,6 +137,12 @@ export const hubWorkspaceViewSchema = z.strictObject({
 })
 export type HubWorkspaceView = z.infer<typeof hubWorkspaceViewSchema>
 
+export const sessionGroupMemberSchema = z.strictObject({
+  sessionId: nonEmptyStringSchema,
+  parentSessionId: nonEmptyStringSchema,
+})
+export type SessionGroupMemberView = z.infer<typeof sessionGroupMemberSchema>
+
 export const hubStateSchema = z.strictObject({
   adapters: z.array(hubAdapterViewSchema),
   agents: z.array(hubLiveAgentSummarySchema),
@@ -185,7 +151,7 @@ export const hubStateSchema = z.strictObject({
     births: z.array(hubBirthViewSchema),
     dependencies: z.array(dependencyRecordSchema),
   }),
-  checkouts: z.array(hubCheckoutViewSchema),
+  sessionGroups: z.array(sessionGroupMemberSchema),
   workspaces: z.array(hubWorkspaceViewSchema),
   drafts: z.array(hubDraftSessionViewSchema).default([]),
 })
@@ -194,6 +160,8 @@ export type HubState = z.infer<typeof hubStateSchema>
 const hubSessionStateBaseFields = {
   sessionId: nonEmptyStringSchema,
   adapterId: nonEmptyStringSchema,
+  /** 沿 owner 链继承到的 Workspace；无继承 Workspace 时为 null。 */
+  workspaceId: nonEmptyStringSchema.nullable(),
   selection: z.strictObject({
     model: nonEmptyStringSchema,
     /** reasoningEffort 为 null 仅表示当前模型没有推理档位概念。 */
@@ -208,19 +176,19 @@ const onlineHubSessionStateSchema = (status: 'idle' | 'running') =>
   z.strictObject({
     ...hubSessionStateBaseFields,
     status: z.literal(status),
-    /** checkoutId 为 null 表示处于内存草稿会话阶段、尚未发送首条消息入组。 */
-    checkoutId: nonEmptyStringSchema.nullable(),
+    /** parentSessionId 为 null 表示直属 Workspace。 */
+    parentSessionId: nonEmptyStringSchema.nullable(),
     catalog: sessionCatalogSchema,
   })
 
-/** 在线与冷态会话状态；冷态无实时目录，且必已绑定 Checkout。 */
+/** 在线与冷态 adapter 会话状态；冷态无实时目录。 */
 export const hubSessionStateSchema = z.discriminatedUnion('status', [
   onlineHubSessionStateSchema('idle'),
   onlineHubSessionStateSchema('running'),
   z.strictObject({
     ...hubSessionStateBaseFields,
     status: z.literal('cold'),
-    checkoutId: nonEmptyStringSchema,
+    parentSessionId: nonEmptyStringSchema.nullable(),
     /** 冷会话未启动外部进程，无实时目录。 */
     catalog: z.null(),
   }),
@@ -246,6 +214,11 @@ const revertActionSchema = z.strictObject({
   sessionId: sessionIdField,
   messageId: nonEmptyStringSchema,
 })
+const changeOwnerActionSchema = z.strictObject({
+  type: z.literal('changeOwner'),
+  sessionId: sessionIdField,
+  owner: sessionOwnerSchema,
+})
 const listSessionsActionSchema = z.strictObject({
   type: z.literal('listSessions'),
   adapterId: adapterIdField,
@@ -256,7 +229,7 @@ const listSessionsActionSchema = z.strictObject({
 const importSessionFields = {
   adapterId: adapterIdField,
   persistence: persistenceSchema,
-  target: hubTargetLocationSchema.optional(),
+  owner: sessionOwnerSchema.optional(),
   title: z.string().optional(),
   model: z.string().optional(),
   reasoningEffort: z.string().optional(),
@@ -270,7 +243,7 @@ export type HubImportSessionPayload = z.infer<typeof importSessionPayloadSchema>
 const startSessionFields = {
   message: z.string().refine((text) => text.trim().length > 0, 'message must not be empty'),
   title: z.string().optional(),
-  target: hubTargetLocationSchema.optional(),
+  owner: sessionOwnerSchema.optional(),
   model: z.string().optional(),
   reasoningEffort: z.string().optional(),
   agentPreset: z.string().optional(),
@@ -297,30 +270,9 @@ export const startAgentPayloadSchema = z.union([
 ])
 export type HubStartAgentPayload = z.infer<typeof startAgentPayloadSchema>
 
-const checkoutActionSchema = z.strictObject({
-  type: z.literal('setCheckoutArchived'),
-  id: nonEmptyStringSchema,
-  archived: z.boolean(),
-  stopActivity: z.boolean().optional(),
-})
-const previewCheckoutArchiveActionSchema = z.strictObject({
-  type: z.literal('previewCheckoutArchive'),
-  id: nonEmptyStringSchema,
-})
-const renameCheckoutActionSchema = z.strictObject({
-  type: z.literal('renameCheckout'),
-  id: nonEmptyStringSchema,
-  /** title 为 null 表示清除自定义标题，自动跟随首会话标题。 */
-  title: z.string().nullable(),
-})
-const beginDraftSessionTargetSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('new-checkout'), workspaceId: nonEmptyStringSchema }),
-  z.strictObject({ kind: z.literal('existing-checkout'), checkoutId: nonEmptyStringSchema }),
-])
-export type BeginDraftSessionTarget = z.infer<typeof beginDraftSessionTargetSchema>
 const beginDraftSessionActionSchema = z.strictObject({
   type: z.literal('beginDraftSession'),
-  target: beginDraftSessionTargetSchema,
+  owner: sessionOwnerSchema,
 })
 const setDraftRuntimeActionSchema = z.strictObject({
   type: z.literal('setDraftRuntime'),
@@ -340,12 +292,6 @@ const describeDraftCatalogActionSchema = z.strictObject({
   sessionId: nonEmptyStringSchema,
   model: nonEmptyStringSchema.optional(),
   reasoningEffort: nonEmptyStringSchema.optional(),
-})
-const setDraftCheckoutTitleActionSchema = z.strictObject({
-  type: z.literal('setDraftCheckoutTitle'),
-  sessionId: nonEmptyStringSchema,
-  /** title 为 null 表示未设置自定义标题，自动跟随首会话标题。 */
-  title: z.string().nullable(),
 })
 const draftPromptContentPartSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('text'), text: z.string() }),
@@ -368,7 +314,7 @@ const submitDraftPromptActionSchema = z.strictObject({
 })
 const describeCatalogFields = {
   adapterId: adapterIdField,
-  target: hubTargetLocationSchema.optional(),
+  owner: sessionOwnerSchema.optional(),
   model: nonEmptyStringSchema.optional(),
   reasoningEffort: nonEmptyStringSchema.optional(),
   config: launchConfigSchema,
@@ -387,16 +333,13 @@ export const hubActionSchema = z.discriminatedUnion('type', [
   configureActionSchema,
   selectModelActionSchema,
   revertActionSchema,
+  changeOwnerActionSchema,
   listSessionsActionSchema,
   z.strictObject({ type: z.literal('importSession'), ...importSessionFields }),
-  checkoutActionSchema,
-  previewCheckoutArchiveActionSchema,
-  renameCheckoutActionSchema,
   beginDraftSessionActionSchema,
   setDraftRuntimeActionSchema,
   configureDraftActionSchema,
   describeDraftCatalogActionSchema,
-  setDraftCheckoutTitleActionSchema,
   submitDraftPromptActionSchema,
   describeCatalogActionSchema,
   refreshAdaptersActionSchema,
@@ -416,5 +359,4 @@ export type {
   HarnessSessionSummary,
   TimelineRecord,
   TimelineViewEntry,
-  CheckoutRecord,
 }

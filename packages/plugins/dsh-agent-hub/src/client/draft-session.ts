@@ -1,9 +1,8 @@
-/** 客户端草稿变更队列：同一 session 的运行时、配置、标题与提交按顺序执行并共享最新视图。 */
+/** 客户端草稿变更队列：同一 session 的运行时、配置与提交按顺序执行并共享最新视图。 */
 
 import type { SessionRuntimeTarget } from '../shared/schema/session-runtime.ts'
 import {
   configureHubDraft,
-  setHubDraftCheckoutTitle,
   setHubDraftRuntime,
   submitHubDraftPrompt,
   type HubDraftSessionView,
@@ -113,12 +112,6 @@ export async function configureDraftSession(
     const view = await configureHubDraft(sessionId, changes)
     applyHubDraftView(view)
     return view
-  })
-}
-
-export function syncDraftCheckoutTitle(sessionId: string, title: string | null): Promise<void> {
-  return enqueue(sessionId, async () => {
-    await setHubDraftCheckoutTitle(sessionId, title)
   })
 }
 
