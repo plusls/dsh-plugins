@@ -20,6 +20,7 @@ import type { SessionData, SessionDataCreateOptions } from '@deepseek-ai/dsh-ses
 import type { Context } from '@deepseek-ai/cordis'
 import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
 import type { AdapterEntry } from './adapter-registry.ts'
+import type { HubAgent } from './agent.ts'
 import type { SessionForkRequestLike, SessionForkValueLike } from './ambient.ts'
 import {
   harnessProviderId,
@@ -44,6 +45,7 @@ import {
 } from './native-session.ts'
 import {
   latestTurnBoundary,
+  hubAgentSummaryOf,
   newSessionId,
   normalizeTitleOption,
   recordedSelection,
@@ -62,7 +64,13 @@ import {
   type SessionLifecycleDeps,
   type StartHubAgentOptions,
 } from './session-lifecycle-support.ts'
-import type { CreationTarget } from './session-group.ts'
+import { CommittedCreationError, type CreationTarget } from './session-group.ts'
+import {
+  assertWorktreeAvailable,
+  requestWorktree,
+  watchWorktreeCreation,
+  type WorktreeWait,
+} from './worktree-lifecycle.ts'
 
 export type {
   ConfigureHubAgentOptions,
@@ -116,6 +124,7 @@ export class SessionLifecycle {
     readonly initialPersistence?: import('../shared/contract.ts').HarnessPersistence
     readonly handshakePersistence?: import('../shared/contract.ts').HarnessPersistence
     readonly beforeCommit?: (() => Promise<void>) | undefined
+    readonly beforeLaunch?: ((hub: HubAgent) => Promise<void> | void) | undefined
     readonly title?: string | undefined
     readonly signal?: AbortSignal | undefined
     readonly forgeRequest?: PendingForgeWorktreeRequest | undefined
@@ -149,6 +158,7 @@ export class SessionLifecycle {
           )
           await input.beforeCommit?.()
         },
+        ...(input.beforeLaunch === undefined ? {} : { beforeLaunch: input.beforeLaunch }),
         ...(input.title === undefined ? {} : { title: input.title }),
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       })
@@ -195,18 +205,32 @@ export class SessionLifecycle {
     const message = requireMessage(options.message)
     const title = normalizeTitleOption(options.title)
     if (isDshStartAgentOptions(options)) {
+      if (options.worktree !== undefined) assertWorktreeAvailable(this.ctx)
       return await this.startDshAgent(options, message, title)
     }
     const entry = this.deps.adapters.require(options.runtime.adapterId)
     await this.deps.adapters.assertAvailable(entry)
-    if (options.fork === true) return await this.forkAgent(options, entry, message)
+    if (options.fork === true) {
+      if (options.worktree !== undefined) {
+        throw new TypeError('worktree is not supported when forking an agent')
+      }
+      return await this.forkAgent(options, entry, message)
+    }
+    if (options.worktree !== undefined) assertWorktreeAvailable(this.ctx)
     const target = await this.deps.groups.resolveCreationTarget(
       options.owner,
       options.callerSessionId,
     )
     const sessionId = newSessionId(entry.adapter.id)
     const config = options.config ?? { mode: null }
+    const worktree = options.worktree
+    const firstMessage = createUserMessage({
+      content: [{ type: 'text', text: message }],
+      source: { kind: 'user' },
+    })
     let handle: HubHandle | undefined
+    let started: HubHandle
+    let worktreeWait: WorktreeWait | undefined
     try {
       const initialCatalog = await validateAdapterLaunchConfigBeforeOpen(
         entry,
@@ -217,7 +241,7 @@ export class SessionLifecycle {
         options.signal,
       )
       const presetId = await resolvePresetId(this.ctx, options.agentPreset)
-      const started = await this.publishAndBind({
+      started = await this.publishAndBind({
         entry,
         target,
         sessionId,
@@ -226,17 +250,55 @@ export class SessionLifecycle {
         config,
         ...(initialCatalog === undefined ? {} : { initialCatalog }),
         requestedSelection: requestedSelectionOf(options),
+        ...(worktree === undefined
+          ? {}
+          : {
+              beforeLaunch: async (agent: HubAgent) => {
+                await requestWorktree(this.ctx, agent.session, worktree, options.signal)
+              },
+            }),
         ...(title === undefined ? {} : { title }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       })
       handle = started
-      return await this.deps.publisher.completeStarted(started.agent, {
-        message,
+      if (worktree !== undefined) {
+        worktreeWait = watchWorktreeCreation(
+          this.ctx,
+          started.agent.session,
+          started.agent,
+          String(firstMessage.id),
+          options.signal,
+        )
+      }
+    } catch (error: unknown) {
+      worktreeWait?.dispose()
+      return await this.deps.groups.failCreation(sessionId, handle, error)
+    }
+    let summary: HubAgentSummary
+    try {
+      summary = await this.deps.publisher.completeStarted(started.agent, {
+        message: firstMessage,
         createdBy: options.createdBy,
       })
     } catch (error: unknown) {
+      worktreeWait?.dispose()
       return await this.deps.groups.failCreation(sessionId, handle, error)
     }
+    if (worktree === undefined) return summary
+    if (worktreeWait === undefined) throw new Error('worktree watcher was not initialized')
+    try {
+      await worktreeWait.promise
+    } catch (error: unknown) {
+      throw new CommittedCreationError(String(started.agent.id), error)
+    } finally {
+      worktreeWait.dispose()
+    }
+    return hubAgentSummaryOf(
+      started.agent,
+      this.deps.relations,
+      options.createdBy,
+      this.deps.groups.inheritedWorkspaceIdOf(String(started.agent.id)),
+    )
   }
 
   /** 将草稿的首条消息与配置交给新建的 adapter 会话；原空白 DSH 占位会话保持不变。 */
@@ -328,33 +390,59 @@ export class SessionLifecycle {
       options.owner,
       options.callerSessionId,
     )
-    let agent: Agent | undefined
-    const created = await this.deps.groups.createStartedNativeSession({
-      target,
-      ...(presetId === undefined ? {} : { agentPreset: presetId }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-      prepare: async (createdAgent) => {
-        agent = createdAgent
-        if (selection !== undefined) createdAgent.model.select(selection)
-        if (mode !== undefined && presets !== undefined) presets.set(createdAgent.session, mode)
-        if (title !== undefined) applyNativeSessionTitle(this.ctx, createdAgent.session, title)
-        await this.ctx.sessions.flush(createdAgent.session)
-      },
-      start: async () => {
-        if (agent === undefined) throw new Error('created native session agent is unavailable')
-        if (options.createdBy !== undefined) {
-          await this.deps.relations.recordBirth(options.createdBy, String(agent.id))
-        }
-        agent.followup(
-          createUserMessage({
-            content: [{ type: 'text', text: message }],
-            source: { kind: 'user' },
-          }),
-        )
-      },
+    const firstMessage = createUserMessage({
+      content: [{ type: 'text', text: message }],
+      source: { kind: 'user' },
     })
-    if (agent === undefined)
+    let agent: Agent | undefined
+    let worktreeWait: WorktreeWait | undefined
+    const created = await this.deps.groups
+      .createStartedNativeSession({
+        target,
+        ...(presetId === undefined ? {} : { agentPreset: presetId }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+        prepare: async (createdAgent) => {
+          agent = createdAgent
+          if (selection !== undefined) createdAgent.model.select(selection)
+          if (mode !== undefined && presets !== undefined) presets.set(createdAgent.session, mode)
+          if (title !== undefined) applyNativeSessionTitle(this.ctx, createdAgent.session, title)
+          if (options.worktree !== undefined) {
+            await requestWorktree(this.ctx, createdAgent.session, options.worktree, options.signal)
+            worktreeWait = watchWorktreeCreation(
+              this.ctx,
+              createdAgent.session,
+              createdAgent,
+              String(firstMessage.id),
+              options.signal,
+            )
+          }
+          await this.ctx.sessions.flush(createdAgent.session)
+        },
+        start: async () => {
+          if (agent === undefined) throw new Error('created native session agent is unavailable')
+          if (options.createdBy !== undefined) {
+            await this.deps.relations.recordBirth(options.createdBy, String(agent.id))
+          }
+          agent.followup(firstMessage)
+        },
+      })
+      .catch((error: unknown) => {
+        worktreeWait?.dispose()
+        throw error
+      })
+    if (agent === undefined) {
+      worktreeWait?.dispose()
       throw new Error('created native session agent is unavailable: ' + String(created.sessionId))
+    }
+    if (worktreeWait !== undefined) {
+      try {
+        await worktreeWait.promise
+      } catch (error: unknown) {
+        throw new CommittedCreationError(String(created.sessionId), error)
+      } finally {
+        worktreeWait.dispose()
+      }
+    }
     const current = agent.model.current()
     const cwd =
       sessionDirectoryFrom(
@@ -496,7 +584,10 @@ export class SessionLifecycle {
       })
       await handle.agent.reloadRevertPoints()
       return await this.deps.publisher.completeStarted(handle.agent, {
-        message,
+        message: createUserMessage({
+          content: [{ type: 'text', text: message }],
+          source: { kind: 'user' },
+        }),
         createdBy: options.createdBy,
       })
     } catch (error: unknown) {

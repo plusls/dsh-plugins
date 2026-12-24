@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import {
   FakeAdapter,
   brandString,
@@ -434,6 +435,325 @@ describe('agent hub tools', () => {
         expect(workspace).not.toHaveProperty('path')
         expect(workspace).not.toHaveProperty('sessions')
       }
+    } finally {
+      await mounted.ctx.fiber.dispose()
+    }
+  })
+
+  it('waits for worktree creation when hub_start_agent requests a worktree', async () => {
+    const root = await workspaceDir()
+    const newWorktree = root + '/.worktrees/feature-x'
+    const registry = defaultWorkspaceRegistry()
+    const adapter = new FakeAdapter('fake')
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'ok')
+    }
+    let state: {
+      request: { from: string | null; name: string | null } | null
+      created: {
+        path: string
+        branch: string
+        from: string | null
+        baseCommit: string
+        repositoryRoot: string
+      } | null
+      failure: { message: string } | null
+    } = { request: null, created: null, failure: null }
+    const requests: { from: string | null; name: string | null }[] = []
+    const creationStarted = Promise.withResolvers<void>()
+    const releaseCreation = Promise.withResolvers<void>()
+    const mounted = await mount(root, adapter, {
+      workspaceRegistry: registry,
+      prepare: async (prepareCtx) => {
+        prepareCtx.provide('worktrees', {
+          sessionState: () => state,
+          request: async (session, from, name) => {
+            requests.push({ from, name })
+            state = { request: { from, name }, created: null, failure: null }
+            appendPluginRecord(session, 'plugin:worktree/request', {
+              action: 'request',
+              from,
+              ...(name === null ? {} : { name }),
+            })
+          },
+        })
+        prepareCtx.on('agent/pre-step', async ({ agent }, next) => {
+          if (state.request !== null && state.created === null) {
+            creationStarted.resolve()
+            await releaseCreation.promise
+            const created = {
+              path: newWorktree,
+              branch: 'feature-x',
+              from: state.request.from,
+              baseCommit: 'a'.repeat(40),
+              repositoryRoot: root,
+            }
+            agent.session.append('workspace-root/change', { cwd: newWorktree })
+            appendPluginRecord(agent.session, 'plugin:worktree/created', {
+              path: created.path,
+              branch: created.branch,
+              baseCommit: created.baseCommit,
+              repositoryRoot: created.repositoryRoot,
+            })
+            state = { ...state, created }
+            prepareCtx.emit('worktree/session-changed', agent.session)
+          }
+          return await next()
+        })
+      },
+    })
+    try {
+      expect(mounted.ctx.tools.get('hub_start_agent')?.description).toContain(
+        'waits for the requested worktree',
+      )
+      const owner = await workspaceOwner(mounted.ctx, root)
+      const pending = callHubTool(mounted.ctx, 'hub_start_agent', {
+        runtime: { kind: 'adapter', adapterId: 'fake' },
+        message: 'worktree task',
+        owner,
+        worktree: { name: 'feature-x', from: 'refs/heads/main' },
+      })
+      let settled = false
+      void pending.then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        },
+      )
+      await creationStarted.promise
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(settled).toBe(false)
+      releaseCreation.resolve()
+      const summary = expectRecord(await pending)
+      expect(summary).toMatchObject({ runtime: 'adapter', adapterId: 'fake', cwd: newWorktree })
+      await liveAgent(mounted.ctx, expectString(summary['sessionId'])).whenIdle()
+      expect(adapter.launches.at(-1)?.cwd).toBe(newWorktree)
+      expect(requests).toEqual([{ from: 'refs/heads/main', name: 'feature-x' }])
+
+      const defaults = expectRecord(
+        await callHubTool(mounted.ctx, 'hub_start_agent', {
+          runtime: { kind: 'adapter', adapterId: 'fake' },
+          message: 'default worktree task',
+          owner,
+          worktree: {},
+        }),
+      )
+      await liveAgent(mounted.ctx, expectString(defaults['sessionId'])).whenIdle()
+      expect(requests.at(-1)).toEqual({ from: null, name: null })
+    } finally {
+      await mounted.ctx.fiber.dispose()
+    }
+  })
+
+  it('rejects worktree arguments when the service is unavailable or the request fails', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter('fake')
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'ok')
+    }
+    const mounted = await mount(root, adapter)
+    try {
+      const owner = await workspaceOwner(mounted.ctx, root)
+      expect(
+        await callHubToolError(mounted.ctx, 'hub_start_agent', {
+          runtime: { kind: 'adapter', adapterId: 'fake' },
+          message: 'missing worktree service',
+          owner,
+          worktree: {},
+        }),
+      ).toContain('worktree service is unavailable')
+      expect(
+        await callHubToolError(mounted.ctx, 'hub_start_agent', {
+          runtime: { kind: 'adapter', adapterId: 'fake' },
+          message: 'invalid worktree null',
+          owner,
+          worktree: null,
+        }),
+      ).toMatch(/worktree/)
+      expect(mounted.ctx.agentHub.listAgents()).toEqual([])
+    } finally {
+      await mounted.ctx.fiber.dispose()
+    }
+
+    const failingAdapter = new FakeAdapter('fake')
+    failingAdapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'ok')
+    }
+    const failing = await mount(root, failingAdapter, {
+      prepare: async (prepareCtx) => {
+        prepareCtx.provide('worktrees', {
+          sessionState: () => ({ created: null, failure: null }),
+          request: async () => {
+            throw new Error('worktree branch already exists: exists')
+          },
+        })
+      },
+    })
+    try {
+      const owner = await workspaceOwner(failing.ctx, root)
+      expect(
+        await callHubToolError(failing.ctx, 'hub_start_agent', {
+          runtime: { kind: 'adapter', adapterId: 'fake' },
+          message: 'failing worktree',
+          owner,
+          worktree: { name: 'exists' },
+        }),
+      ).toContain('worktree branch already exists: exists')
+      expect(failing.ctx.agentHub.listAgents()).toEqual([])
+    } finally {
+      await failing.ctx.fiber.dispose()
+    }
+  })
+
+  it('reports worktree creation failure recorded by the worktree service', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter('fake')
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'ok')
+    }
+    let state: {
+      request: { from: string | null; name: string | null } | null
+      created: null
+      failure: { message: string } | null
+    } = { request: null, created: null, failure: null }
+    const mounted = await mount(root, adapter, {
+      prepare: async (prepareCtx) => {
+        prepareCtx.provide('worktrees', {
+          sessionState: () => state,
+          request: async (session, from, name) => {
+            state = { request: { from, name }, created: null, failure: null }
+            appendPluginRecord(session, 'plugin:worktree/request', {
+              action: 'request',
+              from,
+              ...(name === null ? {} : { name }),
+            })
+          },
+        })
+        prepareCtx.on('agent/pre-step', async ({ agent }, next) => {
+          if (state.request !== null && state.created === null) {
+            state = { ...state, failure: { message: 'git worktree failed' } }
+            prepareCtx.emit('worktree/session-changed', agent.session)
+          }
+          return await next()
+        })
+      },
+    })
+    try {
+      const owner = await workspaceOwner(mounted.ctx, root)
+      expect(
+        await callHubToolError(mounted.ctx, 'hub_start_agent', {
+          runtime: { kind: 'adapter', adapterId: 'fake' },
+          message: 'worktree creation failure',
+          owner,
+          worktree: { name: 'broken-wt' },
+        }),
+      ).toMatch(
+        /creation committed \(sessionId=hub-fake-[^)]+\): worktree creation failed: git worktree failed/,
+      )
+    } finally {
+      await mounted.ctx.fiber.dispose()
+    }
+  })
+
+  it('fails when the worktree request is withdrawn while waiting', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter('fake')
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'ok')
+    }
+    let state: {
+      request: { from: string | null; name: string | null } | null
+      created: null
+      failure: null
+    } = { request: null, created: null, failure: null }
+    const mounted = await mount(root, adapter, {
+      prepare: async (prepareCtx) => {
+        prepareCtx.provide('worktrees', {
+          sessionState: () => state,
+          request: async (session, from, name) => {
+            state = { request: { from, name }, created: null, failure: null }
+            appendPluginRecord(session, 'plugin:worktree/request', {
+              action: 'request',
+              from,
+              ...(name === null ? {} : { name }),
+            })
+          },
+        })
+        prepareCtx.on('agent/pre-step', async ({ agent }, next) => {
+          if (state.request !== null && state.created === null) {
+            state = { ...state, request: null }
+            prepareCtx.emit('worktree/session-changed', agent.session)
+          }
+          return await next()
+        })
+      },
+    })
+    try {
+      const owner = await workspaceOwner(mounted.ctx, root)
+      expect(
+        await callHubToolError(mounted.ctx, 'hub_start_agent', {
+          runtime: { kind: 'adapter', adapterId: 'fake' },
+          message: 'withdrawn worktree',
+          owner,
+          worktree: { name: 'withdrawn-wt' },
+        }),
+      ).toMatch(
+        /creation committed \(sessionId=hub-fake-[^)]+\): worktree creation failed: worktree request was withdrawn before creation/,
+      )
+    } finally {
+      await mounted.ctx.fiber.dispose()
+    }
+  })
+
+  it('fails when the first worktree message is discarded while waiting', async () => {
+    const root = await workspaceDir()
+    const adapter = new FakeAdapter('fake')
+    adapter.behavior = (session, _input, _mode, context) => {
+      completeTurn(session, context, 'ok')
+    }
+    let state: {
+      request: { from: string | null; name: string | null } | null
+      created: null
+      failure: null
+    } = { request: null, created: null, failure: null }
+    const mounted = await mount(root, adapter, {
+      prepare: async (prepareCtx) => {
+        prepareCtx.provide('worktrees', {
+          sessionState: () => state,
+          request: async (session, from, name) => {
+            state = { request: { from, name }, created: null, failure: null }
+            appendPluginRecord(session, 'plugin:worktree/request', {
+              action: 'request',
+              from,
+              ...(name === null ? {} : { name }),
+            })
+          },
+        })
+        prepareCtx.on('agent/pre-step', async ({ agent, messages }, next) => {
+          if (state.request !== null && state.created === null) {
+            const message = messages[0]
+            if (message !== undefined) {
+              prepareCtx.emit('agent/inbox/discarded', { agent, message })
+            }
+          }
+          return await next()
+        })
+      },
+    })
+    try {
+      const owner = await workspaceOwner(mounted.ctx, root)
+      expect(
+        await callHubToolError(mounted.ctx, 'hub_start_agent', {
+          runtime: { kind: 'adapter', adapterId: 'fake' },
+          message: 'discarded worktree',
+          owner,
+          worktree: { name: 'discarded-wt' },
+        }),
+      ).toMatch(
+        /creation committed \(sessionId=hub-fake-[^)]+\): worktree creation failed: first message was discarded before worktree creation/,
+      )
     } finally {
       await mounted.ctx.fiber.dispose()
     }

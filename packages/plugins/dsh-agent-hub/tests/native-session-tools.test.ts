@@ -16,6 +16,7 @@ import {
   type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
 import SessionTitleService from '@deepseek-ai/dsh-session-title'
 import {
@@ -115,6 +116,8 @@ interface NativeFixture {
 interface FixtureOptions {
   readonly withController?: boolean
   readonly wake?: boolean
+  readonly withDefaultModel?: boolean
+  readonly prepare?: (ctx: Context) => void | Promise<void>
 }
 
 function agentPresetOf(header: SessionHeader, events: readonly SessionEvent[]): string | null {
@@ -169,10 +172,12 @@ async function mountNativeFixture(options: FixtureOptions = {}): Promise<NativeF
         fallbackMaxBytes: 40,
         maxTitleBytes: 80,
       })
-      prepareCtx.provide('agentDefaultModel', {
-        currentSelection: () => ({ provider, model }),
-        saveSelection: async () => {},
-      })
+      if (options.withDefaultModel !== false) {
+        prepareCtx.provide('agentDefaultModel', {
+          currentSelection: () => ({ provider, model }),
+          saveSelection: async () => {},
+        })
+      }
       prepareCtx.provide('agentPresets', {
         resolve: async (id?: string) => {
           presetResolves.push(id)
@@ -259,6 +264,7 @@ async function mountNativeFixture(options: FixtureOptions = {}): Promise<NativeF
         })
         await prepareCtx.plugin(SessionController, {})
       }
+      if (options.prepare !== undefined) await options.prepare(prepareCtx)
       const target = await prepareCtx.agents.create({
         sessionId: targetId,
         meta: { cwd, agentPreset: 'native-preset' },
@@ -729,6 +735,190 @@ describe('native session management tools', () => {
         }),
       ).toContain('unavailable for provider')
       expect(badWorkspace.sessionIds).toEqual([])
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it('starts a native DSH session in a requested worktree and waits for creation', async () => {
+    const worktreePath = await workspaceDir()
+    let repositoryRoot = ''
+    let state: {
+      request: { from: string | null; name: string | null } | null
+      created: {
+        path: string
+        branch: string
+        from: string | null
+        baseCommit: string
+        repositoryRoot: string
+      } | null
+      failure: { message: string } | null
+    } = { request: null, created: null, failure: null }
+    const requests: { from: string | null; name: string | null }[] = []
+    const fixture = await mountNativeFixture({
+      withController: false,
+      wake: false,
+      prepare: (prepareCtx) => {
+        prepareCtx.provide('worktrees', {
+          sessionState: () => state,
+          request: async (session, from, name) => {
+            requests.push({ from, name })
+            state = { request: { from, name }, created: null, failure: null }
+            appendPluginRecord(session, 'plugin:worktree/request', {
+              action: 'request',
+              from,
+              ...(name === null ? {} : { name }),
+            })
+          },
+        })
+        prepareCtx.on('agent/pre-step', async ({ agent }, next) => {
+          if (state.request !== null && state.created === null) {
+            const created = {
+              path: worktreePath,
+              branch: 'native-wt',
+              from: state.request.from,
+              baseCommit: 'b'.repeat(40),
+              repositoryRoot,
+            }
+            agent.session.append('workspace-root/change', { cwd: worktreePath })
+            appendPluginRecord(agent.session, 'plugin:worktree/created', {
+              path: created.path,
+              branch: created.branch,
+              baseCommit: created.baseCommit,
+              repositoryRoot: created.repositoryRoot,
+            })
+            state = { ...state, created }
+            prepareCtx.emit('worktree/session-changed', agent.session)
+          }
+          return await next()
+        })
+      },
+    })
+    try {
+      repositoryRoot = fixture.cwd
+      const started = expectRecord(
+        await callHubTool(
+          fixture.ctx,
+          'hub_start_agent',
+          {
+            runtime: { kind: 'dsh' },
+            message: 'worktree native task',
+            owner: { kind: 'workspace', workspaceId: fixture.workspaceId },
+            worktree: {},
+          },
+          fixture.sender,
+        ),
+      )
+      expect(requests).toEqual([{ from: null, name: null }])
+      expect(started).toMatchObject({ runtime: 'dsh', adapterId: null, cwd: worktreePath })
+      const sessionId = String(started['sessionId'])
+      await liveAgent(fixture.ctx, sessionId).whenIdle()
+      const events = await storedEvents(fixture.ctx, sessionId)
+      const changeIndex = events.findIndex(
+        (event) => event.type === 'workspace-root/change' && event.data.cwd === worktreePath,
+      )
+      const messageIndex = events.findIndex(
+        (event) =>
+          event.type === 'user/message' &&
+          blocksText(event.data.content).includes('worktree native task'),
+      )
+      expect(changeIndex).toBeGreaterThanOrEqual(0)
+      expect(messageIndex).toBeGreaterThan(changeIndex)
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it('fails hub_start_agent when native worktree creation fails', async () => {
+    let state: {
+      request: { from: string | null; name: string | null } | null
+      created: null
+      failure: { message: string } | null
+    } = { request: null, created: null, failure: null }
+    const fixture = await mountNativeFixture({
+      withController: false,
+      wake: false,
+      prepare: (prepareCtx) => {
+        prepareCtx.provide('worktrees', {
+          sessionState: () => state,
+          request: async (session, from, name) => {
+            state = { request: { from, name }, created: null, failure: null }
+            appendPluginRecord(session, 'plugin:worktree/request', {
+              action: 'request',
+              from,
+              ...(name === null ? {} : { name }),
+            })
+          },
+        })
+        prepareCtx.on('agent/pre-step', async (_event, next) => {
+          if (state.request !== null && state.created === null) {
+            throw new Error('worktree checkout failed')
+          }
+          return await next()
+        })
+      },
+    })
+    try {
+      const failure = await callHubToolError(
+        fixture.ctx,
+        'hub_start_agent',
+        {
+          runtime: { kind: 'dsh' },
+          message: 'failing worktree native task',
+          owner: { kind: 'workspace', workspaceId: fixture.workspaceId },
+          worktree: { name: 'broken-wt' },
+        },
+        fixture.sender,
+      )
+      expect(failure).toMatch(
+        /creation committed \(sessionId=session-[^)]+\): worktree creation failed:/,
+      )
+      expect(failure).toContain('worktree checkout failed')
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it('fails promptly when worktree wait sees an early turn error', async () => {
+    let state: {
+      request: { from: string | null; name: string | null } | null
+      created: null
+      failure: null
+    } = { request: null, created: null, failure: null }
+    const fixture = await mountNativeFixture({
+      withController: false,
+      wake: false,
+      withDefaultModel: false,
+      prepare: (prepareCtx) => {
+        prepareCtx.provide('worktrees', {
+          sessionState: () => state,
+          request: async (session, from, name) => {
+            state = { request: { from, name }, created: null, failure: null }
+            appendPluginRecord(session, 'plugin:worktree/request', {
+              action: 'request',
+              from,
+              ...(name === null ? {} : { name }),
+            })
+          },
+        })
+      },
+    })
+    try {
+      const failure = await callHubToolError(
+        fixture.ctx,
+        'hub_start_agent',
+        {
+          runtime: { kind: 'dsh' },
+          message: 'no model worktree task',
+          owner: { kind: 'workspace', workspaceId: fixture.workspaceId },
+          worktree: {},
+        },
+        fixture.sender,
+      )
+      expect(failure).toMatch(
+        /creation committed \(sessionId=session-[^)]+\): worktree creation failed:/,
+      )
+      expect(failure).toContain('no provider/model')
     } finally {
       await fixture.dispose()
     }
