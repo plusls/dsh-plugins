@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex",
+    "description": "Hosts one or more configured local Codex instances as ordinary DSH Sessions through Agent Hub with DSH tools, approvals, models and lifecycle."
+  }
+}
