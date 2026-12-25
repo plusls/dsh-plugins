@@ -4,6 +4,7 @@ import { useState, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { HubAdapterView } from './api.ts'
 import { draftOfSession, hubSessionAdapter, useHubData } from './hub-data.ts'
+import { runtimeControlVisible } from './runtime-visibility.ts'
 import { changeDraftRuntime } from './draft-session.ts'
 import { ComposerSelect, type ComposerSelectOption } from './ComposerSelect.tsx'
 import { COMPOSER_STYLES } from './styles.ts'
@@ -25,12 +26,9 @@ export function RuntimeSelect(props: RuntimeSelectProps): ReactNode {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const summary = data.sessions.byId[sessionId]
-  if (summary === undefined || summary.origin === 'subagent' || summary.origin === 'side')
-    return null
   const adapter = hubSessionAdapter(data.hub, sessionId)
   const draft = draftOfSession(data.hub, sessionId)
-  // 只对 Hub adapter 会话或草稿会话显示运行时标识。
-  if (adapter === undefined && draft === undefined) return null
+  if (!runtimeControlVisible(summary, adapter, draft)) return null
   if (draft !== undefined) {
     const adapters = data.hub?.adapters ?? []
     const options: readonly ComposerSelectOption[] = [

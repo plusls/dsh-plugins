@@ -12,6 +12,7 @@
     "tests/client-session-store.test.ts",
     "tests/client-draft-send.test.ts",
     "tests/client-workspace-new.test.ts",
+    "tests/client-runtime-select.test.ts",
     "tests/external-tool-renderers.test.ts"
   ]
 }
