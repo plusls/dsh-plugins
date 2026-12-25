@@ -1,5 +1,16 @@
 # @plusls/dsh-agent-claude-code
 
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [fd115f1]
+- Updated dependencies [2685ecb]
+- Updated dependencies [26b8c8b]
+- Updated dependencies [5c48354]
+- Updated dependencies [6249309]
+  - @plusls/dsh-agent-hub@0.3.0
+
 ## 0.2.0
 
 ### Minor Changes
