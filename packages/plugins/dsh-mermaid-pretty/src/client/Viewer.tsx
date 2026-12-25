@@ -304,6 +304,10 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
         if (event.target instanceof Element && event.target.closest('svg a') !== null)
           event.preventDefault()
       }}
+      onDragStart={(event) => {
+        // 拖动已选文字时阻止浏览器原生拖拽，否则会出现半透明拖影并把选区拖走。
+        event.preventDefault()
+      }}
     >
       {transform !== null && (
         <div
