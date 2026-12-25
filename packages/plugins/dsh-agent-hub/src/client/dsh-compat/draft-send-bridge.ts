@@ -1,4 +1,4 @@
-/** 浏览器侧草稿发送桥：adapter 草稿经 Hub 直接创建正式会话，避免占位 DSH 会话被标记为已发送。 */
+/** 浏览器侧草稿发送桥：adapter 草稿经 Hub 创建正式会话，壳会话不接收首条消息。 */
 
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -10,7 +10,7 @@ import type {
 import { methodOf, replaceInstanceMethod } from '../../shared/prototype-method.ts'
 import { errorText } from '../../shared/error-text.ts'
 import { submitHubDraftPrompt } from '../api.ts'
-import { currentHubState, draftRuntimeIsAdapter } from '../hub-data.ts'
+import { currentHubState, draftOfSession } from '../hub-data.ts'
 import { runDraftTask } from '../draft-session.ts'
 
 type DraftRequestId = ReturnType<SessionFace['beginSubmission']>['requestId']
@@ -59,7 +59,9 @@ function randomUuid(): string {
 export interface DraftSendBridgeHooks {
   readonly isAdapterDraft: (sessionId: string) => boolean
   readonly submitDraftPrompt: typeof submitHubDraftPrompt
-  readonly onCommitted: (draftSessionId: string, sessionId: string) => void
+  readonly onCommitted: (draftSessionId: string, sessionId: string) => void | Promise<void>
+  /** 打开提交后的正式会话失败时通知界面；省略时静默忽略。 */
+  readonly onError?: (error: unknown) => void
 }
 
 /** 复用 DSH 的附件序列化与草稿清理，只把占位会话的 prompt 换成 Hub 提交并保持其空白状态。 */
@@ -125,6 +127,9 @@ export function installConversationDraftSendBridge(
       }
       const requestId = brandString<DraftRequestId>(randomUuid())
       let committedSessionId: string | undefined
+      const reportError = (error: unknown): void => {
+        hooks.onError?.(error)
+      }
       const facade = draftSessionFacade(
         session,
         draftSessionId,
@@ -141,7 +146,12 @@ export function installConversationDraftSendBridge(
           const targetSessionId = committedSessionId
           // 等 Composer 收到 success 并提交清空草稿持久化后再切换页面，避免旧占位残留草稿文本。
           setTimeout(() => {
-            hooks.onCommitted(draftSessionId, targetSessionId)
+            try {
+              const result = hooks.onCommitted(draftSessionId, targetSessionId)
+              if (result !== undefined) void Promise.resolve(result).catch(reportError)
+            } catch (error: unknown) {
+              reportError(error)
+            }
           }, 0)
         }
       }
@@ -153,10 +163,11 @@ export function installConversationDraftSendBridge(
 
 export function installDraftSendBridge(
   ctx: Context,
-  onCommitted: (draftSessionId: string, sessionId: string) => void,
+  onCommitted: (draftSessionId: string, sessionId: string) => void | Promise<void>,
 ): () => void {
   return installConversationDraftSendBridge(ctx.get('conversation'), {
-    isAdapterDraft: (sessionId) => draftRuntimeIsAdapter(currentHubState(), sessionId),
+    isAdapterDraft: (sessionId) =>
+      draftOfSession(currentHubState(), sessionId)?.runtime.kind === 'adapter',
     submitDraftPrompt: submitHubDraftPrompt,
     onCommitted,
   })

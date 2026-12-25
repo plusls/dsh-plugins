@@ -20,15 +20,19 @@ import { RuntimeSelect } from './RuntimeSelect.tsx'
 import { HubWorkspacePicker } from './HubWorkspacePicker.tsx'
 import { HubHeaderLineage } from './HubHeaderLineage.tsx'
 import {
+  applyHubDraftView,
   currentHubState,
   draftOfSession,
+  forgetHubDraft,
+  forgetUsedDrafts,
   isHubAdapterSession,
   installHubStateSync,
   mainViewSessionIds,
   subscribeHubStateSnapshot,
 } from './hub-data.ts'
 import { ownershipPathOf } from './ownership.ts'
-import { setHubDraftRuntime } from './api.ts'
+import { claimHubDraftWorkspace } from './api.ts'
+import { stillAwaitingCommittedSession, waitForSessionListed } from './session-catalog.ts'
 import { errorText } from '../shared/error-text.ts'
 import { en, zh } from './locales.ts'
 import { TIMELINE_NODE_KIND } from './timeline.ts'
@@ -74,7 +78,9 @@ export const inject = [
 const NS = 'agentHub'
 const PANEL_ID: SidebarPanelMetadata['id'] = brandString<SidebarPanelMetadata['id']>('agent-hub')
 
-type SessionsListService = Pick<ISessions, 'list'>
+type SessionsListService = Pick<ISessions, 'list'> & {
+  readonly refresh?: ISessions['refresh']
+}
 
 // 宿主 SessionStore 与客户端 ISessions 都会扩充 Context.sessions，这里是服务入口按实际使用的 list 接口收窄。
 function isSessionsService(value: unknown): value is SessionsListService {
@@ -96,6 +102,11 @@ export function apply(ctx: Context): void {
     throw new TypeError('Agent Hub requires the client sessions service')
   }
   const sessions: SessionsListService = sessionsValue
+  const refreshSessions = sessions.refresh?.bind(sessions)
+  const sessionCatalog = {
+    list: sessions.list,
+    ...(refreshSessions === undefined ? {} : { refresh: refreshSessions }),
+  }
   const uiWorkspace: UiWorkspace = ctx.uiWorkspace
   const workspaces = ctx.workspaces
   const contextMenus: ContextMenus = ctx.contextMenus
@@ -104,17 +115,34 @@ export function apply(ctx: Context): void {
   ctx.effect(() => installHubStatusBridge(ctx.uiSession.sessionStatus), 'agentHub:hubStatusBridge')
   ctx.effect(() => locale.register(NS, 'zh', zh), 'agentHub:zh dictionary')
   ctx.effect(() => locale.register(NS, 'en', en), 'agentHub:en dictionary')
+  ctx.effect(() => {
+    const clearUsedDrafts = (): void => {
+      forgetUsedDrafts(sessions.list.getSnapshot().byId)
+    }
+    const unsubscribe = sessions.list.subscribe(clearUsedDrafts)
+    clearUsedDrafts()
+    return unsubscribe
+  }, 'agentHub:forgetUsedDrafts')
   const t = locale.bind(NS)
-  const openSession = (sessionId: string): void => {
-    uiWorkspace.openSession(brandString<SessionId>(sessionId))
+  const openSession = async (sessionId: string): Promise<void> => {
+    const id = brandString<SessionId>(sessionId)
+    await waitForSessionListed(sessionCatalog, id)
+    uiWorkspace.openSession(id)
   }
+  const pendingCommittedOpens = new Set<AbortController>()
+  ctx.effect(
+    () => () => {
+      for (const controller of pendingCommittedOpens) controller.abort()
+      pendingCommittedOpens.clear()
+    },
+    'agentHub:pendingCommittedOpens',
+  )
   ctx.effect(
     () =>
       installWorkspaceNewSessionBridge(uiWorkspace, sessions, workspaces, openSession, {
-        isAdapterDraft: (sessionId) =>
-          draftOfSession(currentHubState(), sessionId)?.runtime.kind === 'adapter',
-        resetDraftRuntime: async (sessionId) => {
-          await setHubDraftRuntime(sessionId, { kind: 'dsh' })
+        claimNativeDraft: async (sessionId, workspaceId) => {
+          const view = await claimHubDraftWorkspace(sessionId, workspaceId)
+          if (view !== null) applyHubDraftView(view)
         },
         onError: (caught: unknown) => {
           contextMenus.notify(t('createSessionFailed') + ': ' + errorText(caught), false)
@@ -122,11 +150,30 @@ export function apply(ctx: Context): void {
       }),
     'agentHub:workspaceNewSessionBridge',
   )
-  const openCommittedSession = (draftSessionId: string, sessionId: string): void => {
-    const list = sessions.list.getSnapshot()
-    const ids = mainViewSessionIds(list)
-    if (!ids.has(draftSessionId)) return
-    openSession(sessionId)
+  const openCommittedSession = async (draftSessionId: string, sessionId: string): Promise<void> => {
+    forgetHubDraft(draftSessionId)
+    const awaiting = (): boolean =>
+      stillAwaitingCommittedSession(
+        sessions.list.getSnapshot(),
+        workspaces.list.getSnapshot().archivedSessionIds,
+        draftSessionId,
+      )
+    if (!awaiting()) return
+    const controller = new AbortController()
+    pendingCommittedOpens.add(controller)
+    try {
+      const id = brandString<SessionId>(sessionId)
+      const opened = await waitForSessionListed(sessionCatalog, id, {
+        signal: controller.signal,
+        isActive: awaiting,
+      })
+      if (!opened) return
+      uiWorkspace.openSession(id)
+    } catch (caught: unknown) {
+      contextMenus.notify(t('createSessionFailed') + ': ' + errorText(caught), false)
+    } finally {
+      pendingCommittedOpens.delete(controller)
+    }
   }
   ctx.inject(['conversation'], (scope) => {
     scope.effect(

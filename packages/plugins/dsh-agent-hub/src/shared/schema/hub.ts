@@ -283,6 +283,11 @@ const beginDraftSessionActionSchema = z.strictObject({
   type: z.literal('beginDraftSession'),
   owner: sessionOwnerSchema,
 })
+const claimDraftWorkspaceActionSchema = z.strictObject({
+  type: z.literal('claimDraftWorkspace'),
+  sessionId: nonEmptyStringSchema,
+  workspaceId: nonEmptyStringSchema,
+})
 const setDraftRuntimeActionSchema = z.strictObject({
   type: z.literal('setDraftRuntime'),
   sessionId: nonEmptyStringSchema,
@@ -346,6 +351,7 @@ export const hubActionSchema = z.discriminatedUnion('type', [
   listSessionsActionSchema,
   z.strictObject({ type: z.literal('importSession'), ...importSessionFields }),
   beginDraftSessionActionSchema,
+  claimDraftWorkspaceActionSchema,
   setDraftRuntimeActionSchema,
   configureDraftActionSchema,
   describeDraftCatalogActionSchema,

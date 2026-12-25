@@ -13,6 +13,7 @@ import {
   type HubDraftSessionView,
   type HubState,
 } from './api.ts'
+import { sameSessionOwner } from '../shared/session-owner.ts'
 import { errorText } from '../shared/error-text.ts'
 
 export interface HubDataState {
@@ -142,11 +143,9 @@ export function draftOfSession(
   hub: HubState | undefined,
   sessionId: string,
 ): HubDraftSessionView | undefined {
-  return hub?.drafts.find((draft) => draft.sessionId === sessionId)
-}
-
-export function draftRuntimeIsAdapter(hub: HubState | undefined, sessionId: string): boolean {
-  return draftOfSession(hub, sessionId)?.runtime.kind === 'adapter'
+  // 权威快照已包含待确认草稿（rememberHubDraft 会合并）；快照到达后不再回退旧本地记录，避免提交后继续按草稿处理壳会话。
+  if (hub === undefined) return localDrafts.get(sessionId)?.draft
+  return hub.drafts.find((draft) => draft.sessionId === sessionId)
 }
 
 /** 草稿配置或运行时变更成功后立即同步本地草稿快照，避免菜单与提交使用旧配置。 */
@@ -164,11 +163,63 @@ export function applyHubDraftView(view: HubDraftSessionView): void {
 /** 新建草稿成功后立即登记归属，避免打开 Hero 到权威快照到达之间按普通会话处理。 */
 export function rememberHubDraft(view: HubDraftSessionView): void {
   const hub = hubSnapshot.hub
-  if (hub?.drafts.some((draft) => draft.sessionId === view.sessionId) === true) return
-  localDrafts.set(view.sessionId, { draft: view, createdAt: Date.now() })
-  if (hub !== undefined) {
-    publishHubSnapshot({ ...hubSnapshot, hub: mergeLocalDrafts(hub) })
+  const pending = localDrafts.get(view.sessionId)
+  if (pending === undefined) {
+    localDrafts.set(view.sessionId, { draft: view, createdAt: Date.now() })
+  } else {
+    localDrafts.set(view.sessionId, {
+      draft: mergeDraftOwner(pending.draft, view),
+      createdAt: pending.createdAt,
+    })
   }
+  if (hub !== undefined) {
+    const existing = hub.drafts.find((draft) => draft.sessionId === view.sessionId)
+    const drafts =
+      existing === undefined
+        ? hub.drafts
+        : hub.drafts.map((draft) =>
+            draft.sessionId === view.sessionId ? mergeDraftOwner(draft, view) : draft,
+          )
+    publishHubSnapshot({
+      ...hubSnapshot,
+      hub: mergeLocalDrafts({ ...hub, drafts }),
+    })
+  }
+}
+
+/** 草稿提交成功后删除客户端待确认记录，避免权威快照到达前继续按草稿处理旧壳。 */
+export function forgetHubDraft(sessionId: string): void {
+  localDrafts.delete(sessionId)
+  const hub = hubSnapshot.hub
+  if (hub === undefined) return
+  const drafts = hub.drafts.filter((draft) => draft.sessionId !== sessionId)
+  if (drafts.length === hub.drafts.length) return
+  publishHubSnapshot({ ...hubSnapshot, hub: { ...hub, drafts } })
+}
+
+/** 会话已开始首轮（不再 blank）时删除其待确认草稿，保留尚未发送的草稿。 */
+export function forgetUsedDrafts(
+  byId: Readonly<Record<string, { readonly blank?: boolean } | undefined>>,
+): void {
+  const used = (sessionId: string): boolean => byId[sessionId]?.blank === false
+  for (const sessionId of localDrafts.keys()) {
+    if (used(sessionId)) localDrafts.delete(sessionId)
+  }
+  const hub = hubSnapshot.hub
+  if (hub === undefined) return
+  const drafts = hub.drafts.filter((draft) => !used(draft.sessionId))
+  if (drafts.length === hub.drafts.length) return
+  publishHubSnapshot({ ...hubSnapshot, hub: { ...hub, drafts } })
+}
+
+/** 同一会话的草稿保留已有的运行时与配置，只更新归属。 */
+function mergeDraftOwner(
+  existing: HubDraftSessionView,
+  incoming: HubDraftSessionView,
+): HubDraftSessionView {
+  return sameSessionOwner(existing.owner, incoming.owner)
+    ? existing
+    : { ...existing, owner: incoming.owner }
 }
 
 function scheduleHubStateRefresh(delayMs: number): void {

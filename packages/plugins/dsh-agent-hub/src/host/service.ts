@@ -5,7 +5,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { AttachmentAdmissionPart, ImageMediaType } from '@deepseek-ai/dsh-attachment/types'
 import { HubRelations, hubDomainSpec, type HubDomain } from './relations.ts'
 import { DraftCoordinator } from './draft-coordinator.ts'
@@ -100,6 +100,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     'sessions',
     'sessionData',
     'sessionPersistence',
+    'sessionProjections',
     'sessionQuery',
     'workspaceRegistry',
     'systemPrompt',
@@ -180,25 +181,18 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
       isAdapterSessionRouting(relations, sessionId, {
         live: publisher.hubAgent(brandString<SessionId>(sessionId)) !== undefined,
       })
-    // 启动恢复期间先缓存 turn/start 事件，待独占清理完成后补扫，避免漏建或抢占。
-    const bufferedTurnStarts: Session[] = []
-    let startupReady = false
     this.host.ctx.on('session/event', (session, event) => {
       if (event.type !== 'turn/start') return
-      // HubAgent（adapter 会话）在创建提交时已完成归属绑定，这里只处理 DSH 原生会话的 turn/start。
       if (publisher.hubAgent(session.header.id) !== undefined) return
+      if (groups.draftSession(String(session.header.id)) === undefined) return
       // 存在未决 Forge 请求时，原生会话可能要到 pre-step 才建出工作树，延后到那里提交。
       if (hasOpenForgeWorktreeRequest(session.snapshotEvents())) return
-      if (!startupReady) {
-        bufferedTurnStarts.push(session)
-        return
-      }
       groups.handleTurnStart(session)
     })
     this.host.ctx.on('agent/pre-step', async (event, next) => {
       const decision = await next()
       if (decision.kind !== 'enter') return decision
-      const agent: import('@deepseek-ai/dsh-agent').Agent | undefined = event.agent
+      const agent: Agent | undefined = event.agent
       if (agent === undefined || publisher.hubAgent(agent.id) !== undefined) return decision
       const origin = agent.session.header.origin
       if (origin === 'subagent' || origin === 'side') return decision
@@ -208,9 +202,6 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
       return decision
     })
     await groups.cleanupStartupState()
-    startupReady = true
-    for (const session of bufferedTurnStarts) groups.handleTurnStart(session)
-    bufferedTurnStarts.length = 0
     this.restorePatches = installRegistryBridge(this.host.ctx, {
       resume: async (options) => await lifecycle.resumeFromRegistry(options),
       createFromData: async (data) => await lifecycle.createFromData(data),
@@ -453,6 +444,17 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     return this.requireGroups().beginDraftSession(owner)
   }
 
+  /** 客户端在原生新建或切换 Workspace 复用 Hub 草稿壳后，按实际会话 ID 认领草稿；非草稿返回 null。 */
+  async claimDraftWorkspace(
+    sessionId: string,
+    workspaceId: string,
+  ): Promise<HubDraftSessionView | null> {
+    await this.requireGroups().claimWorkspaceDraft(sessionId, workspaceId)
+    const current = this.drafts.get(sessionId)
+    if (current === undefined) return null
+    return { sessionId, runtime: current.runtime, owner: current.owner, config: current.config }
+  }
+
   private async describeAdapterDraftCatalog(
     owner: SessionOwner,
     adapterId: string,
@@ -479,6 +481,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     return await this.drafts.serialize('session:' + sessionId, async () => {
       const current = this.drafts.get(sessionId)
       if (current === undefined) throw new Error('draft session does not exist: ' + sessionId)
+      this.requireGroups().assertDraftRuntimeMutable(sessionId)
       if (runtime.kind === 'dsh') {
         const next: DraftSessionRecord = { owner: current.owner, runtime, config: null }
         if (this.drafts.set(sessionId, next)) this.host.ctx.emit('agent-hub/state-changed')
@@ -613,7 +616,7 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     return admitted
   }
 
-  /** 草稿首条消息提交：adapter 运行时新建正式 adapter 会话并接走消息，占位 DSH 会话保持空白。 */
+  /** adapter 草稿首条消息提交：新建正式 adapter 会话并接走消息，原空白壳会话保持空白。 */
   private async commitDraftAdapterPrompt(
     request: DraftPromptRequest,
     signal: AbortSignal,
@@ -624,91 +627,118 @@ export class AgentHubService extends Service implements AgentHubServiceContract 
     if (alreadyCommitted !== undefined) return alreadyCommitted
     if (this.drafts.get(sessionId) === undefined) return undefined
     return await this.drafts.serialize('session:' + sessionId, async () => {
-      const committed = this.drafts.committedPrompt(sessionId, request.requestId)
-      if (committed !== undefined) return committed
-      const current = this.requireGroups().draftSession(sessionId)
-      if (current === undefined) throw new Error('draft session does not exist: ' + sessionId)
-      if (current.runtime.kind !== 'adapter') return undefined
-      const placeholderId = brandString<SessionId>(sessionId)
-      const agent = this.host.ctx.agents.get(placeholderId)
-      if (agent === undefined)
-        throw new Error('draft placeholder session is unavailable: ' + sessionId)
-      const entry = this.adapters.require(current.runtime.adapterId)
-      await this.adapters.assertAvailable(entry)
-      if (!request.content.some((part) => part.type !== 'text' || part.text.trim().length > 0)) {
-        throw new Error('prompt content must include non-whitespace text or an attachment')
-      }
-      const clientTimeZone =
-        request.clientTimeZone === undefined
-          ? undefined
-          : canonicalClientTimeZone(request.clientTimeZone)
-      if (request.clientTimeZone !== undefined && clientTimeZone === undefined) {
-        throw new TypeError('clientTimeZone must be UTC or a valid IANA Area/Location name')
-      }
-      const uploads = this.draftFileUploads()
-      const receiptIds = request.content.flatMap((part) =>
-        part.type === 'file' ? [part.receiptId] : [],
-      )
-      const binding = uploads?.bindPrompt(agent, receiptIds, request.requestId)
-      try {
-        const content = await this.admitDraftPromptContent(
-          agent,
-          request,
-          signal,
-          entry.info.capabilities.inputs,
-        )
-        const config =
-          current.config ??
-          (
-            await this.describeAdapterDraftCatalog(current.owner, current.runtime.adapterId, {
-              mode: null,
-            })
-          ).config
-        if (this.drafts.get(sessionId) !== current)
-          throw new Error('draft session was removed or replaced: ' + sessionId)
-        const events = agent.session.snapshotEvents()
-        const title = titleOfEvents(events)
-        const forgeRequest = openForgeWorktreeRequestOf(events)
-        const source = {
-          kind: 'user' as const,
-          rpcId: request.requestId,
-          ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
-          ...(principal === undefined ? {} : { principal }),
-        }
-        const summary = await this.requireLifecycle().startDraftAdapterAgent({
-          owner: current.owner,
-          adapterId: current.runtime.adapterId,
-          config,
-          content,
-          source,
-          ...(title === null ? {} : { title }),
-          ...(forgeRequest === undefined ? {} : { forgeRequest }),
-          signal,
-        })
-        binding?.commit()
-        uploads?.retirePrompt(agent, request.requestId)
-        this.drafts.rememberCommittedPrompt(sessionId, request.requestId, summary.sessionId)
-        this.requireGroups().rememberReusablePlaceholder(sessionId, current.owner)
-        this.drafts.delete(sessionId)
-        this.host.ctx.emit('agent-hub/state-changed')
-        return summary.sessionId
-      } finally {
-        binding?.[Symbol.dispose]()
-      }
+      return await this.commitDraftAdapterPromptLocked(request, signal, principal)
     })
   }
 
-  /** SessionController.prompt 桥入口：非 adapter 草稿交回原生 prompt 处理。 */
+  /** 已持有会话锁时提交 adapter 草稿；非 adapter 草稿返回 undefined。 */
+  private async commitDraftAdapterPromptLocked(
+    request: DraftPromptRequest,
+    signal: AbortSignal,
+    principal: unknown,
+  ): Promise<string | undefined> {
+    const sessionId = String(request.sessionId)
+    const committed = this.drafts.committedPrompt(sessionId, request.requestId)
+    if (committed !== undefined) return committed
+    const current = this.requireGroups().draftSession(sessionId)
+    if (current === undefined) throw new Error('draft session does not exist: ' + sessionId)
+    if (current.runtime.kind !== 'adapter') return undefined
+    const placeholderId = brandString<SessionId>(sessionId)
+    const agent = this.host.ctx.agents.get(placeholderId)
+    if (agent === undefined)
+      throw new Error('draft placeholder session is unavailable: ' + sessionId)
+    const entry = this.adapters.require(current.runtime.adapterId)
+    await this.adapters.assertAvailable(entry)
+    if (!request.content.some((part) => part.type !== 'text' || part.text.trim().length > 0)) {
+      throw new Error('prompt content must include non-whitespace text or an attachment')
+    }
+    const clientTimeZone =
+      request.clientTimeZone === undefined
+        ? undefined
+        : canonicalClientTimeZone(request.clientTimeZone)
+    if (request.clientTimeZone !== undefined && clientTimeZone === undefined) {
+      throw new TypeError('clientTimeZone must be UTC or a valid IANA Area/Location name')
+    }
+    const uploads = this.draftFileUploads()
+    const receiptIds = request.content.flatMap((part) =>
+      part.type === 'file' ? [part.receiptId] : [],
+    )
+    const binding = uploads?.bindPrompt(agent, receiptIds, request.requestId)
+    try {
+      const content = await this.admitDraftPromptContent(
+        agent,
+        request,
+        signal,
+        entry.info.capabilities.inputs,
+      )
+      if (this.drafts.get(sessionId) !== current)
+        throw new Error('draft session was removed or replaced: ' + sessionId)
+      const events = agent.session.snapshotEvents()
+      const title = titleOfEvents(events)
+      const forgeRequest =
+        current.owner.kind === 'workspace' ? openForgeWorktreeRequestOf(events) : undefined
+      const source = {
+        kind: 'user' as const,
+        rpcId: request.requestId,
+        ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
+        ...(principal === undefined ? {} : { principal }),
+      }
+      const config =
+        current.config ??
+        (
+          await this.describeAdapterDraftCatalog(current.owner, current.runtime.adapterId, {
+            mode: null,
+          })
+        ).config
+      const summary = await this.requireLifecycle().startDraftAdapterAgent({
+        owner: current.owner,
+        adapterId: current.runtime.adapterId,
+        config,
+        content,
+        source,
+        ...(title === null ? {} : { title }),
+        ...(forgeRequest === undefined ? {} : { forgeRequest }),
+        signal,
+      })
+      binding?.commit()
+      uploads?.retirePrompt(agent, request.requestId)
+      await this.requireGroups().releaseDraftShell(sessionId)
+      this.drafts.rememberCommittedPrompt(sessionId, request.requestId, summary.sessionId)
+      this.drafts.delete(sessionId)
+      this.host.ctx.emit('agent-hub/state-changed')
+      return summary.sessionId
+    } finally {
+      binding?.[Symbol.dispose]()
+    }
+  }
+
+  /** SessionController.prompt 桥入口：等待草稿变更后再按运行时路由，原生草稿准备目标目录后交回 DSH prompt。 */
   async handleDraftPrompt(
     request: DraftPromptRequest,
     signal: AbortSignal,
     principal?: unknown,
   ): Promise<{ readonly accepted: true } | undefined> {
-    const sessionId = await this.commitDraftAdapterPrompt(request, signal, principal)
-    return sessionId === undefined ? undefined : { accepted: true as const }
+    const sessionId = String(request.sessionId)
+    // 草稿提交后记录仍保留，重试或并发重复请求必须直接返回 accepted，不能再落回壳的原生 prompt。
+    if (this.drafts.committedPrompt(sessionId, request.requestId) !== undefined) {
+      return { accepted: true as const }
+    }
+    if (this.drafts.get(sessionId) === undefined) return undefined
+    const committed = await this.drafts.serialize('session:' + sessionId, async () => {
+      const alreadyCommitted = this.drafts.committedPrompt(sessionId, request.requestId)
+      if (alreadyCommitted !== undefined) return alreadyCommitted
+      const current = this.drafts.get(sessionId)
+      if (current === undefined) return undefined
+      if (current.runtime.kind === 'adapter') {
+        return await this.commitDraftAdapterPromptLocked(request, signal, principal)
+      }
+      await this.requireGroups().prepareDraftPrompt(sessionId)
+      return undefined
+    })
+    return committed === undefined ? undefined : { accepted: true as const }
   }
 
-  /** 浏览器草稿发送入口：直接创建 adapter 会话并返回新会话身份，占位会话的前端回执状态不被触碰。 */
+  /** 浏览器 adapter 草稿发送入口：创建 adapter 会话并返回新会话身份，壳会话保持空白。 */
   async submitDraftPrompt(
     request: DraftPromptRequest,
     signal: AbortSignal,

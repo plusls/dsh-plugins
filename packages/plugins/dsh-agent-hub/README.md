@@ -16,11 +16,11 @@ Workspace（项目仓库）
 
 ### 1. 会话归属与新建流程
 
-- **原生侧栏**：插件不再接管 DSH 侧栏，Workspace 与 Session 的导航、新建、右键菜单、归档与恢复均使用 DSH 原生界面；由 Agent 管辖的下级会话和 Agent 直属草稿不出现在原生侧栏的未分组或 Workspace 列表中，提交后的下级会话在右侧 Agents 面板按归属树展示，草稿在提交前通过同一上级再次新建复用。任一下级会话运行中时，侧栏和 Agents 面板沿归属链把上级会话一并显示为运行中。
-- **新建会话**：从 Workspace 原生新建入口新建时，Hub 会为该 Workspace 登记一张空白 DSH 草稿会话并打开，会话打开时预填所属 Workspace；通过 Hub 工具或右侧 Agents 面板新建下级时，会话默认由调用方 Agent 管辖，不加入 Workspace 成员列表。
+- **原生侧栏**：插件不再接管 DSH 侧栏，Workspace 与 Session 的导航、新建、右键菜单、归档与恢复均使用 DSH 原生界面；由 Agent 管辖的下级会话和 Agent 直属草稿不出现在原生侧栏的未分组或 Workspace 列表中，提交后的下级会话在右侧 Agents 面板按归属树展示。草稿壳会话是目标 Workspace 主目录下的空白 DSH 会话，只承载 DSH 前端与 Workspace 的 worktree 分支信息；原生草稿提交时壳会话直接成为正式会话，adapter 草稿提交时壳保持空白或清理后复用。任一下级会话运行中时，侧栏和 Agents 面板沿归属链把上级会话一并显示为运行中。
+- **新建会话**：从 Workspace 原生新建入口新建时，Hub 会优先复用该 Workspace 下仍为空白的 DSH 壳会话（包括冷会话，要求没有交互写入），没有时才新建一张，并登记草稿、打开、预填所属 Workspace；Workspace 的直属、子级和孙级 Agent 都可以复用同一 Workspace 的空白壳。带初始内容、预设或 Hero 切换工作区复用已有 Hub 草稿时，客户端按 DSH 实际打开的会话 ID 认领并恢复目标 Workspace 的原生运行时。通过 Hub 工具或右侧 Agents 面板新建下级时，会话默认由调用方 Agent 管辖，提交后按 owner 决定归属。原生草稿在首条消息启动轮次时把壳会话提交为正式会话并完成归属；adapter 草稿在首条消息新建正式 adapter 会话，壳会话保持空白并清理已转交的 Forge 请求，交互写入过的脏壳会归档而不再复用。
 - **子 Agent 新建页**：下级 Agent 的空白草稿页屏蔽原生工作区选择器和 worktree 创建选项，但保留当前分支等 Git 信息；在 Hero 工作区位置显示只读归属链路（Workspace 标题与沿 owner 链的上级会话标题，用 `/` 分隔，过长时优先省略前段并保留当前上级标题，悬停看完整链路）。
-- **运行时选择**：新建入口先创建一个空白 DSH 会话作为草稿占位，不提前创建 adapter 会话或进程。输入框右下角的运行时下拉框可在原生 DSH 与已注册 adapter 之间切换：选原生时使用 DSH 原生模型菜单，选 adapter 时通过 `describeCatalog()` 展示模型、推理强度与模式目录。首条消息发送时，原生运行时直接提交当前空白会话，adapter 运行时才创建正式 adapter 会话，并把草稿配置与首条消息交给它。正式会话创建后运行时固定。
-- **环境与 worktree 继承**：下级 Agent 不单独保存工作目录，沿 owner 链继承 Workspace 环境并使用环境主目录；如果 worktree 插件存在且父会话位于插件管理的 worktree 中，子会话在对应 worktree 中创建。会话在创建提交时已完成归属绑定；首轮 Forge 创建 worktree 后只更新当前目录并重开外部连接。
+- **运行时选择**：新建入口先借用或创建一张目标 Workspace 主目录下的空白 DSH 会话作为草稿壳，壳的 `header.cwd` 始终是 Workspace 主目录，不绑定目标 cwd 或 worktree；如果草稿的 owner 位于 worktree 或在 Workspace 新建页选择了 worktree，只切换壳的当前工作目录，不拿壳去调用带 worktree cwd 的创建接口。输入框右下角的运行时下拉框可在原生 DSH 与已注册 adapter 之间切换：选原生时使用 DSH 原生模型菜单，选 adapter 时通过 `describeCatalog()` 展示模型、推理强度与模式目录。原生草稿的模型、权限、preset、plan、标题等状态留在壳上，首条消息直接由 DSH 原生 prompt 在壳上启动，启动轮次时 Hub 提交归属，不搬运这些状态；adapter 首条消息由 Hub 新建正式 adapter 会话并转交草稿配置、内容与 Forge 请求，壳保持空白或清理后复用。正式会话创建后运行时固定。
+- **环境与 worktree 继承**：下级 Agent 不单独保存工作目录，沿 owner 链继承 Workspace 环境并使用环境主目录；如果 worktree 插件存在且父会话位于插件管理的 worktree 中，子会话在对应 worktree 中创建，草稿壳只把当前工作目录切到该 worktree，`header.cwd` 仍保留 Workspace 主目录。会话在创建提交时已完成归属绑定；首轮 Forge 创建 worktree 后只更新当前目录并重开外部连接。
 - **更换归属（`changeOwner`）**：可以把会话提升到 Workspace，也可以移动到另一个 Agent 下；跨 Workspace 换 owner、挂到自身或自己的下级、目标或自身存在归档祖先时明确报错。已有归档状态的会话不接受换 owner。
 
 ### 2. 级联归档与恢复
@@ -31,7 +31,7 @@ Workspace（项目仓库）
 
 ### 3. 会话内交互控件
 
-- **运行时、模型与权限选择**：草稿阶段输入框右下角的运行时控件是可切换的下拉框，切换运行时只更新 Hub 内存草稿和对应模型与权限菜单，不创建会话；正式会话创建后运行时固定。外部会话与 adapter 草稿使用与 DSH 原生一致的二级模型菜单。adapter 自己的草稿 `providerOptions` 界面由 adapter 客户端插件通过 `agentHub.draft.providerOptions` 插槽提供。adapter 会话与草稿不暴露 DSH 自带斜杠命令，只暴露 adapter 自己声明的命令与 skill。
+- **运行时、模型与权限选择**：草稿阶段输入框右下角的运行时控件是可切换的下拉框，切换运行时只更新 Hub 内存草稿和对应模型与权限菜单，不创建会话；正式会话创建后运行时固定。原生草稿使用 DSH 原生模型、权限和 preset 菜单，状态直接保存在壳会话上；外部会话与 adapter 草稿使用与 DSH 原生一致的二级模型菜单。adapter 自己的草稿 `providerOptions` 界面由 adapter 客户端插件通过 `agentHub.draft.providerOptions` 插槽提供。adapter 会话与草稿不暴露 DSH 自带斜杠命令，只暴露 adapter 自己声明的命令与 skill。
 - **外部工具主线卡片**：外部 Agent 执行的终端命令、文件读写、补丁修改与搜索操作会以可展开卡片直接渲染在聊天主线中。
 - **消息级对话回退**：当外部适配器支持对话回退且消息存在已记录的恢复点时，用户消息与模型回复底部的操作栏会显示回退按钮，点击后从该节点分叉打开恢复好外部上下文的新会话。
 - **右侧会话面板**：Agents 区块以当前会话为根，递归展示它管辖的下级 Agent；点击行切换会话，行右键菜单复用 DSH 原生 Session 菜单，头部按钮用于新建下级 Agent。子 Agent 会话头部显示归属面包屑与同级/下级 Agent 切换菜单；外部会话的 Harness 区块仍提供适配器标识、状态与刷新按钮。

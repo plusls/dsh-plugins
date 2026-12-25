@@ -96,6 +96,10 @@ export function registerHubHttp(ctx: Context, hub: AgentHubService): void {
                   return Response.json(await hub.refreshAdapters())
                 case 'beginDraftSession':
                   return Response.json(await hub.beginDraftSession(action.owner))
+                case 'claimDraftWorkspace':
+                  return Response.json(
+                    await hub.claimDraftWorkspace(action.sessionId, action.workspaceId),
+                  )
                 case 'setDraftRuntime':
                   return Response.json(await hub.setDraftRuntime(action.sessionId, action.runtime))
                 case 'configureDraft':

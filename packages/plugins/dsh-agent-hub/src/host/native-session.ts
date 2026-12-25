@@ -265,7 +265,11 @@ function isAgent(value: unknown): value is Agent {
   )
 }
 
-function savedPresetOf(header: SessionHeader, events: readonly SessionEvent[]): string | undefined {
+/** 读取原生会话记录的 Agent preset 标识。 */
+export function nativeAgentPresetOf(
+  header: SessionHeader,
+  events: readonly SessionEvent[],
+): string | undefined {
   let preset = header.agentPreset
   for (const event of events) {
     if ((event.type as string) !== 'agent-preset/selected') continue
@@ -307,7 +311,10 @@ export async function resolveNativeAgent(
   if (stored.header.origin === 'subagent') {
     throw new Error('session "' + String(sessionId) + '" is owned by subagent routing')
   }
-  const { setup } = await composeNativeAgentSetup(ctx, savedPresetOf(stored.header, stored.events))
+  const { setup } = await composeNativeAgentSetup(
+    ctx,
+    nativeAgentPresetOf(stored.header, stored.events),
+  )
   const agentOptions = nativeAgentOptionsOf(ctx)
   signal?.throwIfAborted()
   const handle = await ctx.agents.resume({
