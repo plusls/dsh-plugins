@@ -228,6 +228,16 @@ export async function beginHubDraftSession(owner: SessionOwner): Promise<HubDraf
   )
 }
 
+export async function claimHubDraftWorkspace(
+  sessionId: string,
+  workspaceId: string,
+): Promise<HubDraftSessionView | null> {
+  return await postAction<HubDraftSessionView | null>(
+    { type: 'claimDraftWorkspace', sessionId, workspaceId },
+    'Agent Hub claim draft workspace',
+  )
+}
+
 export async function setHubDraftRuntime(
   sessionId: string,
   runtime: SessionRuntimeTarget,

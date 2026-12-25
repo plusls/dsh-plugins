@@ -127,7 +127,7 @@ describe('session_group 归属与换 owner', () => {
     })
   })
 
-  it('同一 owner 重复新建复用草稿占位，提交前拒绝换 owner', async () => {
+  it('同一 Workspace 的草稿壳只在同 owner 间复用，不抢占其他 owner 的活动草稿', async () => {
     const s = await setup()
     await withCtx(s.mounted, async (ctx) => {
       const first = await ctx.agentHub.beginDraftSession(s.owner)
@@ -143,6 +143,12 @@ describe('session_group 归属与换 owner', () => {
         sessionId: parent.sessionId,
       })
       expect(agentDraft.sessionId).not.toBe(first.sessionId)
+      const drafts = (await ctx.agentHub.describe()).drafts
+      expect(drafts.find((draft) => draft.sessionId === first.sessionId)?.owner).toEqual(s.owner)
+      expect(drafts.find((draft) => draft.sessionId === agentDraft.sessionId)?.owner).toEqual({
+        kind: 'agent',
+        sessionId: parent.sessionId,
+      })
       expect(
         (
           await ctx.agentHub.beginDraftSession({
@@ -151,6 +157,118 @@ describe('session_group 归属与换 owner', () => {
           })
         ).sessionId,
       ).toBe(agentDraft.sessionId)
+      expect((await ctx.agentHub.beginDraftSession(s.owner)).sessionId).toBe(first.sessionId)
+    })
+  })
+
+  it('草稿壳不能作为下一张草稿或已有会话的 owner', async () => {
+    const s = await setup()
+    await withCtx(s.mounted, async (ctx) => {
+      const draft = await ctx.agentHub.beginDraftSession(s.owner)
+      await expect(
+        ctx.agentHub.beginDraftSession({ kind: 'agent', sessionId: draft.sessionId }),
+      ).rejects.toThrow(/uncommitted draft/)
+
+      const formal = await startBlank(ctx.agentHub, s.owner)
+      await expect(
+        ctx.agentHub.changeOwner(formal.sessionId, {
+          kind: 'agent',
+          sessionId: draft.sessionId,
+        }),
+      ).rejects.toThrow(/uncommitted draft/)
+      expect(
+        (await ctx.agentHub.describe()).drafts.find((item) => item.sessionId === draft.sessionId)
+          ?.owner,
+      ).toEqual(s.owner)
+      expect(hubTableRecords(s.root, 'session_group_members').get(formal.sessionId)).toBeUndefined()
+    })
+  })
+
+  it('原生 Workspace 新建认领草稿时改归该 Workspace 并恢复原生运行时', async () => {
+    const s = await setup()
+    await withCtx(s.mounted, async (ctx) => {
+      const parent = await startBlank(ctx.agentHub, s.owner)
+      const draft = await ctx.agentHub.beginDraftSession({
+        kind: 'agent',
+        sessionId: parent.sessionId,
+      })
+      const workspaceId = s.registry.workspaces[0]!.id
+      const claimed = await ctx.agentHub.claimDraftWorkspace(draft.sessionId, workspaceId)
+      expect(claimed).toEqual({
+        sessionId: draft.sessionId,
+        runtime: { kind: 'dsh' },
+        owner: s.owner,
+        config: null,
+      })
+      await expect(
+        ctx.agentHub.claimDraftWorkspace(draft.sessionId, 'workspace-missing'),
+      ).rejects.toThrow(/unknown workspace/)
+      const again = await ctx.agentHub.beginDraftSession({
+        kind: 'agent',
+        sessionId: parent.sessionId,
+      })
+      const otherWorkspaceId = s.registry.workspaces[1]!.id
+      await expect(
+        ctx.agentHub.claimDraftWorkspace(again.sessionId, otherWorkspaceId),
+      ).rejects.toThrow(/target workspace/)
+      await expect(
+        ctx.agentHub.claimDraftWorkspace(parent.sessionId, workspaceId),
+      ).resolves.toBeNull()
+    })
+  })
+
+  it('空白会话仍拥有草稿或正式下级时不借作草稿壳', async () => {
+    const s = await setup()
+    const handles: import('@deepseek-ai/dsh-agent').AgentHandle[] = []
+    try {
+      await withCtx(s.mounted, async (ctx) => {
+        const parentId = brandString<SessionId>('session-draft-owner-parent')
+        const parent = await ctx.agents.create({ sessionId: parentId, meta: { cwd: s.root } })
+        handles.push(parent)
+        await s.registry.workspaces[0]!.attachSession(parentId)
+        const childDraft = await ctx.agentHub.beginDraftSession({
+          kind: 'agent',
+          sessionId: parentId,
+        })
+        expect(childDraft.sessionId).not.toBe(parentId)
+        const workspaceDraft = await ctx.agentHub.beginDraftSession(s.owner)
+        expect(workspaceDraft.sessionId).not.toBe(parentId)
+        expect(
+          (await ctx.agentHub.describe()).drafts.find(
+            (draft) => draft.sessionId === workspaceDraft.sessionId,
+          )?.owner,
+        ).toEqual(s.owner)
+
+        const formalParentId = brandString<SessionId>('session-formal-owner-parent')
+        const formalParent = await ctx.agents.create({
+          sessionId: formalParentId,
+          meta: { cwd: s.second },
+        })
+        handles.push(formalParent)
+        await s.registry.workspaces[1]!.attachSession(formalParentId)
+        const formalChild = await startBlank(ctx.agentHub, {
+          kind: 'agent',
+          sessionId: formalParentId,
+        })
+        expect(formalChild.parentSessionId).toBe(formalParentId)
+        const otherDraft = await ctx.agentHub.beginDraftSession(s.otherOwner)
+        expect(otherDraft.sessionId).not.toBe(formalParentId)
+      })
+    } finally {
+      for (const handle of handles) await handle.dispose().catch(() => undefined)
+    }
+  })
+
+  it('在新 Workspace 新建草稿时清理其他 Workspace 的过期草稿', async () => {
+    const s = await setup()
+    await withCtx(s.mounted, async (ctx) => {
+      const stale = await ctx.agentHub.beginDraftSession(s.owner)
+      s.registry.archived.add(brandString<SessionId>(stale.sessionId))
+      const next = await ctx.agentHub.beginDraftSession(s.otherOwner)
+      expect(next.sessionId).not.toBe(stale.sessionId)
+      const draftIds = (await ctx.agentHub.describe()).drafts.map((draft) => draft.sessionId)
+      expect(draftIds).not.toContain(stale.sessionId)
+      expect(draftIds).toContain(next.sessionId)
     })
   })
 

@@ -344,24 +344,22 @@ describe('agent hub: agent hub 会话生命周期', () => {
       },
     })
     try {
-      const native = await ctx.agentHub.beginDraftSession(await workspaceOwner(ctx, cwd))
-      const nativeAgent = ctx.agents.get(brandString<SessionId>(native.sessionId))
-      if (nativeAgent === undefined) throw new Error('missing native draft')
-      nativeAgent.followup(userMessage('commit draft'))
-      await nativeAgent.whenIdle()
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        if ((await ctx.agentHub.describe()).drafts.length === 0) break
-        await new Promise((resolve) => setTimeout(resolve, 0))
-      }
-      expect((await ctx.agentHub.describe()).drafts).toEqual([])
+      const owner = await workspaceOwner(ctx, cwd)
+      if (owner.kind !== 'workspace') throw new Error('expected workspace owner')
+      const registry = ctx.get('workspaceRegistry')
+      const workspace = registry?.list().find((candidate) => candidate.id === owner.workspaceId)
+      if (workspace === undefined) throw new Error('missing workspace')
+      const nativeId = brandString<SessionId>('session-native-source')
+      await ctx.agents.create({ sessionId: nativeId, meta: { cwd } })
+      await workspace.attachSession(nativeId)
       if (controller?.fork === undefined) throw new Error('missing fork bridge')
-      const forked = await controller.fork({ sessionId: brandString<SessionId>(native.sessionId) })
+      const forked = await controller.fork({ sessionId: nativeId })
       expect(forkCalls).toBe(1)
-      expect(String(forked.sessionId)).not.toBe(native.sessionId)
+      expect(String(forked.sessionId)).not.toBe(nativeId)
       expect(
         (await ctx.agentHub.describe()).workspaces.find((record) => record.path === cwd)
           ?.sessionIds,
-      ).toEqual(expect.arrayContaining([native.sessionId, String(forked.sessionId)]))
+      ).toEqual(expect.arrayContaining([nativeId, String(forked.sessionId)]))
     } finally {
       await ctx.fiber.dispose()
     }

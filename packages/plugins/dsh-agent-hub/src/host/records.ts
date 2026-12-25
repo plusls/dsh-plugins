@@ -362,6 +362,12 @@ export function appendForgeWorktreeRequest(
   appendPluginRecord(session, WORKTREE_REQUEST_RECORD, request)
 }
 
+/** 清除草稿壳会话上残留的 Forge 请求，避免下一次借用时重复创建 worktree。 */
+export function clearForgeWorktreeRequest(session: Session): void {
+  if (!hasOpenForgeWorktreeRequest(session.snapshotEvents())) return
+  appendPluginRecord(session, WORKTREE_REQUEST_RECORD, { action: 'cancel' })
+}
+
 /** 按稳定身份折叠 append-only timeline record；view.seq/time 指向该身份最新记录。 */
 export function timelineOf(events: readonly SessionEvent[]): TimelineViewEntry[] {
   return foldTimelineRecords(events).map((entry) =>

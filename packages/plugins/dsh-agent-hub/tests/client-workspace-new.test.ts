@@ -1,23 +1,53 @@
-/** 客户端 Workspace 新建会话桥测试：原生新建接入 Hub Workspace 草稿，带作者意图的新建保留原生路径并排除 adapter 草稿。 */
+/** 客户端 Workspace 新建会话桥测试：原生新建接入 Hub Workspace 草稿，带作者意图的新建与 Hero 切换按实际会话认领草稿。 */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installWorkspaceNewSessionBridge } from '../src/client/dsh-compat/workspace-new-session-bridge.ts'
 import { HUB_ACTION_PATH } from '../src/client/api.ts'
 import type { StartSessionOptions } from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+interface FakeSessionRow {
+  retainedBy: { readonly mainView?: number }
+  readonly updatedAt: number
+  readonly blank: boolean
+}
+
 class FakeUiWorkspace {
   readonly startCalls: { readonly workspaceId: string | undefined; readonly options: unknown }[] =
     []
+  readonly openWorkspaceCalls: string[] = []
+  openTargetId = 'session-blank'
+  noopOpenWorkspace = false
+
+  constructor(
+    private readonly sessionState: { byId: Record<string, FakeSessionRow | undefined> },
+  ) {}
+
   startSession(workspaceId?: string, options?: StartSessionOptions) {
     this.startCalls.push({ workspaceId, options })
+    if (options !== undefined) {
+      void this.openWorkspace(workspaceId ?? 'workspace-1', undefined, {})
+    }
   }
   openSession() {}
-  async connectWorkspace(): Promise<never> {
-    throw new Error('unused')
+  async openWorkspace(
+    workspaceId: string,
+    _beforeOpen?: (sessionId: SessionId) => void,
+    _options?: { readonly agentPreset?: string },
+  ): Promise<void> {
+    this.openWorkspaceCalls.push(workspaceId)
+    if (this.noopOpenWorkspace) return
+    for (const row of Object.values(this.sessionState.byId)) {
+      if (row === undefined) continue
+      row.retainedBy = { ...row.retainedBy, mainView: 0 }
+    }
+    const target = this.sessionState.byId[this.openTargetId]
+    if (target === undefined) throw new Error('missing open target')
+    target.retainedBy = { ...target.retainedBy, mainView: 1 }
   }
 }
 
@@ -25,13 +55,17 @@ interface BridgeFixture {
   readonly workspace: FakeUiWorkspace
   readonly opened: string[]
   readonly errors: unknown[]
-  readonly resets: string[]
+  readonly claims: string[]
   readonly requests: { readonly url: string; readonly body: unknown }[]
   readonly restore: () => void
 }
 
 function createFixture(
-  options: { readonly failFetch?: boolean; readonly failOpen?: boolean } = {},
+  options: {
+    readonly failFetch?: boolean
+    readonly failOpen?: boolean
+    readonly failClaim?: boolean
+  } = {},
 ): BridgeFixture {
   const requests: { readonly url: string; readonly body: unknown }[] = []
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -49,25 +83,20 @@ function createFixture(
       headers: { 'content-type': 'application/json' },
     })
   })
-  const workspace = new FakeUiWorkspace()
+  const sessionState = {
+    byId: {
+      'session-current': { retainedBy: { mainView: 1 }, updatedAt: 5, blank: false },
+      'session-recent': { retainedBy: {}, updatedAt: 100, blank: false },
+      'session-blank': { retainedBy: {}, updatedAt: 1, blank: true },
+    } satisfies Record<string, FakeSessionRow | undefined>,
+  }
+  const workspace = new FakeUiWorkspace(sessionState)
   const opened: string[] = []
   const errors: unknown[] = []
-  const resets: string[] = []
+  const claims: string[] = []
   const sessions = {
     list: {
-      getSnapshot: () => ({
-        byId: {
-          'session-current': { retainedBy: { mainView: 1 }, updatedAt: 5, blank: false },
-          'session-recent': { retainedBy: {}, updatedAt: 100, blank: false },
-          'session-blank': {
-            retainedBy: {},
-            updatedAt: 1,
-            blank: true,
-            cwd: '/repo/two',
-            projectionValues: {},
-          },
-        },
-      }),
+      getSnapshot: () => sessionState,
     },
   }
   const workspaces = {
@@ -100,16 +129,16 @@ function createFixture(
       opened.push(sessionId)
     },
     {
-      isAdapterDraft: (sessionId) => sessionId === 'session-blank',
-      resetDraftRuntime: async (sessionId) => {
-        resets.push(sessionId)
+      claimNativeDraft: async (sessionId, workspaceId) => {
+        if (options.failClaim === true) throw new Error('claim failed')
+        claims.push(sessionId + '@' + workspaceId)
       },
       onError: (caught) => {
         errors.push(caught)
       },
     },
   )
-  return { workspace, opened, errors, resets, requests, restore }
+  return { workspace, opened, errors, claims, requests, restore }
 }
 
 describe('client workspace new session bridge', () => {
@@ -141,12 +170,13 @@ describe('client workspace new session bridge', () => {
         },
       ])
       expect(fixture.workspace.startCalls).toEqual([])
+      expect(fixture.claims).toEqual([])
     } finally {
       fixture.restore()
     }
   })
 
-  it('surfaces draft creation and openSession failures without creating a native session', async () => {
+  it('surfaces draft creation, open, and claim failures', async () => {
     const writeFail = createFixture({ failFetch: true })
     try {
       writeFail.workspace.startSession('workspace-2')
@@ -170,27 +200,45 @@ describe('client workspace new session bridge', () => {
     } finally {
       openFail.restore()
     }
+
+    const claimFail = createFixture({ failClaim: true })
+    try {
+      await claimFail.workspace.openWorkspace('workspace-2')
+      expect(claimFail.errors).toHaveLength(1)
+      expect(String(claimFail.errors[0])).toMatch(/claim failed/)
+    } finally {
+      claimFail.restore()
+    }
   })
 
-  it('resets an adapter draft before native prompt reuse and keeps native options otherwise', async () => {
+  it('claims the actually opened native session after new-session and Hero workspace switches', async () => {
     const fixture = createFixture()
     try {
       fixture.workspace.startSession('workspace-2', { prompt: 'hello' })
       await vi.waitFor(() => {
-        expect(fixture.workspace.startCalls).toHaveLength(1)
+        expect(fixture.claims).toEqual(['session-blank@workspace-2'])
       })
-      expect(fixture.resets).toEqual(['session-blank'])
       expect(fixture.workspace.startCalls[0]).toEqual({
         workspaceId: 'workspace-2',
         options: { prompt: 'hello' },
       })
+      expect(fixture.requests).toEqual([])
 
       fixture.workspace.startSession('workspace-2', { agentPreset: 'release' })
       await vi.waitFor(() => {
-        expect(fixture.workspace.startCalls).toHaveLength(2)
+        expect(fixture.claims).toHaveLength(2)
       })
-      expect(fixture.resets).toEqual(['session-blank', 'session-blank'])
       expect(fixture.workspace.startCalls[1]?.workspaceId).toBe('workspace-2')
+      expect(fixture.workspace.openWorkspaceCalls).toEqual(['workspace-2', 'workspace-2'])
+
+      fixture.workspace.openTargetId = 'session-recent'
+      await fixture.workspace.openWorkspace('workspace-1')
+      await vi.waitFor(() => {
+        expect(fixture.claims.at(-1)).toBe('session-recent@workspace-1')
+      })
+      fixture.workspace.noopOpenWorkspace = true
+      await fixture.workspace.openWorkspace('workspace-2')
+      expect(fixture.claims).toHaveLength(3)
     } finally {
       fixture.restore()
     }

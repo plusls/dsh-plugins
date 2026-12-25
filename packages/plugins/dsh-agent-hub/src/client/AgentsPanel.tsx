@@ -44,7 +44,7 @@ const AGENTS_TREE_STYLES = `
 `
 
 export interface AgentsPanelInjected {
-  readonly openSession: (sessionId: string) => void
+  readonly openSession: (sessionId: string) => void | Promise<void>
   readonly hooks: ContextMenuOpenerHooks
 }
 
@@ -277,7 +277,7 @@ export function AgentsPanel(props: AgentsPanelProps): ReactNode {
         owner,
         config: null,
       })
-      openSession(created.sessionId)
+      await openSession(created.sessionId)
     } catch (caught: unknown) {
       setError(t('createSessionFailed') + ': ' + errorText(caught))
     } finally {

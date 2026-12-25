@@ -1,22 +1,14 @@
 /** 草稿状态与串行变更的唯一所有者：归属目标、运行时、配置与提交幂等记录。 */
 
 import type { HarnessConfigState } from '../shared/schema/adapter.ts'
-import type { HubDraftSessionView, SessionOwner } from '../shared/schema/hub.ts'
+import { type HubDraftSessionView, type SessionOwner } from '../shared/schema/hub.ts'
 import { sameRuntimeTarget, type SessionRuntimeTarget } from '../shared/schema/session-runtime.ts'
+import { sameSessionOwner } from '../shared/session-owner.ts'
 
 export interface DraftSessionRecord {
   readonly owner: SessionOwner
   readonly runtime: SessionRuntimeTarget
   readonly config: HarnessConfigState | null
-}
-
-export function sameSessionOwner(left: SessionOwner, right: SessionOwner): boolean {
-  if (left.kind !== right.kind) return false
-  return left.kind === 'agent' && right.kind === 'agent'
-    ? left.sessionId === right.sessionId
-    : left.kind === 'workspace' && right.kind === 'workspace'
-      ? left.workspaceId === right.workspaceId
-      : false
 }
 
 function sameDraftRecord(left: DraftSessionRecord, right: DraftSessionRecord): boolean {
@@ -43,6 +35,11 @@ export class DraftCoordinator {
       if (this.tails.get(key) === tracked) this.tails.delete(key)
     })
     return next
+  }
+
+  /** 是否有指定 key 的串行任务尚未结束。 */
+  isBusy(key: string): boolean {
+    return this.tails.has(key)
   }
 
   get(sessionId: string): DraftSessionRecord | undefined {

@@ -103,16 +103,22 @@ function applyEvent(state: InboxStateFull, event: SessionEvent): InboxStateFull 
 export interface PendingInputOptions {
   /** 忽略 DSH 因目录切换注入的 working-directory 通知，仅保留真实用户或外部输入。 */
   readonly ignoreWorkingDirectoryNotices?: boolean
+  /** 忽略所有系统通知（目录、权限、plan 等），只把用户或 Agent 消息视为待处理输入。 */
+  readonly ignoreSystemNotices?: boolean
 }
 
 function hasPendingMessages(
   messages: readonly UserMessage[],
   options: PendingInputOptions,
 ): boolean {
-  return messages.some(
-    (message) =>
-      options.ignoreWorkingDirectoryNotices !== true || message.source.kind !== 'working-directory',
-  )
+  return messages.some((message) => {
+    if (options.ignoreSystemNotices === true) {
+      return message.source.kind === 'user' || message.source.kind === 'agent-message'
+    }
+    return (
+      options.ignoreWorkingDirectoryNotices !== true || message.source.kind !== 'working-directory'
+    )
+  })
 }
 
 export function inboxMessagesHavePendingInput(
