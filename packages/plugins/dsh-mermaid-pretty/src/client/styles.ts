@@ -147,8 +147,17 @@ export const STYLES = `
   overflow: hidden;
   touch-action: none;
   cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
 }
-.dmp-viewerStage:active { cursor: grabbing; }
+.dmp-viewerStage[data-panning='true'] { cursor: grabbing; }
+.dmp-viewerStage svg text {
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+  pointer-events: auto;
+}
+.dmp-viewerStage[data-panning='true'] svg text { cursor: grabbing; }
 .dmp-viewerCanvas {
   position: absolute;
   left: 0;

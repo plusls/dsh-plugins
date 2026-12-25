@@ -35,6 +35,11 @@ function localY(event: ReactPointerEvent<HTMLDivElement>, clientY: number): numb
   return clientY - event.currentTarget.getBoundingClientRect().top
 }
 
+/** 判断事件目标是否落在图表文字上：文字走原生选区，其余区域走平移。 */
+function isSvgText(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('svg text') !== null
+}
+
 /** 渲染全屏查看层；通过 portal 挂到 body，避免被消息容器裁剪。 */
 export function DiagramViewer({ diagram, background, dark, t, onClose }: DiagramViewerProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -42,6 +47,7 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
   const closeRef = useRef<HTMLButtonElement>(null)
   const [viewport, setViewport] = useState<Size>({ width: 0, height: 0 })
   const [transform, setTransform] = useState<Transform | null>(null)
+  const [panning, setPanning] = useState(false)
   const transformRef = useRef<Transform | null>(null)
   const pointers = useRef(new Map<number, PointerPoint>())
   const drag = useRef<{ pointerId: number; x: number; y: number } | null>(null)
@@ -178,6 +184,12 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (event.pointerType === 'mouse' && event.button !== 0) return
+    // 鼠标从文字上按下时让浏览器处理文字选择，不捕获指针也不平移。
+    if (event.pointerType === 'mouse' && isSvgText(event.target)) return
+    if (event.pointerType === 'mouse') {
+      event.preventDefault()
+      window.getSelection()?.removeAllRanges()
+    }
     event.currentTarget.setPointerCapture(event.pointerId)
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
     const current = transformRef.current
@@ -210,6 +222,7 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
         drag.current = null
       }
     }
+    setPanning(drag.current !== null)
   }
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
@@ -269,12 +282,14 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
       press.current = null
       if (!cancelled && pressState.onBackground && !pressState.moved && wasSingle) onClose()
     }
+    setPanning(drag.current !== null)
   }
 
   const content = (
     <div
       ref={stageRef}
       className="dmp-viewerStage"
+      data-panning={panning ? 'true' : undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={(event) => {
@@ -284,6 +299,11 @@ export function DiagramViewer({ diagram, background, dark, t, onClose }: Diagram
         endPointer(event, true)
       }}
       onDoubleClick={toggleZoom}
+      onClick={(event) => {
+        // 文字按下时没有指针捕获，链接上的 click（包括拖选后的 click）会触发导航；查看器里图表保持只读。
+        if (event.target instanceof Element && event.target.closest('svg a') !== null)
+          event.preventDefault()
+      }}
     >
       {transform !== null && (
         <div
