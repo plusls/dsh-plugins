@@ -1,7 +1,7 @@
 {
   "name": "@plusls/dsh-newapi-stats",
   "description": "在会话统计栏显示 New API 今日总 token 用量，点击查看账户余额与近 7 天（可切换到 30 天）的按日及按模型每日用量图表；在插件配置页直接填写站点地址与访问令牌，访问令牌由 Host 校验后存入 DSH 凭证服务。",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/plusls/dsh-plugins.git",

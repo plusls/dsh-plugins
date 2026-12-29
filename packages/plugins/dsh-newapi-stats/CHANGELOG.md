@@ -1,5 +1,12 @@
 # @plusls/dsh-newapi-stats
 
+## 0.3.0
+
+### Minor Changes
+
+- a9a497b: 新增管理员视角的渠道订阅余量：接入可选的 channel:read 权限，在弹层展示所有渠道的 Codex 订阅窗口和缓存余额窗口，缺少权限时不渲染该区域。
+- 7eb3472: 新增访问令牌权限检查：保存令牌时同时检查 profile:read 与 usage:read，两项都必须通过；并在配置页增加“验证权限”按钮与结果提示。
+
 ## 0.2.0
 
 ### Minor Changes
