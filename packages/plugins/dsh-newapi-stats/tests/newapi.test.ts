@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_CURRENCY, type PatCheckResult } from '../src/shared.ts'
 import {
   checkPatPermissions,
+  collectChannelQuotas,
   collectSnapshot,
   parseQuotaData,
   parseLogSemantics,
@@ -558,6 +559,338 @@ describe('collectSnapshot', () => {
     )
   })
 
+  it('reads Codex and cached channel subscription windows', async () => {
+    const calls: string[] = []
+    const resetAtSeconds = Date.parse('2026-12-29T13:00:00Z') / 1000
+    const updatedSeconds = Date.parse('2026-12-29T11:00:00Z') / 1000
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = urlOf(input)
+      calls.push(url)
+      if (url.includes('/api/channel/6/codex/usage')) {
+        return jsonResponse({
+          success: true,
+          data: {
+            plan_type: 'plus',
+            rate_limit: {
+              primary_window: {
+                used_percent: 42,
+                reset_after_seconds: 3600,
+                limit_window_seconds: 18_000,
+              },
+              secondary_window: {
+                used_percent: 10,
+                reset_at: resetAtSeconds,
+                limit_window_seconds: 604_800,
+              },
+            },
+            additional_rate_limits: [
+              {
+                limit_name: 'codex',
+                primary_window: {
+                  used_percent: 5,
+                  reset_after_seconds: 600,
+                  limit_window_seconds: 3_600,
+                },
+              },
+            ],
+          },
+        })
+      }
+      if (url.includes('/api/channel/')) {
+        return jsonResponse({
+          success: true,
+          data: {
+            items: [
+              { id: 6, type: 57, name: 'codex-usage' },
+              {
+                id: 7,
+                type: 61,
+                name: 'opencode',
+                balance_updated_time: updatedSeconds,
+                balance_detail: {
+                  windows: [
+                    {
+                      name: { 'zh-CN': '5 小时', en: '5 hours' },
+                      used: 25,
+                      limit: 100,
+                      unit: 'credits',
+                      resetAt: resetAtSeconds,
+                    },
+                  ],
+                },
+              },
+              { id: 8, type: 1, name: 'cpa', balance_detail: { amount: 0, windows: [] } },
+            ],
+            total: 3,
+          },
+        })
+      }
+      throw new Error('unexpected url ' + url)
+    }) as typeof fetch
+    const result = await collectChannelQuotas(
+      { baseUrl: 'https://newapi.example.com:10443', language: 'zh-CN' },
+      { resolvePat: async () => 'pat-123', fetchImpl, now: () => NOW_MS },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('channel quotas should be ok')
+    const cards = result.value.cards
+    expect(cards.map((card) => card.name)).toEqual(['codex-usage', 'opencode'])
+    const codex = cards[0]!
+    expect(codex.plan).toBe('plus')
+    expect(codex.windows).toEqual([
+      {
+        name: '5h',
+        usedPercent: 42,
+        used: null,
+        limit: null,
+        unit: null,
+        resetsAt: new Date(NOW_MS + 3600 * 1000).toISOString(),
+      },
+      {
+        name: '7d',
+        usedPercent: 10,
+        used: null,
+        limit: null,
+        unit: null,
+        resetsAt: new Date(resetAtSeconds * 1000).toISOString(),
+      },
+      {
+        name: 'codex 1h',
+        usedPercent: 5,
+        used: null,
+        limit: null,
+        unit: null,
+        resetsAt: new Date(NOW_MS + 600 * 1000).toISOString(),
+      },
+    ])
+    const cached = cards[1]!
+    expect(cached.plan).toBeNull()
+    expect(cached.windows).toEqual([
+      {
+        name: '5 小时',
+        usedPercent: 25,
+        used: 25,
+        limit: 100,
+        unit: 'credits',
+        resetsAt: new Date(resetAtSeconds * 1000).toISOString(),
+      },
+    ])
+    expect(cached.readAt).toBe(new Date(updatedSeconds * 1000).toISOString())
+    expect(cached.error).toBeNull()
+    expect(calls).toContain('https://newapi.example.com:10443/api/channel/?p=1&page_size=100')
+    expect(calls).toContain('https://newapi.example.com:10443/api/channel/6/codex/usage')
+  })
+
+  it('reports channel scope and account permission failures', async () => {
+    const cases = [
+      {
+        code: 'ACCESS_TOKEN_SCOPE_DENIED',
+        message: 'forbidden',
+        expected: '访问令牌缺少“渠道 → 查看（channel:read）”权限',
+        unexpected: 'forbidden',
+      },
+      {
+        code: 'AUTH_INSUFFICIENT_PRIVILEGE',
+        message: 'Unauthorized, insufficient privileges',
+        expected: 'insufficient privileges',
+        unexpected: '缺少“渠道',
+      },
+    ] as const
+    for (const item of cases) {
+      const fetchImpl = (async () =>
+        jsonResponse(
+          { success: false, code: item.code, message: item.message },
+          403,
+        )) as typeof fetch
+      const result = await collectChannelQuotas(
+        { baseUrl: 'https://newapi.example.com:10443' },
+        { resolvePat: async () => 'pat-123', fetchImpl, now: () => NOW_MS },
+      )
+      expect(result).toMatchObject({ ok: false, reason: 'permission' })
+      if (result.ok) throw new Error('channel quotas should fail')
+      expect(result.error).toContain(item.expected)
+      expect(result.error).not.toContain(item.unexpected)
+    }
+  })
+
+  it('keeps other channel quotas when one Codex channel fails', async () => {
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = urlOf(input)
+      if (url.includes('/api/channel/6/codex/usage')) {
+        return jsonResponse({ success: false, message: 'upstream status: 401' })
+      }
+      if (url.includes('/api/channel/7/codex/usage')) {
+        return jsonResponse({
+          success: true,
+          data: {
+            plan_type: 'pro',
+            rate_limit: {
+              primary_window: {
+                used_percent: 1,
+                reset_after_seconds: 3600,
+                limit_window_seconds: 604_800,
+              },
+            },
+          },
+        })
+      }
+      if (url.includes('/api/channel/')) {
+        return jsonResponse({
+          success: true,
+          data: {
+            items: [
+              { id: 6, type: 57, name: 'codex-usage' },
+              { id: 7, type: 57, name: 'codex-usage-2' },
+            ],
+            total: 2,
+          },
+        })
+      }
+      throw new Error('unexpected url ' + url)
+    }) as typeof fetch
+    const result = await collectChannelQuotas(
+      { baseUrl: 'https://newapi.example.com:10443', language: 'en' },
+      { resolvePat: async () => 'pat-123', fetchImpl, now: () => NOW_MS },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('channel quotas should be ok')
+    const [failed, healthy] = result.value.cards
+    expect(failed?.windows).toEqual([])
+    expect(failed?.error).toContain('upstream status: 401')
+    expect(healthy?.name).toBe('codex-usage-2')
+    expect(healthy?.windows[0]).toMatchObject({ name: '7d', usedPercent: 1 })
+  })
+
+  it('reads every channel list page and reports incomplete pages', async () => {
+    const pages: string[] = []
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = urlOf(input)
+      const page = new URL(url).searchParams.get('p') ?? ''
+      pages.push(page)
+      if (page === '1') {
+        return jsonResponse({
+          success: true,
+          data: {
+            items: [
+              {
+                id: 1,
+                type: 61,
+                name: 'one',
+                balance_detail: {
+                  windows: [{ name: 'w', used: 1, limit: 2 }],
+                },
+              },
+            ],
+            total: 2,
+          },
+        })
+      }
+      return jsonResponse({
+        success: true,
+        data: {
+          items: [
+            {
+              id: 2,
+              type: 61,
+              name: 'two',
+              balance_detail: {
+                windows: [{ name: 'w', used: 1, limit: 2 }],
+              },
+            },
+          ],
+          total: 2,
+        },
+      })
+    }) as typeof fetch
+    const result = await collectChannelQuotas(
+      { baseUrl: 'https://newapi.example.com:10443' },
+      { resolvePat: async () => 'pat-123', fetchImpl, now: () => NOW_MS },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('channel quotas should be ok')
+    expect(result.value.cards.map((card) => card.name)).toEqual(['one', 'two'])
+    expect(pages).toEqual(['1', '2'])
+    const incompleteFetch = (async () =>
+      jsonResponse({
+        success: true,
+        data: { items: [{ id: 1, type: 61, name: 'one' }], total: 2 },
+      })) as typeof fetch
+    const incomplete = await collectChannelQuotas(
+      { baseUrl: 'https://newapi.example.com:10443' },
+      { resolvePat: async () => 'pat-123', fetchImpl: incompleteFetch, now: () => NOW_MS },
+    )
+    expect(incomplete).toMatchObject({ ok: false, reason: 'error' })
+    if (incomplete.ok) throw new Error('channel quotas should fail')
+    expect(incomplete.error).toContain('读取不完整')
+  })
+
+  it('rejects negative cached window numbers as channel quota errors', async () => {
+    const fetchImpl = (async () =>
+      jsonResponse({
+        success: true,
+        data: {
+          items: [
+            {
+              id: 1,
+              type: 61,
+              name: 'bad',
+              balance_detail: {
+                windows: [{ name: 'w', used: -1, limit: 10 }],
+              },
+            },
+          ],
+          total: 1,
+        },
+      })) as typeof fetch
+    const result = await collectChannelQuotas(
+      { baseUrl: 'https://newapi.example.com:10443' },
+      { resolvePat: async () => 'pat-123', fetchImpl, now: () => NOW_MS },
+    )
+    expect(result).toMatchObject({ ok: false, reason: 'error' })
+    if (result.ok) throw new Error('channel quotas should fail')
+    expect(result.error).toContain('used')
+  })
+
+  it('redacts cached channel errors and selects localized window names', async () => {
+    const resetAt = Date.parse('2026-12-29T13:00:00Z') / 1000
+    const fetchImpl = (async () =>
+      jsonResponse({
+        success: true,
+        data: {
+          items: [
+            {
+              id: 7,
+              type: 61,
+              name: 'opencode',
+              balance_detail: {
+                windows: [
+                  {
+                    name: { 'zh-CN': '5 小时', en: '5 hours' },
+                    used: 25,
+                    limit: 100,
+                    unit: 'credits',
+                    resetAt,
+                  },
+                ],
+                error: 'fatal pat-secret',
+              },
+            },
+          ],
+          total: 1,
+        },
+      })) as typeof fetch
+    const result = await collectChannelQuotas(
+      { baseUrl: 'https://newapi.example.com:10443', language: 'en-US' },
+      { resolvePat: async () => 'pat-secret', fetchImpl, now: () => NOW_MS },
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('channel quotas should be ok')
+    const card = result.value.cards[0]!
+    expect(card.windows[0]?.name).toBe('5 hours')
+    expect(card.error).toContain('***')
+    expect(card.error).not.toContain('pat-secret')
+  })
+
   it('keeps balance and usage errors separate', async () => {
     const fetchImpl = (async (input: RequestInfo | URL) => {
       const url = urlOf(input)
@@ -784,14 +1117,16 @@ describe('checkPatPermissions', () => {
     data: { username: 'alice', quota: 1, used_quota: 0, request_count: 0 },
   }
   const dataOk = { success: true, data: [] }
+  const channelsOk = { success: true, data: { items: [], total: 0 } }
 
-  it('checks profile:read and usage:read with the supplied token', async () => {
+  it('checks required and optional permissions with the supplied token', async () => {
     const calls: Array<{ url: string; auth: string | null }> = []
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = urlOf(input)
       calls.push({ url, auth: new Headers(init?.headers).get('authorization') })
       if (url.endsWith('/api/user/self')) return jsonResponse(selfOk)
       if (url.includes('/api/data/self')) return jsonResponse(dataOk)
+      if (url.includes('/api/channel/')) return jsonResponse(channelsOk)
       throw new Error('unexpected url ' + url)
     }) as typeof fetch
     const result = await checkPatPermissions(
@@ -801,10 +1136,23 @@ describe('checkPatPermissions', () => {
       () => NOW_MS,
     )
     expect(result).toEqual([
-      { scope: 'profile:read', required: true, result: { ok: true } },
-      { scope: 'usage:read', required: true, result: { ok: true } },
+      {
+        scope: 'profile:read',
+        required: true,
+        result: { ok: true },
+      },
+      {
+        scope: 'usage:read',
+        required: true,
+        result: { ok: true },
+      },
+      {
+        scope: 'channel:read',
+        required: false,
+        result: { ok: true },
+      },
     ])
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(3)
     for (const call of calls) expect(call.auth).toBe('Bearer pat-123')
     const dataCall = calls.find((call) => call.url.includes('/api/data/self'))
     if (dataCall === undefined) throw new Error('usage probe was not called')
@@ -819,6 +1167,7 @@ describe('checkPatPermissions', () => {
     const fetchImpl = (async (input: RequestInfo | URL) => {
       const url = urlOf(input)
       if (url.endsWith('/api/user/self')) return jsonResponse(selfOk)
+      if (url.includes('/api/channel/')) return jsonResponse(channelsOk)
       return jsonResponse(
         {
           success: false,
@@ -855,6 +1204,7 @@ describe('checkPatPermissions', () => {
           403,
         )
       }
+      if (url.includes('/api/channel/')) return jsonResponse(channelsOk)
       return jsonResponse(dataOk)
     }) as typeof fetch
     const profileOnly = await checkPatPermissions(
@@ -882,8 +1232,11 @@ describe('checkPatPermissions', () => {
     )
     const invalidProfile = permissionOf(invalid, 'profile:read')
     const invalidUsage = permissionOf(invalid, 'usage:read')
+    const invalidChannel = permissionOf(invalid, 'channel:read')
     expect(invalidProfile.result.ok).toBe(false)
     expect(invalidUsage.result.ok).toBe(false)
+    expect(invalidChannel.required).toBe(false)
+    expect(invalidChannel.result.ok).toBe(false)
     if (invalidProfile.result.ok || invalidUsage.result.ok) throw new Error('both should fail')
     expect(invalidProfile.result.error).toContain('访问令牌未通过认证')
     expect(invalidProfile.result.error).toContain('User has been banned')
@@ -891,31 +1244,42 @@ describe('checkPatPermissions', () => {
     expect(invalidProfile.result.error).not.toContain('pat-secret')
   })
 
-  it('preserves account permission errors instead of reporting a missing scope', async () => {
-    const fetchImpl = (async (input: RequestInfo | URL) => {
-      const url = urlOf(input)
-      if (url.endsWith('/api/user/self')) {
-        return jsonResponse(
-          {
-            success: false,
-            code: 'AUTH_INSUFFICIENT_PRIVILEGE',
-            message: 'Unauthorized, insufficient privileges',
-          },
-          403,
-        )
-      }
-      return jsonResponse(dataOk)
-    }) as typeof fetch
-    const result = await checkPatPermissions(
-      'https://newapi.example.com:10443',
-      'pat-123',
-      fetchImpl,
-      () => NOW_MS,
-    )
-    const profile = permissionOf(result, 'profile:read')
-    expect(profile.result.ok).toBe(false)
-    if (profile.result.ok) throw new Error('profile should fail')
-    expect(profile.result.error).toContain('insufficient privileges')
-    expect(profile.result.error).not.toContain('缺少“个人资料')
+  it('reports optional channel permission failures without mislabeling account denials', async () => {
+    const cases = [
+      {
+        code: 'ACCESS_TOKEN_SCOPE_DENIED',
+        message: 'forbidden channel scope',
+        expected: '渠道 → 查看（channel:read）',
+        unexpected: 'forbidden channel scope',
+      },
+      {
+        code: 'AUTH_INSUFFICIENT_PRIVILEGE',
+        message: 'Unauthorized, insufficient privileges',
+        expected: 'insufficient privileges',
+        unexpected: '缺少“渠道',
+      },
+    ] as const
+    for (const item of cases) {
+      const fetchImpl = (async (input: RequestInfo | URL) => {
+        const url = urlOf(input)
+        if (url.endsWith('/api/user/self')) return jsonResponse(selfOk)
+        if (url.includes('/api/data/self')) return jsonResponse(dataOk)
+        return jsonResponse({ success: false, code: item.code, message: item.message }, 403)
+      }) as typeof fetch
+      const result = await checkPatPermissions(
+        'https://newapi.example.com:10443',
+        'pat-123',
+        fetchImpl,
+        () => NOW_MS,
+      )
+      expect(permissionOf(result, 'profile:read').result).toEqual({ ok: true })
+      expect(permissionOf(result, 'usage:read').result).toEqual({ ok: true })
+      const channel = permissionOf(result, 'channel:read')
+      expect(channel.required).toBe(false)
+      expect(channel.result.ok).toBe(false)
+      if (channel.result.ok) throw new Error('channel should fail')
+      expect(channel.result.error).toContain(item.expected)
+      expect(channel.result.error).not.toContain(item.unexpected)
+    }
   })
 })

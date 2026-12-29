@@ -1,6 +1,18 @@
 /** 运行时界面文案，供 Client locale 字典使用。 */
 
 export const uiZh = {
+  channelQuotaTitle: '渠道订阅余量',
+  channelQuotaEmpty: '没有可显示的渠道订阅',
+  channelQuotaNoWindows: '没有订阅窗口',
+  channelQuotaReadAt: '读取于 {time}',
+  channelQuotaUsed: '已用 {percent}',
+  channelQuotaUsedAmount: '已用 {used} / {limit}',
+  resetAt: '重置 {when}（{left}）',
+  countdownPast: '即将重置',
+  countdownLessMinute: '不到 1 分钟',
+  countdownDays: '{days} 天 {hours} 小时',
+  countdownHours: '{hours} 小时 {minutes} 分钟',
+  countdownMinutes: '{minutes} 分钟',
   balanceTitle: '账户余额',
   remainingLabel: '余额',
   usedLabel: '已用',
@@ -35,6 +47,7 @@ export const uiZh = {
   alertRefreshFailed: '刷新失败',
   staleDetail: '{error}，下面的数据可能已经过期',
   alertBalanceUnavailable: '余额不可用',
+  alertChannelQuotaUnavailable: '渠道订阅不可用',
   alertUsageUnavailable: '用量不可用',
   footerUpdated: '更新于 {time}',
   refresh: '刷新',
@@ -57,6 +70,18 @@ export type UiKey = keyof typeof uiZh
 export type UiTranslate = (key: UiKey, params?: Record<string, unknown>) => string
 
 export const uiEn: Record<UiKey, string> = {
+  channelQuotaTitle: 'Channel subscription quotas',
+  channelQuotaEmpty: 'No channel subscriptions to show',
+  channelQuotaNoWindows: 'No subscription windows',
+  channelQuotaReadAt: 'Read at {time}',
+  channelQuotaUsed: '{percent} used',
+  channelQuotaUsedAmount: 'Used {used} / {limit}',
+  resetAt: 'Resets {when} ({left})',
+  countdownPast: 'Resetting soon',
+  countdownLessMinute: 'less than 1 minute',
+  countdownDays: '{days}d {hours}h',
+  countdownHours: '{hours}h {minutes}m',
+  countdownMinutes: '{minutes}m',
   balanceTitle: 'Account balance',
   remainingLabel: 'Balance',
   usedLabel: 'Used',
@@ -91,6 +116,7 @@ export const uiEn: Record<UiKey, string> = {
   alertRefreshFailed: 'Refresh failed',
   staleDetail: '{error}; the data below may be outdated',
   alertBalanceUnavailable: 'Balance unavailable',
+  alertChannelQuotaUnavailable: 'Channel subscriptions unavailable',
   alertUsageUnavailable: 'Usage unavailable',
   footerUpdated: 'Updated {time}',
   refresh: 'Refresh',

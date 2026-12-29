@@ -5,6 +5,10 @@ import {
   DEFAULT_CURRENCY,
   parseSchema,
   type BalanceView,
+  type ChannelQuotaCardView,
+  type ChannelQuotasView,
+  type ChannelQuotasState,
+  type ChannelQuotaWindowView,
   type CurrencyView,
   type ModelUsageSeries,
   type NewApiSnapshot,
@@ -18,6 +22,12 @@ const STATUS_TIMEOUT_MS = 10_000
 const SELF_TIMEOUT_MS = 12_000
 const USAGE_TIMEOUT_MS = 20_000
 const LOGS_TIMEOUT_MS = 8_000
+const CHANNELS_TIMEOUT_MS = 12_000
+const CODEX_USAGE_TIMEOUT_MS = 20_000
+const CHANNEL_PAGE_SIZE = 100
+const CODEX_QUERY_CONCURRENCY = 4
+/** New API 的 ChatGPT Subscription (Codex) 渠道类型。 */
+const CODEX_CHANNEL_TYPE = 57
 /** 详情固定读取最近 30 天，7 天视图由 Client 从同一份数据裁剪。 */
 export const USAGE_DAYS = 30
 const DAY_SECONDS = 86_400
@@ -583,16 +593,367 @@ async function readUsage(
   })
 }
 
-function failureSnapshot(
+const localizedTextSchema = z.union([z.string(), z.record(z.string(), z.string())])
+
+const channelBalanceWindowSchema = z.object({
+  name: localizedTextSchema,
+  used: nonNegativeNumber,
+  limit: nonNegativeNumber,
+  /** 单位文本；缺省或 null 表示上游未提供。 */
+  unit: z.string().nullable().optional(),
+  /** 重置 Unix 秒；缺省或 null 表示没有重置时间。 */
+  resetAt: finiteNumber.nullable().optional(),
+})
+
+const channelBalanceResultSchema = z.object({
+  /** 订阅窗口；缺省或 null 表示没有窗口。 */
+  windows: z.array(channelBalanceWindowSchema).nullable().optional(),
+  /** 最近一次余额查询错误；缺省或 null 表示没有错误。 */
+  error: z.string().nullable().optional(),
+})
+
+const channelItemSchema = z.object({
+  id: finiteNumber.int().nonnegative(),
+  type: finiteNumber.int(),
+  name: z.string(),
+  /** 上次余额更新时间 Unix 秒；缺省或 null 表示尚未查询过。 */
+  balance_updated_time: finiteNumber.nullable().optional(),
+  /** 最近一次余额查询详情；缺省或 null 表示没有。 */
+  balance_detail: channelBalanceResultSchema.nullable().optional(),
+})
+type ChannelItem = z.infer<typeof channelItemSchema>
+
+const channelListSchema = z.object({
+  items: z.array(channelItemSchema),
+  total: finiteNumber.int().nonnegative(),
+})
+
+const codexWindowSchema = z.object({
+  /** 已用百分比；缺省或 null 表示上游未提供。 */
+  used_percent: finiteNumber.nullable().optional(),
+  /** 重置 Unix 秒；缺省或 null 时改用 reset_after_seconds 或没有重置时间。 */
+  reset_at: finiteNumber.nullable().optional(),
+  /** 距重置秒数；缺省或 null 表示上游未提供。 */
+  reset_after_seconds: finiteNumber.nullable().optional(),
+  /** 窗口时长秒数；缺省或 null 时使用 primary/secondary 作为名称。 */
+  limit_window_seconds: finiteNumber.nullable().optional(),
+})
+type CodexWindow = z.infer<typeof codexWindowSchema>
+
+const codexRateLimitSchema = z.object({
+  /** 套餐类型；缺省或 null 表示上游未提供。 */
+  plan_type: z.string().nullable().optional(),
+  /** 主窗口；缺省或 null 表示没有该窗口。 */
+  primary_window: codexWindowSchema.nullable().optional(),
+  /** 次窗口；缺省或 null 表示没有该窗口。 */
+  secondary_window: codexWindowSchema.nullable().optional(),
+})
+type CodexRateLimit = z.infer<typeof codexRateLimitSchema>
+
+const codexAdditionalRateLimitSchema = z.object({
+  /** 额外限额名称；缺省或 null 时使用 metered_feature。 */
+  limit_name: z.string().nullable().optional(),
+  /** 计费功能名；缺省或 null 时使用默认名称。 */
+  metered_feature: z.string().nullable().optional(),
+  /** 额外限额的套餐类型；缺省或 null 表示上游未提供。 */
+  plan_type: z.string().nullable().optional(),
+  /** 额外限额的窗口定义；缺省或 null 时读取同级的 primary/secondary_window。 */
+  rate_limit: codexRateLimitSchema.nullable().optional(),
+  /** 额外限额主窗口；缺省或 null 表示没有该窗口。 */
+  primary_window: codexWindowSchema.nullable().optional(),
+  /** 额外限额次窗口；缺省或 null 表示没有该窗口。 */
+  secondary_window: codexWindowSchema.nullable().optional(),
+})
+
+const codexUsageDataSchema = z.object({
+  /** 账号套餐类型；缺省或 null 表示上游未提供。 */
+  plan_type: z.string().nullable().optional(),
+  /** 主限额；缺省或 null 表示没有限额数据。 */
+  rate_limit: codexRateLimitSchema.nullable().optional(),
+  /** 额外限额列表；缺省或 null 表示没有。 */
+  additional_rate_limits: z.array(codexAdditionalRateLimitSchema).nullable().optional(),
+})
+
+function nonEmptyText(value: string | null | undefined): string | undefined {
+  if (value === undefined || value === null) return undefined
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+function channelNameOf(channel: ChannelItem): string {
+  return nonEmptyText(channel.name) ?? '渠道 #' + String(channel.id)
+}
+
+function localizedTextOf(
+  value: string | Record<string, string>,
+  language: string | undefined,
+): string {
+  if (typeof value === 'string') return nonEmptyText(value) ?? '窗口'
+  const keys: string[] = []
+  const preferred = nonEmptyText(language)
+  if (preferred !== undefined) {
+    keys.push(preferred)
+    const base = preferred.split('-')[0]
+    if (base !== undefined && base !== preferred) keys.push(base)
+  }
+  keys.push('en', 'zh')
+  for (const key of keys) {
+    const text = nonEmptyText(value[key])
+    if (text !== undefined) return text
+  }
+  const first = Object.values(value)
+    .map((item) => item.trim())
+    .find((item) => item !== '')
+  return first ?? '窗口'
+}
+
+function clampPercent(value: number): number {
+  return Math.max(0, Math.min(100, value))
+}
+
+function isoAt(ms: number): string | null {
+  const date = new Date(ms)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
+function codexWindowName(window: CodexWindow, fallback: string): string {
+  const seconds = window.limit_window_seconds
+  if (seconds === undefined || seconds === null || seconds <= 0) return fallback
+  if (seconds % 86_400 === 0) return String(seconds / 86_400) + 'd'
+  if (seconds % 3_600 === 0) return String(seconds / 3_600) + 'h'
+  if (seconds % 60 === 0) return String(seconds / 60) + 'm'
+  return String(seconds) + 's'
+}
+
+function codexResetAt(window: CodexWindow, nowMs: number): string | null {
+  const resetAt = window.reset_at
+  if (resetAt !== undefined && resetAt !== null && resetAt > 0) {
+    return isoAt(resetAt * 1000)
+  }
+  const after = window.reset_after_seconds
+  if (after !== undefined && after !== null && after > 0) {
+    return isoAt(nowMs + after * 1000)
+  }
+  return null
+}
+
+function codexRateLimitWindows(
+  rateLimit: CodexRateLimit | null | undefined,
+  prefix: string | null,
+  nowMs: number,
+): ChannelQuotaWindowView[] {
+  if (rateLimit === null || rateLimit === undefined) return []
+  const entries: Array<readonly [string, CodexWindow | null | undefined]> = [
+    ['primary', rateLimit.primary_window],
+    ['secondary', rateLimit.secondary_window],
+  ]
+  const windows: ChannelQuotaWindowView[] = []
+  for (const [fallback, window] of entries) {
+    if (window === null || window === undefined) continue
+    const duration = codexWindowName(window, fallback)
+    const name = prefix === null ? duration : prefix + ' ' + duration
+    const used = window.used_percent
+    windows.push({
+      name,
+      usedPercent: used === undefined || used === null ? null : clampPercent(used),
+      used: null,
+      limit: null,
+      unit: null,
+      resetsAt: codexResetAt(window, nowMs),
+    })
+  }
+  return windows
+}
+
+function cachedQuotaCard(
+  channel: ChannelItem,
+  pat: string,
+  language: string | undefined,
+): ChannelQuotaCardView | null {
+  const detail = channel.balance_detail
+  if (detail === null || detail === undefined) return null
+  const rawWindows = detail.windows ?? []
+  if (rawWindows.length === 0) return null
+  const windows: ChannelQuotaWindowView[] = rawWindows.map((window) => {
+    const unit = nonEmptyText(window.unit)
+    const resetAt = window.resetAt
+    return {
+      name: localizedTextOf(window.name, language),
+      usedPercent: window.limit > 0 ? clampPercent((window.used / window.limit) * 100) : null,
+      used: window.used,
+      limit: window.limit,
+      unit: unit ?? null,
+      resetsAt:
+        resetAt !== undefined && resetAt !== null && resetAt > 0 ? isoAt(resetAt * 1000) : null,
+    }
+  })
+  const updated = channel.balance_updated_time
+  const readAt =
+    updated !== undefined && updated !== null && updated > 0 ? isoAt(updated * 1000) : null
+  const rawError = nonEmptyText(detail.error)
+  return {
+    id: channel.id,
+    name: channelNameOf(channel),
+    type: channel.type,
+    plan: null,
+    windows,
+    error: rawError === undefined ? null : redactSecret(rawError, pat),
+    readAt,
+  }
+}
+
+async function readChannels(
+  fetchImpl: typeof fetch,
+  baseUrl: string,
+  pat: string,
+): Promise<ChannelItem[]> {
+  const channels = new Map<number, ChannelItem>()
+  let total = 0
+  for (let page = 1; ; page += 1) {
+    const url =
+      baseUrl + '/api/channel/?p=' + String(page) + '&page_size=' + String(CHANNEL_PAGE_SIZE)
+    const raw = await getJson(fetchImpl, url, pat, CHANNELS_TIMEOUT_MS, '渠道列表')
+    const data = parseEnvelope(raw, channelListSchema, '渠道列表', (message) =>
+      redactSecret(message, pat),
+    )
+    total = data.total
+    let added = 0
+    for (const item of data.items) {
+      if (channels.has(item.id)) continue
+      channels.set(item.id, item)
+      added += 1
+    }
+    if (channels.size >= total) break
+    if (data.items.length === 0 || added === 0) {
+      throw new Error(
+        '渠道列表读取不完整：期望 ' +
+          String(total) +
+          ' 个渠道，实际读到 ' +
+          String(channels.size) +
+          ' 个',
+      )
+    }
+  }
+  return [...channels.values()]
+}
+
+async function readCodexQuotaCard(
+  fetchImpl: typeof fetch,
+  baseUrl: string,
+  pat: string,
+  channel: ChannelItem,
+  nowMs: number,
   fetchedAt: string,
-  balanceError: string,
-  usageError: string,
-): NewApiSnapshot {
+): Promise<ChannelQuotaCardView> {
+  const base = { id: channel.id, name: channelNameOf(channel), type: channel.type }
+  try {
+    const url = baseUrl + '/api/channel/' + String(channel.id) + '/codex/usage'
+    const raw = await getJson(fetchImpl, url, pat, CODEX_USAGE_TIMEOUT_MS, 'Codex 订阅用量')
+    const data = parseEnvelope(raw, codexUsageDataSchema, 'Codex 订阅用量', (message) =>
+      redactSecret(message, pat),
+    )
+    const rateLimit = data.rate_limit ?? null
+    const plan = nonEmptyText(data.plan_type) ?? nonEmptyText(rateLimit?.plan_type) ?? null
+    const windows = codexRateLimitWindows(rateLimit, null, nowMs)
+    for (const extra of data.additional_rate_limits ?? []) {
+      const label =
+        nonEmptyText(extra.limit_name) ?? nonEmptyText(extra.metered_feature) ?? '附加窗口'
+      const extraRate: CodexRateLimit = extra.rate_limit ?? {
+        plan_type: extra.plan_type,
+        primary_window: extra.primary_window,
+        secondary_window: extra.secondary_window,
+      }
+      windows.push(...codexRateLimitWindows(extraRate, label, nowMs))
+    }
+    return { ...base, plan, windows, error: null, readAt: fetchedAt }
+  } catch (error) {
+    return { ...base, plan: null, windows: [], error: messageOf(error), readAt: fetchedAt }
+  }
+}
+
+async function readChannelQuotas(
+  fetchImpl: typeof fetch,
+  baseUrl: string,
+  pat: string,
+  language: string | undefined,
+  nowMs: number,
+  fetchedAt: string,
+): Promise<ChannelQuotasState> {
+  let channels: ChannelItem[]
+  try {
+    channels = await readChannels(fetchImpl, baseUrl, pat)
+  } catch (error) {
+    if (error instanceof NewApiHttpError && error.status === 403) {
+      return {
+        ok: false,
+        reason: 'permission',
+        error:
+          error.code === 'ACCESS_TOKEN_SCOPE_DENIED'
+            ? '访问令牌缺少“渠道 → 查看（channel:read）”权限'
+            : messageOf(error),
+      }
+    }
+    throw error
+  }
+  const cards: Array<ChannelQuotaCardView | null> = []
+  for (let index = 0; index < channels.length; index += CODEX_QUERY_CONCURRENCY) {
+    const batch = channels.slice(index, index + CODEX_QUERY_CONCURRENCY)
+    const batchCards = await Promise.all(
+      batch.map(async (channel) => {
+        if (channel.type === CODEX_CHANNEL_TYPE) {
+          return readCodexQuotaCard(fetchImpl, baseUrl, pat, channel, nowMs, fetchedAt)
+        }
+        return cachedQuotaCard(channel, pat, language)
+      }),
+    )
+    cards.push(...batchCards)
+  }
+  const view: ChannelQuotasView = {
+    cards: cards.filter((card): card is ChannelQuotaCardView => card !== null),
+  }
+  return { ok: true, value: view }
+}
+
+export interface ChannelQuotasOptions {
+  readonly baseUrl: string
+  /** 浏览器语言，用于选择渠道窗口的多语言名称。 */
+  readonly language?: string | undefined
+}
+
+/** 读取管理员视角的全部渠道订阅余量；供弹层打开或手动刷新时按需调用。 */
+export async function collectChannelQuotas(
+  options: ChannelQuotasOptions,
+  deps: SnapshotDeps,
+): Promise<ChannelQuotasState> {
+  const fetchImpl = deps.fetchImpl ?? fetch
+  const nowMs = (deps.now ?? Date.now)()
+  const fetchedAt = new Date(nowMs).toISOString()
+  let pat: string
+  try {
+    pat = await deps.resolvePat()
+  } catch (error) {
+    return { ok: false, reason: 'error', error: messageOf(error) }
+  }
+  try {
+    return await readChannelQuotas(
+      fetchImpl,
+      options.baseUrl,
+      pat,
+      options.language,
+      nowMs,
+      fetchedAt,
+    )
+  } catch (error) {
+    return { ok: false, reason: 'error', error: messageOf(error) }
+  }
+}
+
+function failureSnapshot(fetchedAt: string, message: string): NewApiSnapshot {
   return {
     fetchedAt,
     currency: DEFAULT_CURRENCY,
-    balance: { ok: false, error: balanceError },
-    usage: { ok: false, error: usageError },
+    balance: { ok: false, error: message },
+    usage: { ok: false, error: message },
   }
 }
 
@@ -609,7 +970,7 @@ export async function collectSnapshot(
     pat = await deps.resolvePat()
   } catch (error) {
     const message = messageOf(error)
-    return failureSnapshot(fetchedAt, message, message)
+    return failureSnapshot(fetchedAt, message)
   }
   let status: StatusView
   try {
@@ -623,7 +984,7 @@ export async function collectSnapshot(
     status = trimStatus(rawStatus)
   } catch (error) {
     const message = messageOf(error)
-    return failureSnapshot(fetchedAt, message, message)
+    return failureSnapshot(fetchedAt, message)
   }
   const [balanceResult, usageResult] = await Promise.allSettled([
     readBalance(fetchImpl, options.baseUrl, pat, status.currency.quotaPerUnit),
@@ -691,6 +1052,16 @@ const PAT_PERMISSION_PROBES: readonly PatPermissionProbe[] = [
       String(nowSeconds),
     validate: (body, sanitize) => {
       parseQuotaData(body, sanitize)
+    },
+  },
+  {
+    scope: 'channel:read',
+    permission: '渠道 → 查看（channel:read）',
+    what: '渠道权限校验',
+    required: false,
+    url: (baseUrl) => baseUrl + '/api/channel/?p=1&page_size=1',
+    validate: (body, sanitize) => {
+      parseEnvelope(body, channelListSchema, '渠道列表', sanitize)
     },
   },
 ]

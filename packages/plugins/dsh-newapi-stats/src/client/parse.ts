@@ -1,12 +1,14 @@
 /** 用共享 zod schema 校验 Host 返回的快照与访问令牌状态。 */
 
 import {
+  channelQuotasStateSchema,
   errorResponseSchema,
   newApiSnapshotSchema,
   parseSchema,
   patCheckResultSchema,
   patSaveResponseSchema,
   patStatusSchema,
+  type ChannelQuotasState,
   type NewApiSnapshot,
   type PatCheckResult,
   type PatSaveResponse,
@@ -16,6 +18,11 @@ import {
 /** 解析 Host 快照；格式不符时抛出带字段位置的错误。 */
 export function parseSnapshot(value: unknown): NewApiSnapshot {
   return parseSchema(newApiSnapshotSchema, value, '快照')
+}
+
+/** 解析渠道订阅余量响应。 */
+export function parseChannelQuotas(value: unknown): ChannelQuotasState {
+  return parseSchema(channelQuotasStateSchema, value, '渠道订阅余量')
 }
 
 /** 解析访问令牌状态。 */

@@ -5,24 +5,31 @@ import type { CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import type {
   BalanceView,
+  ChannelQuotaCardView,
+  ChannelQuotaWindowView,
   CurrencyView,
   ModelUsageSeries,
   NewApiSnapshot,
   UsageDay,
 } from '../shared.ts'
 import {
+  amountText,
   compactTokens,
   dayLabel,
+  formatDateTime,
   formatClock,
   isTodayDay,
   moneyText,
   otherOf,
+  percentText,
+  quotaTone,
+  resetText,
   sumDays,
   todayOf,
   totalOf,
 } from './format.ts'
 import { GaugeIcon, RefreshIcon } from './icons.tsx'
-import { store, type StoreSnapshot } from './store.ts'
+import { store, type ChannelQuotasStateView, type StoreSnapshot } from './store.ts'
 import type { UiTranslate } from './ui-locales.ts'
 
 interface WithText {
@@ -75,6 +82,99 @@ function BalanceCard({
         </div>
       </div>
     </div>
+  )
+}
+
+function QuotaWindowRow({
+  window,
+  now,
+  t,
+}: { readonly window: ChannelQuotaWindowView; readonly now: number } & WithText) {
+  const tone = quotaTone(window.usedPercent)
+  const reset = resetText(window, now, t)
+  const meta: string[] = []
+  if (window.used !== null && window.limit !== null) {
+    const amount =
+      t('channelQuotaUsedAmount', {
+        used: amountText(window.used),
+        limit: amountText(window.limit),
+      }) + (window.unit === null ? '' : ' ' + window.unit)
+    meta.push(amount)
+  }
+  if (reset !== null) meta.push(reset)
+  return (
+    <div className="nps-quotaWindow">
+      <div className="nps-quotaWindowHead">
+        <span className="nps-quotaWindowName">{window.name}</span>
+        <span className="nps-quotaWindowValue" data-tone={tone}>
+          {window.usedPercent === null
+            ? '—'
+            : t('channelQuotaUsed', { percent: percentText(window.usedPercent) })}
+        </span>
+      </div>
+      {window.usedPercent === null ? null : (
+        <span className="nps-quotaMeter" data-tone={tone} aria-hidden="true">
+          <span style={{ width: window.usedPercent.toFixed(1) + '%' }} />
+        </span>
+      )}
+      {meta.length === 0 ? null : (
+        <div className="nps-quotaWindowMeta">
+          {meta.map((part) => (
+            <span key={part}>{part}</span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ChannelQuotaCard({
+  card,
+  now,
+  t,
+}: { readonly card: ChannelQuotaCardView; readonly now: number } & WithText) {
+  const readTitle =
+    card.readAt === null
+      ? undefined
+      : t('channelQuotaReadAt', { time: formatDateTime(card.readAt) })
+  return (
+    <section className="nps-quotaCard" title={readTitle}>
+      <div className="nps-cardHead">
+        <span className="nps-cardName">{card.name}</span>
+        {card.plan === null ? null : <span className="nps-cardMeta">{card.plan}</span>}
+      </div>
+      {card.error === null ? null : <div className="nps-quotaCardError">{card.error}</div>}
+      {card.windows.map((window, index) => (
+        <QuotaWindowRow
+          key={card.id + '-' + String(index) + '-' + window.name}
+          window={window}
+          now={now}
+          t={t}
+        />
+      ))}
+      {card.windows.length === 0 && card.error === null ? (
+        <div className="nps-quotaEmpty">{t('channelQuotaNoWindows')}</div>
+      ) : null}
+    </section>
+  )
+}
+
+function ChannelQuotaSection({
+  cards,
+  now,
+  t,
+}: { readonly cards: readonly ChannelQuotaCardView[]; readonly now: number } & WithText) {
+  return (
+    <section className="nps-section">
+      <div className="nps-sectionHead">
+        <span className="nps-sectionTitle">{t('channelQuotaTitle')}</span>
+      </div>
+      {cards.length === 0 ? (
+        <p className="nps-state">{t('channelQuotaEmpty')}</p>
+      ) : (
+        cards.map((card) => <ChannelQuotaCard key={card.id} card={card} now={now} t={t} />)
+      )}
+    </section>
   )
 }
 
@@ -408,6 +508,7 @@ function ReadyBody({
   range,
   onRange,
   staleError,
+  channelQuotas,
   t,
 }: {
   readonly snapshot: NewApiSnapshot
@@ -415,6 +516,7 @@ function ReadyBody({
   readonly range: 7 | 30
   readonly onRange: (range: 7 | 30) => void
   readonly staleError: string | null
+  readonly channelQuotas: ChannelQuotasStateView
 } & WithText) {
   return (
     <>
@@ -431,6 +533,15 @@ function ReadyBody({
       ) : (
         <Alert title={t('alertBalanceUnavailable')} detail={snapshot.balance.error} />
       )}
+      {channelQuotas.kind === 'ready' ? (
+        channelQuotas.state.ok ? (
+          <ChannelQuotaSection cards={channelQuotas.state.value.cards} now={now} t={t} />
+        ) : channelQuotas.state.reason === 'error' ? (
+          <Alert title={t('alertChannelQuotaUnavailable')} detail={channelQuotas.state.error} />
+        ) : null
+      ) : channelQuotas.kind === 'error' ? (
+        <Alert title={t('alertChannelQuotaUnavailable')} detail={channelQuotas.message} />
+      ) : null}
       {snapshot.usage.ok ? (
         <UsageSection
           days={snapshot.usage.value.days}
@@ -496,7 +607,7 @@ function pillView(
 }
 
 export function NewApiPill({ t }: WithText) {
-  const { state, busy } = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  const { state, busy, channelQuotas } = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const [open, setOpen] = useState(false)
   const [range, setRange] = useState<7 | 30>(7)
   const [now, setNow] = useState(() => Date.now())
@@ -572,6 +683,7 @@ export function NewApiPill({ t }: WithText) {
             if (next) {
               setNow(Date.now())
               store.refresh(false)
+              store.loadChannelQuotas()
             }
           }}
         >
@@ -611,6 +723,7 @@ export function NewApiPill({ t }: WithText) {
                     range={range}
                     onRange={setRange}
                     staleError={state.error}
+                    channelQuotas={channelQuotas}
                     t={t}
                   />
                 )}
@@ -625,6 +738,7 @@ export function NewApiPill({ t }: WithText) {
                   busy={busy}
                   onClick={() => {
                     store.refresh(true)
+                    store.loadChannelQuotas()
                   }}
                   t={t}
                 />
