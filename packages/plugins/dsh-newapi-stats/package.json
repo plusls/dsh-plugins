@@ -1,0 +1,61 @@
+{
+  "name": "@plusls/dsh-newapi-stats",
+  "description": "在会话统计栏显示 New API 今日总 token 用量，点击查看账户余额与近 7 天（可切换到 30 天）的按日及按模型每日用量图表；在插件配置页直接填写站点地址与访问令牌，访问令牌由 Host 校验后存入 DSH 凭证服务。",
+  "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/plusls/dsh-plugins.git",
+    "directory": "packages/plugins/dsh-newapi-stats"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "^0.4.0-0",
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-renderer"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsdown --config-loader unrun",
+    "typecheck": "tsc --noEmit",
+    "prepare": "tsdown --config-loader unrun"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.20.2-alpha.3",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "tsdown": "catalog:",
+    "unrun": "catalog:"
+  }
+}
