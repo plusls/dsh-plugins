@@ -1,7 +1,12 @@
 /** 插件级 New API 快照 store：所有会话的统计栏共用一份数据和同一个轮询。 */
 
-import { SNAPSHOT_REQUEST_PATH, type NewApiSnapshot } from '../shared.ts'
-import { errorMessageOf, parseSnapshot } from './parse.ts'
+import {
+  CHANNEL_QUOTAS_REQUEST_PATH,
+  SNAPSHOT_REQUEST_PATH,
+  type ChannelQuotasState,
+  type NewApiSnapshot,
+} from '../shared.ts'
+import { errorMessageOf, parseChannelQuotas, parseSnapshot } from './parse.ts'
 
 export const REFRESH_INTERVAL_MS = 60_000
 
@@ -17,6 +22,14 @@ function localTimeZone(): string {
 /** 浏览器时区随请求发给 Host，让按日分桶与用户本地日期一致。 */
 export const LOCAL_TIME_ZONE = localTimeZone()
 
+function localLanguage(): string {
+  if (typeof navigator === 'undefined' || navigator.language === '') return 'en'
+  return navigator.language
+}
+
+/** 浏览器语言随渠道订阅读取发给 Host，用于选择上游多语言窗口名称。 */
+const LOCAL_LANGUAGE = localLanguage()
+
 export type ViewState =
   | { readonly kind: 'loading' }
   | { readonly kind: 'ready'; readonly snapshot: NewApiSnapshot; readonly error: string | null }
@@ -25,7 +38,14 @@ export type ViewState =
 export interface StoreSnapshot {
   readonly state: ViewState
   readonly busy: boolean
+  readonly channelQuotas: ChannelQuotasStateView
 }
+
+export type ChannelQuotasStateView =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'ready'; readonly state: ChannelQuotasState }
+  | { readonly kind: 'error'; readonly message: string }
 
 type Listener = () => void
 
@@ -33,6 +53,8 @@ export interface SnapshotStore {
   getSnapshot: () => StoreSnapshot
   subscribe: (listener: Listener) => () => void
   refresh: (fresh?: boolean) => void
+  /** 弹层打开或手动刷新时读取渠道订阅余量。 */
+  loadChannelQuotas: () => void
   /** 清空旧站点或旧账户的快照，等待下一次刷新。 */
   reset: () => void
   start: () => () => void
@@ -48,9 +70,14 @@ function requestUrl(fresh: boolean): string {
 }
 
 export function createStore(): SnapshotStore {
-  let snapshot: StoreSnapshot = { state: { kind: 'loading' }, busy: false }
+  let snapshot: StoreSnapshot = {
+    state: { kind: 'loading' },
+    busy: false,
+    channelQuotas: { kind: 'idle' },
+  }
   const listeners = new Set<Listener>()
   let sequence = 0
+  let channelSequence = 0
   let timer: ReturnType<typeof globalThis.setInterval> | undefined
   let lastLoadedAt = 0
   let removeVisibility: (() => void) | undefined
@@ -81,16 +108,46 @@ export function createStore(): SnapshotStore {
       const parsed = parseSnapshot(payload)
       lastLoadedAt = Date.now()
       if (current !== sequence) return
-      publish({ state: { kind: 'ready', snapshot: parsed, error: null }, busy: false })
+      publish({ ...snapshot, state: { kind: 'ready', snapshot: parsed, error: null }, busy: false })
     } catch (error) {
       if (current !== sequence) return
       const previous = snapshot.state
       const message = messageOf(error)
       if (previous.kind === 'ready') {
-        publish({ state: { ...previous, error: message }, busy: false })
+        publish({ ...snapshot, state: { ...previous, error: message }, busy: false })
       } else {
-        publish({ state: { kind: 'error', message }, busy: false })
+        publish({ ...snapshot, state: { kind: 'error', message }, busy: false })
       }
+    }
+  }
+
+  const loadChannelQuotas = async (): Promise<void> => {
+    const current = ++channelSequence
+    publish({ ...snapshot, channelQuotas: { kind: 'loading' } })
+    try {
+      const response = await fetch(
+        CHANNEL_QUOTAS_REQUEST_PATH + '?lang=' + encodeURIComponent(LOCAL_LANGUAGE),
+        {
+          method: 'GET',
+          headers: { accept: 'application/json' },
+          cache: 'no-store',
+        },
+      )
+      let payload: unknown
+      try {
+        payload = await response.json()
+      } catch {
+        throw new Error('HTTP ' + String(response.status))
+      }
+      if (!response.ok) {
+        throw new Error(errorMessageOf(payload) ?? 'HTTP ' + String(response.status))
+      }
+      const parsed = parseChannelQuotas(payload)
+      if (current !== channelSequence) return
+      publish({ ...snapshot, channelQuotas: { kind: 'ready', state: parsed } })
+    } catch (error) {
+      if (current !== channelSequence) return
+      publish({ ...snapshot, channelQuotas: { kind: 'error', message: messageOf(error) } })
     }
   }
 
@@ -118,8 +175,13 @@ export function createStore(): SnapshotStore {
 
   const reset = (): void => {
     sequence += 1
+    channelSequence += 1
     lastLoadedAt = 0
-    publish({ state: { kind: 'loading' }, busy: false })
+    publish({
+      state: { kind: 'loading' },
+      busy: false,
+      channelQuotas: { kind: 'idle' },
+    })
   }
 
   return {
@@ -132,6 +194,9 @@ export function createStore(): SnapshotStore {
     },
     refresh: (fresh = false) => {
       void load(fresh)
+    },
+    loadChannelQuotas: () => {
+      void loadChannelQuotas()
     },
     reset,
     start,

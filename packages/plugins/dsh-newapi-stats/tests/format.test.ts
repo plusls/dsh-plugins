@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import type { CurrencyView, UsageDay } from '../src/shared.ts'
+import type { ChannelQuotaWindowView, CurrencyView, UsageDay } from '../src/shared.ts'
+import { uiZh, type UiTranslate } from '../src/client/ui-locales.ts'
 import {
+  amountText,
   compactTokens,
+  countdownText,
   dayLabel,
   formatClock,
+  formatDateTime,
   isTodayDay,
   localDayKey,
   moneyText,
   otherOf,
+  percentText,
+  quotaTone,
+  resetText,
   sumDays,
   todayOf,
   totalOf,
@@ -36,6 +43,14 @@ function day(overrides: Partial<UsageDay> = {}): UsageDay {
     cost: 0.5,
     ...overrides,
   }
+}
+
+const t: UiTranslate = (key, params) => {
+  let text: string = uiZh[key]
+  for (const [name, value] of Object.entries(params ?? {})) {
+    text = text.replace('{' + name + '}', String(value))
+  }
+  return text
 }
 
 describe('format', () => {
@@ -87,5 +102,32 @@ describe('format', () => {
       calls: 5,
       cost: 0.75,
     })
+  })
+
+  it('formats quota percentages, tones and reset text', () => {
+    expect(percentText(42)).toBe('42%')
+    expect(percentText(42.46)).toBe('42.5%')
+    expect(quotaTone(null)).toBe('ok')
+    expect(quotaTone(79)).toBe('ok')
+    expect(quotaTone(80)).toBe('warning')
+    expect(quotaTone(95)).toBe('danger')
+    expect(amountText(0.35)).toBe('0.35')
+    expect(amountText(3.75)).toBe('3.75')
+    expect(amountText(-0.5)).toBe('-0.5')
+    expect(amountText(25_000)).toBe('25K')
+    const now = new Date(2026, 11, 29, 12, 0, 0).getTime()
+    const iso = new Date(2026, 11, 29, 9, 5, 0).toISOString()
+    expect(formatDateTime(iso)).toBe('12/29 09:05')
+    const window: ChannelQuotaWindowView = {
+      name: '5h',
+      usedPercent: 42,
+      used: null,
+      limit: null,
+      unit: null,
+      resetsAt: new Date(now + 90 * 60_000).toISOString(),
+    }
+    expect(resetText(window, now, t)).toBe('重置 12/29 13:30（1 小时 30 分钟）')
+    expect(countdownText(new Date(now - 1000).toISOString(), now, t)).toBe('即将重置')
+    expect(resetText({ ...window, resetsAt: null }, now, t)).toBeNull()
   })
 })

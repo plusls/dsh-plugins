@@ -12,7 +12,7 @@ import type { Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import { cacheHit } from './host/cache.ts'
-import { checkPatPermissions, collectSnapshot } from './host/newapi.ts'
+import { checkPatPermissions, collectChannelQuotas, collectSnapshot } from './host/newapi.ts'
 import {
   normalizePat,
   parsePatSaveBody,
@@ -24,6 +24,7 @@ import {
 } from './host/target.ts'
 import {
   DEFAULT_CURRENCY,
+  CHANNEL_QUOTAS_ROUTE,
   PAT_CHECK_ROUTE,
   PAT_ROUTE,
   SNAPSHOT_ROUTE,
@@ -298,6 +299,30 @@ export function apply(ctx: Context, config: PluginConfig): void {
   ctx.effect(
     () =>
       ctx.connection.fetch.register({
+        path: CHANNEL_QUOTAS_ROUTE,
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          const url = new URL(request.url)
+          let target: SiteTarget
+          try {
+            target = resolveSiteUrl(config.baseUrl.get())
+          } catch (error) {
+            return errorResponse(messageOf(error), 400)
+          }
+          const language = url.searchParams.get('lang') ?? undefined
+          const quotas = await collectChannelQuotas(
+            { baseUrl: target.baseUrl, language },
+            { resolvePat: () => resolvePatForSite(target.baseUrl) },
+          )
+          return Response.json(quotas, { headers: { 'cache-control': 'no-store' } })
+        },
+      }),
+    'newapi-stats: channel quotas route',
+  )
+  ctx.effect(
+    () =>
+      ctx.connection.fetch.register({
         path: PAT_ROUTE,
         methods: ['GET', 'POST'],
         requestBody: 'buffered',
@@ -426,6 +451,7 @@ export function apply(ctx: Context, config: PluginConfig): void {
 
 export {
   checkPatPermissions,
+  collectChannelQuotas,
   collectSnapshot,
   trimStatus,
   trimSelf,
@@ -439,6 +465,10 @@ export { isBaseUrlSetting, newApiRootOf, DEFAULT_CURRENCY } from './shared.ts'
 export type {
   BalanceState,
   BalanceView,
+  ChannelQuotaCardView,
+  ChannelQuotasState,
+  ChannelQuotasView,
+  ChannelQuotaWindowView,
   CurrencyView,
   ModelUsageSeries,
   NewApiSnapshot,

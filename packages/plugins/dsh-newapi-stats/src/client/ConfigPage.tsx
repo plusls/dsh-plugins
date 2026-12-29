@@ -84,6 +84,7 @@ function messageOf(error: unknown): string {
 function permissionLabel(scope: string, t: ConfigFace['t']): string {
   if (scope === 'profile:read') return t('permissionProfileRead')
   if (scope === 'usage:read') return t('permissionUsageRead')
+  if (scope === 'channel:read') return t('permissionChannelRead')
   return scope
 }
 

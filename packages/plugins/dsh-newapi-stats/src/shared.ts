@@ -14,6 +14,9 @@ export const PAT_REQUEST_PATH = PAT_ROUTE.slice(1)
 /** 检查访问令牌权限的路由。 */
 export const PAT_CHECK_ROUTE = '/api/newapi-stats/pat/check'
 export const PAT_CHECK_REQUEST_PATH = PAT_CHECK_ROUTE.slice(1)
+/** 查询管理员视角渠道订阅余量的路由。 */
+export const CHANNEL_QUOTAS_ROUTE = '/api/newapi-stats/channel-quotas'
+export const CHANNEL_QUOTAS_REQUEST_PATH = CHANNEL_QUOTAS_ROUTE.slice(1)
 
 /** 配置里允许的 http(s) 站点根地址；空字符串表示未配置。 */
 export const URL_SETTING_PATTERN = /^(?:https?:\/\/[^\s/?#@]+(?:\/[^\s?#]*)?)?$/u
@@ -157,6 +160,44 @@ export const usageViewSchema = z.object({
 })
 export type UsageView = z.infer<typeof usageViewSchema>
 
+/** 一个渠道订阅窗口的展示数据。 */
+export const channelQuotaWindowSchema = z.object({
+  name: z.string().min(1),
+  /** 已用百分比，0 到 100；没有比例时为 null。 */
+  usedPercent: z.number().finite().min(0).max(100).nullable(),
+  /** 已用数量；只有按数量计的窗口有值，其余为 null。 */
+  used: z.number().finite().nonnegative().nullable(),
+  /** 上限数量；只有按数量计的窗口有值，其余为 null。 */
+  limit: z.number().finite().nonnegative().nullable(),
+  /** 单位文本；上游未提供单位时为 null。 */
+  unit: z.string().min(1).nullable(),
+  /** 重置时间的 ISO 字符串；没有重置时间时为 null。 */
+  resetsAt: z.iso.datetime().nullable(),
+})
+export type ChannelQuotaWindowView = z.infer<typeof channelQuotaWindowSchema>
+
+/** 一个 New API 渠道的订阅余量卡片。 */
+export const channelQuotaCardSchema = z.object({
+  id: z.number().int().nonnegative(),
+  name: z.string().min(1),
+  /** New API 渠道类型编号。 */
+  type: z.number().int(),
+  /** 套餐或账号类型，例如 Codex 的 plan_type；上游未提供时为 null。 */
+  plan: z.string().min(1).nullable(),
+  windows: z.array(channelQuotaWindowSchema),
+  /** 最近一次读取的错误；读取没有错误时为 null。 */
+  error: z.string().min(1).nullable(),
+  /** 读取时间；使用渠道缓存余额时是上次余额更新时间，尚无读取时间时为 null。 */
+  readAt: z.iso.datetime().nullable(),
+})
+export type ChannelQuotaCardView = z.infer<typeof channelQuotaCardSchema>
+
+/** /api/channel 中的渠道订阅窗口与 Codex 用量窗口。 */
+export const channelQuotasViewSchema = z.object({
+  cards: z.array(channelQuotaCardSchema),
+})
+export type ChannelQuotasView = z.infer<typeof channelQuotasViewSchema>
+
 /** 一段快照数据的互斥状态：成功携带数据，失败携带错误信息。 */
 const sectionSchema = <T extends z.ZodType>(valueSchema: T) =>
   z.discriminatedUnion('ok', [
@@ -169,6 +210,16 @@ export type BalanceState = z.infer<typeof balanceStateSchema>
 
 export const usageStateSchema = sectionSchema(usageViewSchema)
 export type UsageState = z.infer<typeof usageStateSchema>
+export const channelQuotasStateSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), value: channelQuotasViewSchema }),
+  z.object({
+    ok: z.literal(false),
+    /** permission 表示缺少 channel:read 或当前用户不是管理员，界面不显示这一块。 */
+    reason: z.enum(['permission', 'error']),
+    error: z.string().min(1),
+  }),
+])
+export type ChannelQuotasState = z.infer<typeof channelQuotasStateSchema>
 
 /** Host 每次返回给浏览器的完整快照。 */
 export const newApiSnapshotSchema = z.object({

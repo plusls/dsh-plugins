@@ -1,6 +1,7 @@
 /** 界面格式化与用量展示的纯函数。 */
 
-import type { CurrencyView, UsageDay } from '../shared.ts'
+import type { ChannelQuotaWindowView, CurrencyView, UsageDay } from '../shared.ts'
+import type { UiTranslate } from './ui-locales.ts'
 
 /** 一位有效小数，去掉末尾的 .0。 */
 function scale(n: number): string {
@@ -15,6 +16,16 @@ export function compactTokens(value: number): string {
   if (value < 999_950) return scale(value / 1_000) + 'K'
   if (value < 999_950_000) return scale(value / 1_000_000) + 'M'
   return scale(value / 1_000_000_000) + 'B'
+}
+
+/** 展示通用数量：保留小数和负号，大数才使用紧凑单位。 */
+export function amountText(value: number): string {
+  if (!Number.isFinite(value)) return '—'
+  const sign = value < 0 ? '-' : ''
+  const abs = Math.abs(value)
+  if (abs >= 10_000) return sign + compactTokens(abs)
+  const text = abs.toFixed(4).replace(/0+$/u, '').replace(/\.$/u, '')
+  return sign + (text === '' ? '0' : text)
 }
 
 function trimFraction(text: string): string {
@@ -112,4 +123,56 @@ export function formatClock(iso: string): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return '—'
   return pad(date.getHours()) + ':' + pad(date.getMinutes())
+}
+
+export function formatDateTime(iso: string): string {
+  const date = new Date(iso)
+  return (
+    pad(date.getMonth() + 1) +
+    '/' +
+    pad(date.getDate()) +
+    ' ' +
+    pad(date.getHours()) +
+    ':' +
+    pad(date.getMinutes())
+  )
+}
+
+export function percentText(value: number): string {
+  const rounded = Math.round(value * 10) / 10
+  return (Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)) + '%'
+}
+
+export type QuotaTone = 'ok' | 'warning' | 'danger'
+
+export function quotaTone(usedPercent: number | null): QuotaTone {
+  if (usedPercent === null) return 'ok'
+  if (usedPercent >= 95) return 'danger'
+  if (usedPercent >= 80) return 'warning'
+  return 'ok'
+}
+
+export function countdownText(iso: string, nowMs: number, t: UiTranslate): string {
+  const target = Date.parse(iso)
+  const diff = target - nowMs
+  if (diff <= 0) return t('countdownPast')
+  const minutes = Math.floor(diff / 60_000)
+  if (minutes < 1) return t('countdownLessMinute')
+  const days = Math.floor(minutes / (60 * 24))
+  const hours = Math.floor((minutes % (60 * 24)) / 60)
+  const rest = minutes % 60
+  if (days > 0) return t('countdownDays', { days, hours })
+  if (hours > 0) return t('countdownHours', { hours, minutes: rest })
+  return t('countdownMinutes', { minutes: rest })
+}
+
+export function resetText(
+  window: ChannelQuotaWindowView,
+  nowMs: number,
+  t: UiTranslate,
+): string | null {
+  if (window.resetsAt === null) return null
+  const left = countdownText(window.resetsAt, nowMs, t)
+  const when = formatDateTime(window.resetsAt)
+  return t('resetAt', { when, left })
 }

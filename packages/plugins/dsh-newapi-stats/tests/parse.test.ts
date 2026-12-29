@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   errorMessageOf,
+  parseChannelQuotas,
   parsePatCheckResult,
   parsePatSaveResponse,
   parsePatStatus,
@@ -30,6 +31,25 @@ const snapshot = {
   currency: { kind: 'currency', symbol: '$', exchangeRate: 1, quotaPerUnit: 500_000 },
   balance: { ok: true, value: balance },
   usage: { ok: true, value: { days: [day], models: [{ model: 'gpt-5', days: [day] }] } },
+}
+
+const channelQuotaCard = {
+  id: 6,
+  name: 'codex-usage',
+  type: 57,
+  plan: 'plus',
+  windows: [
+    {
+      name: '5h',
+      usedPercent: 42,
+      used: null,
+      limit: null,
+      unit: null,
+      resetsAt: '2026-12-29T13:00:00.000Z',
+    },
+  ],
+  error: null,
+  readAt: '2026-12-29T12:00:00.000Z',
 }
 
 describe('parseSnapshot', () => {
@@ -69,6 +89,47 @@ describe('parseSnapshot', () => {
   })
 })
 
+describe('parseChannelQuotas', () => {
+  it('parses channel cards and keeps permission failures', () => {
+    expect(parseChannelQuotas({ ok: true, value: { cards: [channelQuotaCard] } })).toEqual({
+      ok: true,
+      value: { cards: [channelQuotaCard] },
+    })
+    expect(
+      parseChannelQuotas({ ok: false, reason: 'permission', error: '缺少 channel:read' }),
+    ).toEqual({ ok: false, reason: 'permission', error: '缺少 channel:read' })
+  })
+
+  it('rejects malformed channel windows with the failing field path', () => {
+    expect(() =>
+      parseChannelQuotas({
+        ok: true,
+        value: {
+          cards: [
+            {
+              ...channelQuotaCard,
+              windows: [{ ...channelQuotaCard.windows[0], usedPercent: 101 }],
+            },
+          ],
+        },
+      }),
+    ).toThrow('value.cards.0.windows.0.usedPercent')
+    expect(() =>
+      parseChannelQuotas({
+        ok: true,
+        value: {
+          cards: [
+            {
+              ...channelQuotaCard,
+              windows: [{ ...channelQuotaCard.windows[0], resetsAt: 'soon' }],
+            },
+          ],
+        },
+      }),
+    ).toThrow('value.cards.0.windows.0.resetsAt')
+  })
+})
+
 describe('PAT status parsing', () => {
   it('parses status and save responses', () => {
     expect(parsePatStatus({ configured: true, masked: 'pat-***', writable: true })).toEqual({
@@ -97,9 +158,9 @@ describe('PAT status parsing', () => {
             result: { ok: true },
           },
           {
-            scope: 'extra:read',
+            scope: 'channel:read',
             required: false,
-            result: { ok: false, error: '缺少 extra:read' },
+            result: { ok: false, error: '缺少 channel:read' },
           },
         ],
       }),
@@ -118,9 +179,9 @@ describe('PAT status parsing', () => {
           result: { ok: true },
         },
         {
-          scope: 'extra:read',
+          scope: 'channel:read',
           required: false,
-          result: { ok: false, error: '缺少 extra:read' },
+          result: { ok: false, error: '缺少 channel:read' },
         },
       ],
     })

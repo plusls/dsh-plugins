@@ -8,6 +8,7 @@ type RouteFetch = (request: Request) => Promise<Response>
 
 interface FakeOptions {
   readonly requiredScopeDenied: boolean
+  readonly channelScopeDenied: boolean
 }
 
 async function withServer(
@@ -33,6 +34,14 @@ async function withServer(
     }
     if (url.pathname === '/api/data/self') {
       send(200, { success: true, data: [] })
+      return
+    }
+    if (url.pathname === '/api/channel/') {
+      if (options.channelScopeDenied) {
+        send(403, { success: false, code: 'ACCESS_TOKEN_SCOPE_DENIED', message: 'missing channel' })
+        return
+      }
+      send(200, { success: true, data: { items: [], total: 0 } })
       return
     }
     send(404, { success: false, message: 'not found' })
@@ -126,7 +135,7 @@ function saveRequest(route: RouteFetch, baseUrl: string): Promise<Response> {
 
 describe('pat save route', () => {
   it('rejects a save without writing credentials when a required permission fails', async () => {
-    await withServer({ requiredScopeDenied: true }, async (baseUrl) => {
+    await withServer({ requiredScopeDenied: true, channelScopeDenied: false }, async (baseUrl) => {
       const { fake, route } = startPatRoute()
       const response = await saveRequest(route, baseUrl)
       expect(response.status).toBe(400)
@@ -137,18 +146,19 @@ describe('pat save route', () => {
     })
   })
 
-  it('saves when the required permissions pass', async () => {
-    await withServer({ requiredScopeDenied: false }, async (baseUrl) => {
+  it('saves while keeping the optional channel permission warning', async () => {
+    await withServer({ requiredScopeDenied: false, channelScopeDenied: true }, async (baseUrl) => {
       const { fake, route } = startPatRoute()
       const response = await saveRequest(route, baseUrl)
       expect(response.status).toBe(200)
       const body = parsePatSaveResponse(await response.json())
       expect(fake.sets).toEqual(['pat-123'])
       expect(fake.config.baseUrl.get()).toBe(baseUrl)
-      expect(body.permissions.map((item) => [item.scope, item.result.ok])).toEqual([
-        ['profile:read', true],
-        ['usage:read', true],
-      ])
+      expect(body.permissions.find((item) => item.scope === 'profile:read')?.result.ok).toBe(true)
+      expect(body.permissions.find((item) => item.scope === 'usage:read')?.result.ok).toBe(true)
+      const channel = body.permissions.find((item) => item.scope === 'channel:read')
+      expect(channel?.required).toBe(false)
+      expect(channel?.result.ok).toBe(false)
     })
   })
 })
