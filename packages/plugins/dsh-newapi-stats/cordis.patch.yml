@@ -1,0 +1,3 @@
+- insert:
+    - id: newapi-stats
+      name: '@plusls/dsh-newapi-stats'
