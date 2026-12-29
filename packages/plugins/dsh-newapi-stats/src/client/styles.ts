@@ -68,6 +68,14 @@ export const STYLES = `
 }
 .nps-configButton:disabled { cursor: not-allowed; opacity: 0.4; }
 .nps-configButton:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 1px; }
+.nps-configButtonSecondary {
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  box-shadow: inset 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsh-button-outline-color, var(--dsw-alias-border-l3));
+}
+@media (hover: hover) {
+  .nps-configButtonSecondary:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+}
 .nps-dialog {
   position: fixed;
   z-index: 1100;

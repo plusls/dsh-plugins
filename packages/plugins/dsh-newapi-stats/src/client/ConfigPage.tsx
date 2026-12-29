@@ -2,12 +2,19 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import {
   baseUrlSettingSchema,
   newApiRootOf,
+  PAT_CHECK_REQUEST_PATH,
   PAT_REQUEST_PATH,
+  type PatCheckResult,
   type PatStatusView,
 } from '../shared.ts'
 import type { ConfigLocaleKey } from './config-locales.ts'
 import type { ConfigForm } from './config-form.ts'
-import { errorMessageOf, parsePatSaveResponse, parsePatStatus } from './parse.ts'
+import {
+  errorMessageOf,
+  parsePatCheckResult,
+  parsePatSaveResponse,
+  parsePatStatus,
+} from './parse.ts'
 import { store } from './store.ts'
 
 export interface StoredConfig {
@@ -24,12 +31,20 @@ interface ConfigPageProps extends ConfigFace {
 }
 
 type PatState =
-  | { readonly status: 'loading'; readonly baseUrl: string }
+  | { readonly status: 'loading'; readonly baseUrl: string | null }
   | { readonly status: 'ready'; readonly baseUrl: string; readonly pat: PatStatusView }
+  | { readonly status: 'error'; readonly baseUrl: string; readonly message: string }
+
+type CheckState =
+  | { readonly status: 'idle' }
+  | { readonly status: 'checking' }
+  | { readonly status: 'done'; readonly baseUrl: string; readonly result: PatCheckResult }
   | { readonly status: 'error'; readonly baseUrl: string; readonly message: string }
 
 const MUTED = 'var(--dsw-alias-label-secondary, rgba(127,127,127,0.9))'
 const DANGER = 'var(--dsw-alias-state-error-primary, #b91c1c)'
+const WARN = 'var(--dsw-alias-state-warn-label, #b45309)'
+const SUCCESS = 'var(--dsw-alias-state-success-primary, #15803d)'
 const PAT_STATUS_DEBOUNCE_MS = 250
 
 function stack(): Record<string, string> {
@@ -55,14 +70,21 @@ function muted(): Record<string, string> {
   return { color: MUTED, fontSize: '12px', margin: '0' }
 }
 
-function normalizedBase(value: string): string {
-  const trimmed = value.trim()
-  if (trimmed === '') return ''
-  return newApiRootOf(trimmed) ?? trimmed
+/** 把输入归一成站点根地址；未填写或格式不合法时返回 null，表示没有可用的站点。 */
+function baseKeyOf(value: string): string | null {
+  const parsed = baseUrlSettingSchema.safeParse(value.trim())
+  if (!parsed.success || parsed.data === '') return null
+  return newApiRootOf(parsed.data)
 }
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function permissionLabel(scope: string, t: ConfigFace['t']): string {
+  if (scope === 'profile:read') return t('permissionProfileRead')
+  if (scope === 'usage:read') return t('permissionUsageRead')
+  return scope
 }
 
 async function responseJson(response: Response): Promise<unknown> {
@@ -74,8 +96,41 @@ async function responseJson(response: Response): Promise<unknown> {
   }
 }
 
+function PermissionResult({
+  result,
+  t,
+}: {
+  readonly result: PatCheckResult
+} & Pick<ConfigFace, 't'>) {
+  return (
+    <div role="status" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+      {result.map((item) => {
+        const tone = item.result.ok ? SUCCESS : item.required ? DANGER : WARN
+        return (
+          <div key={item.scope} style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'baseline',
+                gap: '12px',
+              }}
+            >
+              <span style={muted()}>{permissionLabel(item.scope, t)}</span>
+              <span style={{ ...muted(), color: tone }}>
+                {item.result.ok ? t('permissionPassed') : t('permissionFailed')}
+              </span>
+            </div>
+            {item.result.ok ? null : <p style={{ ...muted(), color: tone }}>{item.result.error}</p>}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 /**
- * 插件页配置区：填写站点地址与访问令牌，保存时由 Host 校验令牌并一次写入凭证与配置。
+ * 插件页配置区：填写站点地址与访问令牌，保存时由 Host 校验权限并一次写入凭证与配置。
  */
 export function ConfigPage({ view, form, t }: ConfigPageProps) {
   const read = useCallback(() => form.getSnapshot(), [form])
@@ -85,17 +140,24 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
   const [baseUrl, setBaseUrl] = useState(stored.baseUrl)
   const [dirty, setDirty] = useState(false)
   const [token, setToken] = useState('')
-  const [pat, setPat] = useState<PatState>({ status: 'loading', baseUrl: '' })
+  const [pat, setPat] = useState<PatState>({ status: 'loading', baseUrl: null })
+  const [checkState, setCheckState] = useState<CheckState>({ status: 'idle' })
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<
     { kind: 'saved' } | { kind: 'error'; detail: string } | undefined
   >(undefined)
   const pendingBaseRef = useRef<string | null>(null)
+  const checkSeq = useRef(0)
 
-  const parsedBase = baseUrlSettingSchema.safeParse(baseUrl.trim())
-  const trimmedBase = parsedBase.success ? parsedBase.data : ''
-  const invalidBase = baseUrl.trim() !== '' && !parsedBase.success
-  const baseKey = trimmedBase === '' ? '' : normalizedBase(trimmedBase)
+  const baseKey = baseKeyOf(baseUrl)
+  const invalidBase = baseUrl.trim() !== '' && baseKey === null
+  // 令牌草稿只属于当前站点地址；地址变化或配置回读换站时清空，避免发往其他站点。
+  const typedToken = token.trim()
+
+  const resetCheck = (): void => {
+    checkSeq.current += 1
+    setCheckState({ status: 'idle' })
+  }
 
   // Host 的 revision 变化（例如冲突恢复回读）不能覆盖用户还没保存的站点地址；
   // 保存后等待配置镜像追上保存结果，避免刚设置的新地址被旧快照改回去。
@@ -104,10 +166,14 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
     if (pendingBaseRef.current !== null && stored.baseUrl !== pendingBaseRef.current) return
     pendingBaseRef.current = null
     setBaseUrl(stored.baseUrl)
+    if (typedToken !== '' && baseKeyOf(stored.baseUrl) !== baseKey) {
+      setToken('')
+      resetCheck()
+    }
   }, [snapshot.revision, stored.baseUrl, dirty])
 
   useEffect(() => {
-    if (baseKey === '') return undefined
+    if (baseKey === null) return undefined
     let cancelled = false
     setPat({ status: 'loading', baseUrl: baseKey })
     const timer = globalThis.setTimeout(() => {
@@ -138,20 +204,45 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
     }
   }, [baseKey])
 
+  const runCheck = async (): Promise<void> => {
+    if (baseKey === null) return
+    const currentPat = pat.status === 'ready' && pat.baseUrl === baseKey ? pat.pat : undefined
+    if (typedToken === '' && (currentPat === undefined || !currentPat.configured)) return
+    const seq = ++checkSeq.current
+    setCheckState({ status: 'checking' })
+    try {
+      const body: { baseUrl: string; token?: string } = { baseUrl: baseKey }
+      if (typedToken !== '') body.token = typedToken
+      const response = await fetch(PAT_CHECK_REQUEST_PATH, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        cache: 'no-store',
+      })
+      const payload = await responseJson(response)
+      if (!response.ok) {
+        throw new Error(errorMessageOf(payload) ?? 'HTTP ' + String(response.status))
+      }
+      const result = parsePatCheckResult(payload)
+      if (seq === checkSeq.current) setCheckState({ status: 'done', baseUrl: baseKey, result })
+    } catch (error) {
+      if (seq === checkSeq.current) {
+        setCheckState({ status: 'error', baseUrl: baseKey, message: messageOf(error) })
+      }
+    }
+  }
+
   const save = async (): Promise<void> => {
-    if (snapshot.status !== 'ready' || !snapshot.writable) return
-    const parsed = baseUrlSettingSchema.safeParse(baseUrl.trim())
-    if (!parsed.success || parsed.data === '') return
-    const nextBase = normalizedBase(parsed.data)
-    const trimmedToken = token.trim()
-    const currentPat = pat.status === 'ready' && pat.baseUrl === nextBase ? pat.pat : undefined
+    if (snapshot.status !== 'ready' || !snapshot.writable || baseKey === null) return
+    const currentPat = pat.status === 'ready' && pat.baseUrl === baseKey ? pat.pat : undefined
     if (currentPat !== undefined && !currentPat.writable) return
-    if (trimmedToken === '' && (currentPat === undefined || !currentPat.configured)) return
+    if (typedToken === '' && (currentPat === undefined || !currentPat.configured)) return
+    resetCheck()
     setBusy(true)
     setMessage(undefined)
     try {
-      const body: { baseUrl: string; token?: string } = { baseUrl: nextBase }
-      if (trimmedToken !== '') body.token = trimmedToken
+      const body: { baseUrl: string; token?: string } = { baseUrl: baseKey }
+      if (typedToken !== '') body.token = typedToken
       const response = await fetch(PAT_REQUEST_PATH, {
         method: 'POST',
         headers: { accept: 'application/json', 'content-type': 'application/json' },
@@ -169,6 +260,8 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
       setBaseUrl(saved.baseUrl)
       setDirty(false)
       setMessage({ kind: 'saved' })
+      checkSeq.current += 1
+      setCheckState({ status: 'done', baseUrl: saved.baseUrl, result: saved.permissions })
       store.reset()
       store.refresh(true)
     } catch (error) {
@@ -183,12 +276,14 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
   if (snapshot.status === 'loading') return <p style={muted()}>{t('loadingConfig')}</p>
   const disabled = busy || !snapshot.writable
   const patCurrent = pat.status === 'ready' && pat.baseUrl === baseKey ? pat.pat : undefined
-  const patReadOnly = pat.baseUrl === baseKey && patCurrent !== undefined && !patCurrent.writable
+  const patReadOnly = patCurrent !== undefined && !patCurrent.writable
   const patReady = patCurrent !== undefined && patCurrent.configured
-  const needPat = token.trim() === '' && !patReady
-  const saveDisabled = disabled || trimmedBase === '' || invalidBase || patReadOnly || needPat
+  const needPat = typedToken === '' && !patReady
+  const saveDisabled = disabled || baseKey === null || patReadOnly || needPat
+  const checking = checkState.status === 'checking'
+  const checkDisabled = disabled || baseKey === null || checking || (typedToken === '' && !patReady)
   let patText: string
-  if (baseKey === '') patText = t('patNotSaved')
+  if (baseKey === null) patText = t('patNotSaved')
   else if (pat.baseUrl !== baseKey || pat.status === 'loading') patText = t('patChecking')
   else if (pat.status === 'error') patText = t('patLoadFailed') + '：' + pat.message
   else if (pat.pat.configured) {
@@ -210,8 +305,14 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
           disabled={disabled}
           placeholder={t('basePlaceholder')}
           onChange={(event) => {
-            setBaseUrl(event.target.value)
+            const nextValue = event.target.value
+            setBaseUrl(nextValue)
             setDirty(true)
+            resetCheck()
+            setMessage(undefined)
+            if (baseKey !== null && typedToken !== '' && baseKeyOf(nextValue) !== baseKey) {
+              setToken('')
+            }
           }}
         />
         {invalidBase ? <p style={{ ...muted(), color: DANGER }}>{t('invalidBase')}</p> : null}
@@ -227,6 +328,8 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
           placeholder={t('patPlaceholder')}
           onChange={(event) => {
             setToken(event.target.value)
+            resetCheck()
+            setMessage(undefined)
           }}
         />
         <p style={muted()}>{patText}</p>
@@ -244,6 +347,16 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
         >
           {busy ? t('saving') : t('save')}
         </button>
+        <button
+          type="button"
+          className="nps-configButton nps-configButtonSecondary"
+          disabled={checkDisabled}
+          onClick={() => {
+            void runCheck()
+          }}
+        >
+          {checking ? t('checkingPermissions') : t('checkPermissions')}
+        </button>
         {needPat ? <span style={muted()}>{t('needPat')}</span> : null}
         {message?.kind === 'saved' ? <span style={muted()}>{t('saved')}</span> : null}
         {message?.kind === 'error' ? (
@@ -252,6 +365,14 @@ export function ConfigPage({ view, form, t }: ConfigPageProps) {
           </span>
         ) : null}
       </div>
+      {checkState.status === 'done' && checkState.baseUrl === baseKey ? (
+        <PermissionResult result={checkState.result} t={t} />
+      ) : null}
+      {checkState.status === 'error' && checkState.baseUrl === baseKey ? (
+        <p style={{ ...muted(), color: DANGER }}>
+          {t('checkFailedPermissions')}：{checkState.message}
+        </p>
+      ) : null}
     </section>
   )
 }

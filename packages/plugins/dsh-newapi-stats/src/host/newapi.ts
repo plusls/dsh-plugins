@@ -8,6 +8,8 @@ import {
   type CurrencyView,
   type ModelUsageSeries,
   type NewApiSnapshot,
+  type PatCheckResult,
+  type PermissionCheck,
   type UsageDay,
   type UsageView,
 } from '../shared.ts'
@@ -49,8 +51,16 @@ const positiveNumber = finiteNumber.positive()
 
 const errorBodySchema = z.object({
   message: z.string().optional(),
+  code: z.string().optional(),
   error: z.union([z.string(), z.object({ message: z.string().optional() })]).optional(),
 })
+
+function errorCodeFromBody(body: unknown): string | undefined {
+  const parsed = errorBodySchema.safeParse(body)
+  if (!parsed.success) return undefined
+  const code = parsed.data.code?.trim()
+  return code === undefined || code === '' ? undefined : code
+}
 
 function messageFromErrorBody(body: unknown): string | undefined {
   const parsed = errorBodySchema.safeParse(body)
@@ -104,6 +114,19 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+class NewApiHttpError extends Error {
+  readonly status: number
+  /** 上游错误码，例如 ACCESS_TOKEN_SCOPE_DENIED；响应没有错误码时为 null。 */
+  readonly code: string | null
+
+  constructor(message: string, status: number, code: string | null) {
+    super(message)
+    this.name = 'NewApiHttpError'
+    this.status = status
+    this.code = code
+  }
+}
+
 function isAbortError(error: unknown, controller: AbortController): boolean {
   return controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')
 }
@@ -129,18 +152,22 @@ async function getJson(
     }
     if (!response.ok) {
       let detail: string | undefined
+      let code: string | undefined
       try {
         const body: unknown = await response.json()
         const rawDetail = messageFromErrorBody(body)
         detail = rawDetail === undefined ? undefined : redactSecret(rawDetail, token).slice(0, 300)
+        code = errorCodeFromBody(body)
       } catch (error) {
         if (isAbortError(error, controller)) {
           throw new Error(what + '请求超时', { cause: error })
         }
         detail = undefined
       }
-      throw new Error(
+      throw new NewApiHttpError(
         what + '返回 HTTP ' + String(response.status) + (detail === undefined ? '' : '：' + detail),
+        response.status,
+        code ?? null,
       )
     }
     try {
@@ -625,18 +652,92 @@ export async function collectSnapshot(
   }
 }
 
-/** 保存前用 /api/user/self 校验访问令牌是否有效。 */
-export async function verifyPat(
+const PROBE_USAGE_WINDOW_SECONDS = 3_600
+
+interface PatPermissionProbe {
+  readonly scope: string
+  /** 权限的中文名称，用于缺少权限时的提示。 */
+  readonly permission: string
+  /** 请求说明，用于超时与 HTTP 错误信息。 */
+  readonly what: string
+  /** 缺少该权限时是否拒绝保存；可选权限只提示，不阻止保存。 */
+  readonly required: boolean
+  readonly url: (baseUrl: string, nowSeconds: number) => string
+  readonly validate: (body: unknown, sanitize: (message: string) => string) => void
+}
+
+// 新增权限时在表里登记一项即可；Host 检查、保存策略与配置页展示都按这张表处理。
+const PAT_PERMISSION_PROBES: readonly PatPermissionProbe[] = [
+  {
+    scope: 'profile:read',
+    permission: '个人资料 → 查看（profile:read）',
+    what: '个人资料权限校验',
+    required: true,
+    url: (baseUrl) => baseUrl + '/api/user/self',
+    validate: (body, sanitize) => {
+      trimSelf(body, DEFAULT_CURRENCY.quotaPerUnit, sanitize)
+    },
+  },
+  {
+    scope: 'usage:read',
+    permission: '用量 → 查看（usage:read）',
+    what: '用量权限校验',
+    required: true,
+    url: (baseUrl, nowSeconds) =>
+      baseUrl +
+      '/api/data/self?start_timestamp=' +
+      String(nowSeconds - PROBE_USAGE_WINDOW_SECONDS) +
+      '&end_timestamp=' +
+      String(nowSeconds),
+    validate: (body, sanitize) => {
+      parseQuotaData(body, sanitize)
+    },
+  },
+]
+
+function permissionFailureOf(error: unknown, permission: string): PermissionCheck {
+  if (error instanceof NewApiHttpError) {
+    if (error.status === 401) {
+      return { ok: false, error: '访问令牌未通过认证：' + messageOf(error) }
+    }
+    if (error.status === 403) {
+      if (error.code === 'ACCESS_TOKEN_SCOPE_DENIED') {
+        return { ok: false, error: '访问令牌缺少“' + permission + '”权限' }
+      }
+      return { ok: false, error: messageOf(error) }
+    }
+  }
+  return { ok: false, error: messageOf(error) }
+}
+
+async function probePermission(
+  fetchImpl: typeof fetch,
+  probe: PatPermissionProbe,
+  url: string,
+  token: string,
+): Promise<PermissionCheck> {
+  try {
+    const body = await getJson(fetchImpl, url, token, SELF_TIMEOUT_MS, probe.what)
+    probe.validate(body, (message) => redactSecret(message, token))
+    return { ok: true }
+  } catch (error) {
+    return permissionFailureOf(error, probe.permission)
+  }
+}
+
+/** 按权限表检查访问令牌，供配置页和保存流程使用。 */
+export async function checkPatPermissions(
   baseUrl: string,
   token: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<void> {
-  const body = await getJson(
-    fetchImpl,
-    baseUrl + '/api/user/self',
-    token,
-    SELF_TIMEOUT_MS,
-    '访问令牌校验',
+  now: () => number = Date.now,
+): Promise<PatCheckResult> {
+  const nowSeconds = Math.floor(now() / 1000)
+  return Promise.all(
+    PAT_PERMISSION_PROBES.map(async (probe) => ({
+      scope: probe.scope,
+      required: probe.required,
+      result: await probePermission(fetchImpl, probe, probe.url(baseUrl, nowSeconds), token),
+    })),
   )
-  trimSelf(body, DEFAULT_CURRENCY.quotaPerUnit, (message) => redactSecret(message, token))
 }

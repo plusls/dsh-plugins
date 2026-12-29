@@ -21,6 +21,13 @@ export interface ConfigLocaleMessages {
   saving: string
   saved: string
   failed: string
+  checkPermissions: string
+  checkingPermissions: string
+  permissionPassed: string
+  permissionFailed: string
+  permissionProfileRead: string
+  permissionUsageRead: string
+  checkFailedPermissions: string
   unavailable: string
   loadingConfig: string
 }
@@ -43,13 +50,20 @@ export const zh: ConfigLocaleMessages = {
   patLoadFailed: '读取访问令牌状态失败',
   patReadOnly: '当前 profile 的凭证服务不可写，无法修改访问令牌。',
   patHint:
-    '在 New API 控制台的个人设置里新建访问令牌，选择 profile:read 与 usage:read 权限。保存时会先校验令牌，再写入 DSH 凭证服务。',
+    '在 New API 控制台的个人设置里新建访问令牌，选择 profile:read 与 usage:read 权限。保存时会先校验权限，再写入 DSH 凭证服务。',
   invalidBase: '站点地址必须是 http 或 https 地址，且不能包含用户信息、查询参数或片段。',
   needPat: '填写访问令牌后才能保存',
   save: '保存',
   saving: '正在保存',
   saved: '已保存',
   failed: '保存失败',
+  checkPermissions: '验证权限',
+  checkingPermissions: '验证中',
+  permissionPassed: '通过',
+  permissionFailed: '未通过',
+  permissionProfileRead: '个人资料 → 查看（profile:read）',
+  permissionUsageRead: '用量 → 查看（usage:read）',
+  checkFailedPermissions: '权限验证请求失败',
   unavailable: '当前 profile 读不到插件配置',
   loadingConfig: '正在读取插件配置',
 }
@@ -71,7 +85,7 @@ export const en: ConfigLocaleMessages = {
   patReadOnly:
     'The credential service in this profile is read-only; the access token cannot be changed.',
   patHint:
-    'Create an access token in the New API console under personal settings and grant profile:read and usage:read. Saving verifies the token first, then stores it in DSH credentials.',
+    'Create an access token in the New API console under personal settings and grant profile:read and usage:read. Saving verifies permissions first, then stores the token in DSH credentials.',
   invalidBase:
     'The site address must be an http or https address without user info, query parameters, or a fragment.',
   needPat: 'Enter an access token before saving',
@@ -79,6 +93,13 @@ export const en: ConfigLocaleMessages = {
   saving: 'Saving',
   saved: 'Saved',
   failed: 'Save failed',
+  checkPermissions: 'Verify permissions',
+  checkingPermissions: 'Checking',
+  permissionPassed: 'Passed',
+  permissionFailed: 'Failed',
+  permissionProfileRead: 'Profile → View (profile:read)',
+  permissionUsageRead: 'Usage → View (usage:read)',
+  checkFailedPermissions: 'Permission check request failed',
   unavailable: 'This profile cannot read the plugin configuration',
   loadingConfig: 'Reading plugin configuration',
 }

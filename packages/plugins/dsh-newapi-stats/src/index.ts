@@ -12,7 +12,7 @@ import type { Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import { cacheHit } from './host/cache.ts'
-import { collectSnapshot, verifyPat } from './host/newapi.ts'
+import { checkPatPermissions, collectSnapshot } from './host/newapi.ts'
 import {
   normalizePat,
   parsePatSaveBody,
@@ -24,12 +24,14 @@ import {
 } from './host/target.ts'
 import {
   DEFAULT_CURRENCY,
+  PAT_CHECK_ROUTE,
   PAT_ROUTE,
   SNAPSHOT_ROUTE,
   URL_SETTING_PATTERN,
   isValidTimeZone,
   parseSchema,
   type NewApiSnapshot,
+  type PatCheckResult,
   type PatSaveResponse,
   type PatStatusView,
 } from './shared.ts'
@@ -140,6 +142,53 @@ function patStatusOf(info: CredentialInfo): PatStatusView {
     masked: info.masked ?? null,
     writable: info.writable,
   }
+}
+
+type PatRequest =
+  | {
+      readonly ok: true
+      readonly site: SiteTarget
+      readonly ref: string
+      readonly token: string
+      /** 令牌来自本次请求；false 表示复用该站点已保存的令牌。 */
+      readonly supplied: boolean
+    }
+  | { readonly ok: false; readonly message: string }
+
+/** 解析保存与检查路由共用的请求体，并确定本次要检查的站点与令牌。 */
+async function readPatRequest(credentials: CredentialsFace, request: Request): Promise<PatRequest> {
+  let rawBody: unknown
+  try {
+    rawBody = await request.json()
+  } catch {
+    return { ok: false, message: '请求体不是 JSON' }
+  }
+  let parsed: PatSaveBody
+  try {
+    parsed = parsePatSaveBody(rawBody)
+  } catch (error) {
+    return { ok: false, message: messageOf(error) }
+  }
+  let site: SiteTarget
+  try {
+    site = resolveSiteUrl(parsed.baseUrl)
+  } catch (error) {
+    return { ok: false, message: messageOf(error) }
+  }
+  const ref = patCredentialRef(site.baseUrl)
+  const rawToken = parsed.token?.trim()
+  if (rawToken !== undefined && rawToken !== '') {
+    try {
+      return { ok: true, site, ref, token: normalizePat(rawToken), supplied: true }
+    } catch (error) {
+      return { ok: false, message: messageOf(error) }
+    }
+  }
+  const existing = await credentials.resolve(ref)
+  if (existing === undefined) {
+    return { ok: false, message: '该站点还没有保存访问令牌，请输入访问令牌' }
+  }
+  return { ok: true, site, ref, token: existing.value, supplied: false }
 }
 
 /**
@@ -270,56 +319,46 @@ export function apply(ctx: Context, config: PluginConfig): void {
               return errorResponse(messageOf(error), 400)
             }
           }
-          let rawBody: unknown
+          let target: PatRequest
           try {
-            rawBody = await request.json()
-          } catch {
-            return errorResponse('请求体不是 JSON', 400)
-          }
-          let parsed: PatSaveBody
-          try {
-            parsed = parsePatSaveBody(rawBody)
+            target = await readPatRequest(ctx.credentials, request)
           } catch (error) {
-            return errorResponse(messageOf(error), 400)
+            return failureResponse(error)
           }
-          let site: SiteTarget
-          try {
-            site = resolveSiteUrl(parsed.baseUrl)
-          } catch (error) {
-            return errorResponse(messageOf(error), 400)
-          }
-          const ref = patCredentialRef(site.baseUrl)
-          const tokenText = parsed.token?.trim()
-          let nextToken: string | undefined
-          if (tokenText !== undefined && tokenText !== '') {
-            try {
-              nextToken = normalizePat(parsed.token ?? '')
-            } catch (error) {
-              return errorResponse(messageOf(error), 400)
-            }
-          }
-          if (nextToken !== undefined) {
+          if (!target.ok) return errorResponse(target.message, 400)
+          const { site, ref, token, supplied } = target
+          let permissions: PatCheckResult
+          if (supplied) {
             try {
               const info = await ctx.credentials.describe(ref)
               if (!info.writable) {
                 return errorResponse('当前 profile 的凭证服务不可写，无法保存访问令牌', 403)
               }
-              await verifyPat(site.baseUrl, nextToken)
             } catch (error) {
-              return errorResponse(messageOf(error), 400)
+              return failureResponse(error)
             }
+            permissions = await checkPatPermissions(site.baseUrl, token)
           } else {
-            const existing = await ctx.credentials.resolve(ref)
-            if (existing === undefined) {
-              return errorResponse('该站点还没有保存访问令牌，请输入访问令牌', 400)
+            permissions = await checkPatPermissions(site.baseUrl, token)
+            try {
+              const current = await ctx.credentials.resolve(ref)
+              if (current?.value !== token) {
+                return errorResponse('访问令牌在保存期间发生变化，请重新检查权限', 409)
+              }
+            } catch (error) {
+              return failureResponse(error)
             }
+          }
+          for (const permission of permissions) {
+            if (!permission.required || permission.result.ok) continue
+            return errorResponse(permission.result.error, 400)
           }
           let previousToken: string | undefined
           let tokenChanged = false
-          if (nextToken !== undefined) {
+          if (supplied) {
             try {
               previousToken = (await ctx.credentials.resolve(ref))?.value
-              await ctx.credentials.set(ref, nextToken)
+              await ctx.credentials.set(ref, token)
               tokenChanged = true
             } catch (error) {
               return failureResponse(error)
@@ -344,10 +383,15 @@ export function apply(ctx: Context, config: PluginConfig): void {
           }
           invalidateSnapshots()
           try {
+            const current = await ctx.credentials.resolve(ref)
+            if (current?.value !== token) {
+              return errorResponse('访问令牌在保存期间发生变化，请重新检查权限', 409)
+            }
             const info = await ctx.credentials.describe(ref)
             const response: PatSaveResponse = {
               pat: patStatusOf(info),
               baseUrl: site.baseUrl,
+              permissions,
             }
             return Response.json(response, { headers: { 'cache-control': 'no-store' } })
           } catch (error) {
@@ -357,11 +401,32 @@ export function apply(ctx: Context, config: PluginConfig): void {
       }),
     'newapi-stats: pat route',
   )
+
+  ctx.effect(
+    () =>
+      ctx.connection.fetch.register({
+        path: PAT_CHECK_ROUTE,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          let target: PatRequest
+          try {
+            target = await readPatRequest(ctx.credentials, request)
+          } catch (error) {
+            return failureResponse(error)
+          }
+          if (!target.ok) return errorResponse(target.message, 400)
+          const result = await checkPatPermissions(target.site.baseUrl, target.token)
+          return Response.json(result, { headers: { 'cache-control': 'no-store' } })
+        },
+      }),
+    'newapi-stats: pat permission route',
+  )
 }
 
 export {
+  checkPatPermissions,
   collectSnapshot,
-  verifyPat,
   trimStatus,
   trimSelf,
   parseQuotaData,
@@ -377,6 +442,7 @@ export type {
   CurrencyView,
   ModelUsageSeries,
   NewApiSnapshot,
+  PatCheckResult,
   PatSaveResponse,
   PatStatusView,
   UsageDay,

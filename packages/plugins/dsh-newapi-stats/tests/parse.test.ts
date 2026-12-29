@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   errorMessageOf,
+  parsePatCheckResult,
   parsePatSaveResponse,
   parsePatStatus,
   parseSnapshot,
@@ -84,12 +85,78 @@ describe('PAT status parsing', () => {
       parsePatSaveResponse({
         pat: { configured: true, masked: null, writable: true },
         baseUrl: 'https://newapi.example.com',
+        permissions: [
+          {
+            scope: 'profile:read',
+            required: true,
+            result: { ok: true },
+          },
+          {
+            scope: 'usage:read',
+            required: true,
+            result: { ok: true },
+          },
+          {
+            scope: 'extra:read',
+            required: false,
+            result: { ok: false, error: '缺少 extra:read' },
+          },
+        ],
       }),
     ).toEqual({
       pat: { configured: true, masked: null, writable: true },
       baseUrl: 'https://newapi.example.com',
+      permissions: [
+        {
+          scope: 'profile:read',
+          required: true,
+          result: { ok: true },
+        },
+        {
+          scope: 'usage:read',
+          required: true,
+          result: { ok: true },
+        },
+        {
+          scope: 'extra:read',
+          required: false,
+          result: { ok: false, error: '缺少 extra:read' },
+        },
+      ],
     })
     expect(() => parsePatStatus({ configured: true })).toThrow('masked')
+  })
+
+  it('parses permission check results', () => {
+    expect(
+      parsePatCheckResult([
+        {
+          scope: 'profile:read',
+          required: true,
+          result: { ok: true },
+        },
+        {
+          scope: 'extra:read',
+          required: false,
+          result: { ok: false, error: '缺少额外权限' },
+        },
+      ]),
+    ).toEqual([
+      {
+        scope: 'profile:read',
+        required: true,
+        result: { ok: true },
+      },
+      {
+        scope: 'extra:read',
+        required: false,
+        result: { ok: false, error: '缺少额外权限' },
+      },
+    ])
+    expect(() => parsePatCheckResult([{ scope: 'usage:read', result: { ok: true } }])).toThrow(
+      'required',
+    )
+    expect(() => parsePatCheckResult({ profile: { ok: true } })).toThrow()
   })
 
   it('extracts error messages from error responses', () => {
