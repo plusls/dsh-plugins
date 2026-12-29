@@ -90,7 +90,7 @@ TOKENS 类型显示换算后的 quota 数量，负余额和负花费保留负号
 dsh plugin --profile web add 'github:plusls/dsh-plugins#<commit>&path:/packages/plugins/dsh-newapi-stats'
 ```
 
-首次安装会被 pnpm 的构建脚本保护拒绝，按 DSH 插件安装文档和报错给出的 `allowBuilds` 键完成 profile 授权后重试。
+从 git 安装时，pnpm 会先拒绝运行本插件的 `prepare` 构建脚本。按报错给出的 `allowBuilds` 键在目标 profile 的 `pnpm-workspace.yaml` 中授权 `@plusls/dsh-newapi-stats` 后重试；该授权允许插件在安装时执行构建脚本。
 
 ## 开发
 
