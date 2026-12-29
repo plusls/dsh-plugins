@@ -1,4 +1,4 @@
-/** 外部 harness 会话的 DSH 权限：固定全通并显式写入权限事件，避免被 Auto review 默认设为 auto。 */
+/** 外部 harness 会话的 DSH 权限：固定全通并显式写入权限事件，避免被 DSH 默认权限预设覆盖。 */
 
 import type { KnobState } from '@deepseek-ai/dsh-permission-presets'
 import type { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
@@ -27,7 +27,7 @@ function permissionStateOf(events: readonly SessionEvent[]): KnobState {
 /**
  * 在 session/created announce 之前把 Hub 会话权限写为显式全通（danger-full-access + approval never）。
  * 权限事件直接追加到未发布的 SessionData 初始历史，只补与目标不同的事件；
- * 这样 dsh-auto-review-default 的 prepend agent/created 监听器读到的是创建方显式权限而跳过默认 auto。
+ * 这样 DSH 在 Agent 创建时读到的是创建方显式权限，不会用默认权限预设覆盖。
  */
 export function applyHarnessFullAccessPermission(
   data: SessionData,
