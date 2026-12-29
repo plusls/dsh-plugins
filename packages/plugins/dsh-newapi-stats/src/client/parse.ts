@@ -4,9 +4,11 @@ import {
   errorResponseSchema,
   newApiSnapshotSchema,
   parseSchema,
+  patCheckResultSchema,
   patSaveResponseSchema,
   patStatusSchema,
   type NewApiSnapshot,
+  type PatCheckResult,
   type PatSaveResponse,
   type PatStatusView,
 } from '../shared.ts'
@@ -24,6 +26,11 @@ export function parsePatStatus(value: unknown): PatStatusView {
 /** 解析保存访问令牌的响应。 */
 export function parsePatSaveResponse(value: unknown): PatSaveResponse {
   return parseSchema(patSaveResponseSchema, value, '访问令牌保存响应')
+}
+
+/** 解析访问令牌权限检查结果。 */
+export function parsePatCheckResult(value: unknown): PatCheckResult {
+  return parseSchema(patCheckResultSchema, value, '权限检查响应')
 }
 
 /** 从错误响应体里取出 error 字符串。 */

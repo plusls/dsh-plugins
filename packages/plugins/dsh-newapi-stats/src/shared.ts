@@ -11,6 +11,9 @@ export const SNAPSHOT_REQUEST_PATH = SNAPSHOT_ROUTE.slice(1)
 /** 保存和查询访问令牌的路由。 */
 export const PAT_ROUTE = '/api/newapi-stats/pat'
 export const PAT_REQUEST_PATH = PAT_ROUTE.slice(1)
+/** 检查访问令牌权限的路由。 */
+export const PAT_CHECK_ROUTE = '/api/newapi-stats/pat/check'
+export const PAT_CHECK_REQUEST_PATH = PAT_CHECK_ROUTE.slice(1)
 
 /** 配置里允许的 http(s) 站点根地址；空字符串表示未配置。 */
 export const URL_SETTING_PATTERN = /^(?:https?:\/\/[^\s/?#@]+(?:\/[^\s?#]*)?)?$/u
@@ -185,11 +188,34 @@ export const patStatusSchema = z.object({
 })
 export type PatStatusView = z.infer<typeof patStatusSchema>
 
+/** 单项权限检查结果。 */
+export const permissionCheckSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true) }),
+  z.object({ ok: z.literal(false), error: z.string().min(1) }),
+])
+export type PermissionCheck = z.infer<typeof permissionCheckSchema>
+
+/** 单项访问令牌权限的检查结果。 */
+export const patPermissionResultSchema = z.object({
+  /** 权限名，例如 profile:read。 */
+  scope: z.string().min(1),
+  /** 缺少该权限时是否拒绝保存；可选权限只提示，不阻止保存。 */
+  required: z.boolean(),
+  result: permissionCheckSchema,
+})
+export type PatPermissionResult = z.infer<typeof patPermissionResultSchema>
+
+/** 访问令牌各权限的检查结果。新增权限时只需在 Host 的权限表里登记。 */
+export const patCheckResultSchema = z.array(patPermissionResultSchema)
+export type PatCheckResult = z.infer<typeof patCheckResultSchema>
+
 /** 保存访问令牌与站点地址成功的响应。 */
 export const patSaveResponseSchema = z.object({
   pat: patStatusSchema,
   /** Host 归一后的站点根地址。 */
   baseUrl: z.string().min(1),
+  /** 保存时使用同一令牌完成的权限检查结果。 */
+  permissions: patCheckResultSchema,
 })
 export type PatSaveResponse = z.infer<typeof patSaveResponseSchema>
 

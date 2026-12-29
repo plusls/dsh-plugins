@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_CURRENCY } from '../src/shared.ts'
+import { DEFAULT_CURRENCY, type PatCheckResult } from '../src/shared.ts'
 import {
+  checkPatPermissions,
   collectSnapshot,
   parseQuotaData,
   parseLogSemantics,
   trimSelf,
   trimStatus,
   aggregateUsage,
-  verifyPat,
 } from '../src/host/newapi.ts'
 
 function urlOf(input: RequestInfo | URL): string {
@@ -21,6 +21,12 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { 'content-type': 'application/json' },
   })
+}
+
+function permissionOf(result: PatCheckResult, scope: string) {
+  const item = result.find((entry) => entry.scope === scope)
+  if (item === undefined) throw new Error('missing permission ' + scope)
+  return item
 }
 
 const NOW_MS = Date.parse('2026-12-29T12:00:00Z')
@@ -772,28 +778,144 @@ describe('collectSnapshot', () => {
   })
 })
 
-describe('verifyPat', () => {
-  it('validates the token against /api/user/self', async () => {
+describe('checkPatPermissions', () => {
+  const selfOk = {
+    success: true,
+    data: { username: 'alice', quota: 1, used_quota: 0, request_count: 0 },
+  }
+  const dataOk = { success: true, data: [] }
+
+  it('checks profile:read and usage:read with the supplied token', async () => {
     const calls: Array<{ url: string; auth: string | null }> = []
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = urlOf(input)
       calls.push({ url, auth: new Headers(init?.headers).get('authorization') })
-      return jsonResponse({
-        success: true,
-        data: { username: 'alice', quota: 1, used_quota: 0, request_count: 0 },
-      })
+      if (url.endsWith('/api/user/self')) return jsonResponse(selfOk)
+      if (url.includes('/api/data/self')) return jsonResponse(dataOk)
+      throw new Error('unexpected url ' + url)
     }) as typeof fetch
-    await verifyPat('https://newapi.example.com:10443', 'pat-123', fetchImpl)
-    expect(calls).toEqual([
-      { url: 'https://newapi.example.com:10443/api/user/self', auth: 'Bearer pat-123' },
+    const result = await checkPatPermissions(
+      'https://newapi.example.com:10443',
+      'pat-123',
+      fetchImpl,
+      () => NOW_MS,
+    )
+    expect(result).toEqual([
+      { scope: 'profile:read', required: true, result: { ok: true } },
+      { scope: 'usage:read', required: true, result: { ok: true } },
     ])
+    expect(calls).toHaveLength(2)
+    for (const call of calls) expect(call.auth).toBe('Bearer pat-123')
+    const dataCall = calls.find((call) => call.url.includes('/api/data/self'))
+    if (dataCall === undefined) throw new Error('usage probe was not called')
+    const dataUrl = new URL(dataCall.url)
+    const end = Number(dataUrl.searchParams.get('end_timestamp'))
+    const start = Number(dataUrl.searchParams.get('start_timestamp'))
+    expect(end).toBe(Math.floor(NOW_MS / 1000))
+    expect(start).toBe(end - 3600)
   })
 
-  it('rejects invalid tokens', async () => {
-    const fetchImpl = (async () =>
-      jsonResponse({ success: false, message: 'invalid token' }, 401)) as typeof fetch
-    await expect(verifyPat('https://newapi.example.com:10443', 'bad', fetchImpl)).rejects.toThrow(
-      'invalid token',
+  it('reports missing usage:read without leaking the token', async () => {
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = urlOf(input)
+      if (url.endsWith('/api/user/self')) return jsonResponse(selfOk)
+      return jsonResponse(
+        {
+          success: false,
+          code: 'ACCESS_TOKEN_SCOPE_DENIED',
+          message: 'forbidden pat-secret',
+        },
+        403,
+      )
+    }) as typeof fetch
+    const result = await checkPatPermissions(
+      'https://newapi.example.com:10443',
+      'pat-secret',
+      fetchImpl,
+      () => NOW_MS,
     )
+    expect(permissionOf(result, 'profile:read').result).toEqual({ ok: true })
+    const usage = permissionOf(result, 'usage:read')
+    expect(usage.required).toBe(true)
+    if (usage.result.ok) throw new Error('usage should fail')
+    expect(usage.result.error).toContain('用量 → 查看（usage:read）')
+    expect(usage.result.error).not.toContain('pat-secret')
+  })
+
+  it('reports missing profile:read, invalid tokens and usage together', async () => {
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = urlOf(input)
+      if (url.endsWith('/api/user/self')) {
+        return jsonResponse(
+          {
+            success: false,
+            code: 'ACCESS_TOKEN_SCOPE_DENIED',
+            message: 'missing profile scope',
+          },
+          403,
+        )
+      }
+      return jsonResponse(dataOk)
+    }) as typeof fetch
+    const profileOnly = await checkPatPermissions(
+      'https://newapi.example.com:10443',
+      'pat-secret',
+      fetchImpl,
+      () => NOW_MS,
+    )
+    const profile = permissionOf(profileOnly, 'profile:read')
+    expect(profile.result.ok).toBe(false)
+    if (profile.result.ok) throw new Error('profile should fail')
+    expect(profile.result.error).toContain('个人资料 → 查看（profile:read）')
+    expect(permissionOf(profileOnly, 'usage:read').result).toEqual({ ok: true })
+
+    const invalidFetch = (async () =>
+      jsonResponse(
+        { success: false, message: 'User has been banned pat-secret' },
+        401,
+      )) as typeof fetch
+    const invalid = await checkPatPermissions(
+      'https://newapi.example.com:10443',
+      'pat-secret',
+      invalidFetch,
+      () => NOW_MS,
+    )
+    const invalidProfile = permissionOf(invalid, 'profile:read')
+    const invalidUsage = permissionOf(invalid, 'usage:read')
+    expect(invalidProfile.result.ok).toBe(false)
+    expect(invalidUsage.result.ok).toBe(false)
+    if (invalidProfile.result.ok || invalidUsage.result.ok) throw new Error('both should fail')
+    expect(invalidProfile.result.error).toContain('访问令牌未通过认证')
+    expect(invalidProfile.result.error).toContain('User has been banned')
+    expect(invalidUsage.result.error).toContain('User has been banned')
+    expect(invalidProfile.result.error).not.toContain('pat-secret')
+  })
+
+  it('preserves account permission errors instead of reporting a missing scope', async () => {
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = urlOf(input)
+      if (url.endsWith('/api/user/self')) {
+        return jsonResponse(
+          {
+            success: false,
+            code: 'AUTH_INSUFFICIENT_PRIVILEGE',
+            message: 'Unauthorized, insufficient privileges',
+          },
+          403,
+        )
+      }
+      return jsonResponse(dataOk)
+    }) as typeof fetch
+    const result = await checkPatPermissions(
+      'https://newapi.example.com:10443',
+      'pat-123',
+      fetchImpl,
+      () => NOW_MS,
+    )
+    const profile = permissionOf(result, 'profile:read')
+    expect(profile.result.ok).toBe(false)
+    if (profile.result.ok) throw new Error('profile should fail')
+    expect(profile.result.error).toContain('insufficient privileges')
+    expect(profile.result.error).not.toContain('缺少“个人资料')
   })
 })
