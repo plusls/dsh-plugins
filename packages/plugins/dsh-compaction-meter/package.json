@@ -1,7 +1,7 @@
 {
   "name": "@plusls/dsh-compaction-meter",
   "description": "校正原生上下文指示器中的上下文用量，并以当前模型的自动压缩阈值作为参考。",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/plusls/dsh-plugins.git",
