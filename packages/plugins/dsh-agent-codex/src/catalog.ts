@@ -19,10 +19,17 @@ export function isEffortLevel(value: string): value is EffortLevelName {
 }
 
 export type CodexApprovalPolicy = 'on-request' | 'never'
+export type CodexApprovalsReviewer = 'user' | 'auto_review'
 export type CodexSandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
 export type CodexCollaborationMode = 'default' | 'plan'
 
-export const codexModeIdSchema = z.enum(['default', 'read-only', 'full-access', 'plan'])
+export const codexModeIdSchema = z.enum([
+  'default',
+  'auto-review',
+  'read-only',
+  'full-access',
+  'plan',
+])
 export type CodexModeId = z.infer<typeof codexModeIdSchema>
 
 const MODE_BY_ID = {
@@ -33,6 +40,16 @@ const MODE_BY_ID = {
     approvalPolicy: 'on-request',
     sandbox: 'workspace-write',
     collaborationMode: 'default',
+    approvalsReviewer: 'user',
+  },
+  'auto-review': {
+    id: 'auto-review',
+    name: 'Auto review',
+    description: '默认工作区权限，审批请求由 Codex 自动审查',
+    approvalPolicy: 'on-request',
+    sandbox: 'workspace-write',
+    collaborationMode: 'default',
+    approvalsReviewer: 'auto_review',
   },
   'read-only': {
     id: 'read-only',
@@ -41,6 +58,7 @@ const MODE_BY_ID = {
     approvalPolicy: 'on-request',
     sandbox: 'read-only',
     collaborationMode: 'default',
+    approvalsReviewer: 'user',
   },
   'full-access': {
     id: 'full-access',
@@ -49,6 +67,7 @@ const MODE_BY_ID = {
     approvalPolicy: 'never',
     sandbox: 'danger-full-access',
     collaborationMode: 'default',
+    approvalsReviewer: 'user',
   },
   plan: {
     id: 'plan',
@@ -57,6 +76,7 @@ const MODE_BY_ID = {
     approvalPolicy: 'on-request',
     sandbox: 'read-only',
     collaborationMode: 'plan',
+    approvalsReviewer: 'user',
   },
 } as const satisfies Readonly<Record<CodexModeId, CodexModeDefinitionShape>>
 
@@ -65,6 +85,7 @@ interface CodexModeDefinitionShape {
   readonly name: string
   readonly description: string
   readonly approvalPolicy: CodexApprovalPolicy
+  readonly approvalsReviewer: CodexApprovalsReviewer
   readonly sandbox: CodexSandboxMode
   readonly collaborationMode: CodexCollaborationMode
 }

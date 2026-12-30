@@ -355,6 +355,7 @@ describe('Codex session', () => {
       cwd: '/tmp',
       model: 'gpt-6.2-sol',
       approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
       sandbox: 'workspace-write',
     })
     const config = paramsOf(startParams['config'])
@@ -381,6 +382,7 @@ describe('Codex session', () => {
     const info = await session.describe()
     expect(info.catalog.modes.map((mode) => mode.id)).toEqual([
       'default',
+      'auto-review',
       'read-only',
       'full-access',
       'plan',
@@ -395,6 +397,7 @@ describe('Codex session', () => {
       model: 'gpt-6.2-sol',
       effort: 'high',
       approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
       sandboxPolicy: {
         type: 'workspaceWrite',
         writableRoots: [],
@@ -642,6 +645,68 @@ describe('Codex session', () => {
     )
   })
 
+  it('applies the Auto review mode and resets the reviewer on mode switch', async () => {
+    const runtime = new FakeRuntime()
+    const persistence = makePersistence()
+    const { session, events } = await openSession(
+      runtime,
+      makeLaunch({ persistence: persistence.store, mode: 'auto-review' }),
+    )
+    const server = runtime.server
+    const startParams = paramsOf(
+      server.requests.find((request) => request.method === 'thread/start')?.params,
+    )
+    expect(startParams).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      sandbox: 'workspace-write',
+    })
+
+    await session.send(userInput('auto'), 'followup', { turnId: 'hub-turn-auto-1' })
+    const firstTurn = paramsOf(
+      server.requests.filter((request) => request.method === 'turn/start').at(-1)?.params,
+    )
+    expect(firstTurn).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      sandboxPolicy: { type: 'workspaceWrite' },
+      collaborationMode: {
+        mode: 'default',
+        settings: {
+          model: 'gpt-6.2-sol',
+          reasoning_effort: 'high',
+          developer_instructions: null,
+        },
+      },
+    })
+
+    server.emit('turn/started', { threadId: 'thread-1', turn: { id: 'native-1' } })
+    server.emit('turn/completed', {
+      threadId: 'thread-1',
+      turn: { id: 'native-1', status: 'completed', error: null },
+    })
+    await waitFor(() => events.some((event) => event.type === 'turn-end'), 'auto review turn end')
+
+    await session.configure({ mode: 'default' })
+    await session.send(userInput('manual'), 'followup', { turnId: 'hub-turn-auto-2' })
+    const secondTurn = paramsOf(
+      server.requests.filter((request) => request.method === 'turn/start').at(-1)?.params,
+    )
+    expect(secondTurn).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandboxPolicy: { type: 'workspaceWrite' },
+    })
+    server.emit('turn/completed', {
+      threadId: 'thread-1',
+      turn: { id: 'native-2', status: 'completed', error: null },
+    })
+    await waitFor(
+      () => events.filter((event) => event.type === 'turn-end').length === 2,
+      'second turn end',
+    )
+  })
+
   it('interrupts a running turn and reports partial output as interrupted', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
@@ -715,6 +780,7 @@ describe('Codex session', () => {
       cwd: '/tmp',
       model: 'gpt-6.2-sol',
       approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
       sandbox: 'workspace-write',
       lastTurnId: 'turn-5',
     })
@@ -739,7 +805,13 @@ describe('Codex session', () => {
     const resumeRequest = paramsOf(
       resumeRuntime.server.requests.find((request) => request.method === 'thread/resume')?.params,
     )
-    expect(resumeRequest).toMatchObject({ threadId: 'existing-thread', cwd: '/tmp' })
+    expect(resumeRequest).toMatchObject({
+      threadId: 'existing-thread',
+      cwd: '/tmp',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'workspace-write',
+    })
     expect(paramsOf(resumeRequest['config'])).toMatchObject({
       agents: { enabled: false },
       features: { multi_agent_v2: false },

@@ -34,6 +34,7 @@ import {
   sandboxPolicyFor,
   withExplicitModel,
   type CodexApprovalPolicy,
+  type CodexApprovalsReviewer,
   type CodexCollaborationMode,
   type CodexModeId,
   type CodexModelCatalog,
@@ -289,6 +290,7 @@ interface CodexTurnStartParams {
   readonly model: string
   readonly effort: string | null
   readonly approvalPolicy: CodexApprovalPolicy
+  readonly approvalsReviewer: CodexApprovalsReviewer
   readonly sandboxPolicy: CodexSandboxPolicy
   readonly collaborationMode: {
     readonly mode: CodexCollaborationMode
@@ -589,6 +591,7 @@ export class CodexSession implements HarnessSession {
               cwd: launch.cwd,
               ...(requestedEffective === null ? {} : { model: requestedEffective }),
               approvalPolicy: modeDef.approvalPolicy,
+              approvalsReviewer: modeDef.approvalsReviewer,
               sandbox: modeDef.sandbox,
               config: sharedConfig,
             }),
@@ -605,6 +608,7 @@ export class CodexSession implements HarnessSession {
               cwd: launch.cwd,
               ...(requestedEffective === null ? {} : { model: requestedEffective }),
               approvalPolicy: modeDef.approvalPolicy,
+              approvalsReviewer: modeDef.approvalsReviewer,
               sandbox: modeDef.sandbox,
               config: sharedConfig,
               excludeTurns: true,
@@ -621,6 +625,7 @@ export class CodexSession implements HarnessSession {
               cwd: launch.cwd,
               ...(requestedEffective === null ? {} : { model: requestedEffective }),
               approvalPolicy: modeDef.approvalPolicy,
+              approvalsReviewer: modeDef.approvalsReviewer,
               sandbox: modeDef.sandbox,
               config: sharedConfig,
             }),
@@ -636,6 +641,7 @@ export class CodexSession implements HarnessSession {
               cwd: launch.cwd,
               ...(requestedEffective === null ? {} : { model: requestedEffective }),
               approvalPolicy: modeDef.approvalPolicy,
+              approvalsReviewer: modeDef.approvalsReviewer,
               sandbox: modeDef.sandbox,
               config: sharedConfig,
               lastTurnId: source.lastTurnId,
@@ -1021,6 +1027,7 @@ export class CodexSession implements HarnessSession {
       model: turn.model,
       effort: this.configValue.reasoningEffort,
       approvalPolicy: modeDef.approvalPolicy,
+      approvalsReviewer: modeDef.approvalsReviewer,
       sandboxPolicy: sandboxPolicyFor(modeDef),
       collaborationMode: {
         mode: modeDef.collaborationMode,

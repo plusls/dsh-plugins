@@ -4,6 +4,7 @@ import {
   catalogFromModelEntries,
   isEffortLevel,
   isModeId,
+  MODE_DEFINITIONS,
   modeDefinitionOf,
   prepareModelCatalog,
   sandboxPolicyFor,
@@ -108,6 +109,7 @@ describe('Codex catalog', () => {
     ])
     expect(catalog.modes.map((mode) => mode.id)).toEqual([
       'default',
+      'auto-review',
       'read-only',
       'full-access',
       'plan',
@@ -239,15 +241,26 @@ describe('Codex catalog', () => {
     )
   })
 
-  it('maps modes to Codex approval and sandbox policies', () => {
+  it('maps modes to Codex approval, reviewer and sandbox policies', () => {
     expect(isModeId('plan')).toBe(true)
+    expect(isModeId('auto-review')).toBe(true)
     expect(isModeId('auto')).toBe(false)
     expect(isEffortLevel('ultra')).toBe(true)
     expect(isEffortLevel('bogus')).toBe(false)
     expect(modeDefinitionOf('default')).toMatchObject({
       approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
       sandbox: 'workspace-write',
     })
+    expect(modeDefinitionOf('auto-review')).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      sandbox: 'workspace-write',
+      collaborationMode: 'default',
+    })
+    for (const mode of MODE_DEFINITIONS) {
+      expect(mode.approvalsReviewer).toBe(mode.id === 'auto-review' ? 'auto_review' : 'user')
+    }
     expect(sandboxPolicyFor(modeDefinitionOf('default'))).toEqual({
       type: 'workspaceWrite',
       writableRoots: [],

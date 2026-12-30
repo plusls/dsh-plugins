@@ -54,6 +54,15 @@ describe('Codex instance configuration', () => {
     ])
   })
 
+  it('accepts auto review as the default mode', () => {
+    const config = Config({
+      instances: { codex: { displayName: 'Codex', defaultMode: 'auto-review' } },
+    })
+    expect(resolveInstances(config.instances.get(), '/home/test')[0]?.defaultMode).toBe(
+      'auto-review',
+    )
+  })
+
   it('rejects invalid ids and invalid option values', () => {
     expect(() => Config({ instances: { Bad: { displayName: 'Bad' } } })).toThrow()
     expect(() => Config({ instances: { '': { displayName: 'Empty' } } })).toThrow()
