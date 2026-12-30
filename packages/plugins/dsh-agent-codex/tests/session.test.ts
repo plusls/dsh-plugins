@@ -844,6 +844,31 @@ describe('Codex session', () => {
     )
   })
 
+  it('passes the selected reviewer when forking a persisted thread', async () => {
+    const runtime = new FakeRuntime()
+    const persistence = makePersistence({
+      version: 1,
+      data: { threadId: 'parent-thread', models: [] },
+    })
+    await openSession(
+      runtime,
+      makeLaunch({
+        persistence: persistence.store,
+        origin: { kind: 'fork', parentSessionId: 'parent-session' },
+        mode: 'auto-review',
+      }),
+    )
+    const fork = paramsOf(
+      runtime.server.requests.find((request) => request.method === 'thread/fork')?.params,
+    )
+    expect(fork).toMatchObject({
+      threadId: 'parent-thread',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      sandbox: 'workspace-write',
+    })
+  })
+
   it('submits plan output and reasoning when no final answer exists', async () => {
     const runtime = new FakeRuntime()
     const persistence = makePersistence()
