@@ -1,0 +1,62 @@
+{
+  "name": "@plusls/dsh-compaction-meter",
+  "description": "校正原生上下文指示器中的上下文用量，并以当前模型的自动压缩阈值作为参考。",
+  "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/plusls/dsh-plugins.git",
+    "directory": "packages/plugins/dsh-compaction-meter"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "^0.4.1-alpha.1",
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-model-selection",
+        "@deepseek-ai/dsh-client-ui-renderer"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsdown --config-loader unrun",
+    "typecheck": "tsc --noEmit",
+    "prepare": "tsdown --config-loader unrun"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-brand": "^0.4.0-0",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "tsdown": "catalog:",
+    "unrun": "catalog:"
+  }
+}

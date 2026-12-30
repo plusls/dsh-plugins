@@ -1,0 +1,3 @@
+- insert:
+    - id: compaction-meter
+      name: '@plusls/dsh-compaction-meter'

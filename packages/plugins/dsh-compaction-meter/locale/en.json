@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Corrected context usage",
+    "description": "Correct context usage in the built-in composer ring and details by using the current model's auto-compaction threshold as the reference. The model window remains visible when auto-compaction is off or the threshold is unavailable."
+  }
+}

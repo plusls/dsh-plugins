@@ -13,6 +13,8 @@
 | `packages/plugins/dsh-agent-hub`      | 提供 Agent 归属树（session_group）与通用外部 harness 接入框架，将外部 Agent 接入为标准 DSH Session，统一支持模型与权限目录、进程内工具桥接、交互审批、消息级回退与跨会话管理工具。                                                            |
 | `packages/plugins/dsh-mermaid-pretty` | 在会话中把 Mermaid 代码块渲染成 ChatGPT 风格图表，提供复制图片、源码切换和全屏缩放；装上即生效，在 Plugins 里启用或停用插件即可开关。                                                                                                         |
 
+| packages/plugins/dsh-compaction-meter | 校正输入框下方的上下文用量，以当前模型的自动压缩阈值作为显示分母，其他组件继续读取原始模型窗口。
+
 ## 仓库约定
 
 - 插件 TypeScript 源码放 `src/`，`tsdown` 输出 `lib/index.js`，`exports` 指向构建产物。
